@@ -2,6 +2,7 @@
 #include "combat_vision.hpp"
 #include "workflow_abi.hpp"
 #include "book_rows.hpp"
+#include <opencv2/imgproc.hpp>
 namespace okww::runtime {
 namespace {
 const QStringList guideTabs{"gray_book_quest", "gray_book_boss", "gray_book_weekly", "gray_book_all_monsters"};
@@ -11,7 +12,7 @@ const QHash<QString, QString> guideCategories{
     {"qiangdi", "讨伐强敌|討伐強敵|Boss\\s*Challenge"},
     {"wuyin", "无音区|無音區|无音清剿|無音清剿|Tacet\\s*(?:Suppression|Fields?)"},
     {"zhange", "战歌重奏|戰歌重奏|Weekly\\s*Challenge"},
-    {"canxiang", "残像聚落|殘像聚落|Tacet\\s*Discord\\s*Colon(?:y|ies)"},
+    {"canxiang", "[残殘][象像]聚落|Tacet\\s*Discord\\s*Colon(?:y|ies)"},
     {"mengyan", "特异梦魇|特異夢魘|Special\\s*Nightmare"}};
 
 std::optional<TextLine> guideCategoryLabel(TaskContext &c, const QString &name) {
@@ -29,6 +30,59 @@ bool confirmedCategory(const cv::Mat &frame, const QRect &area) {
     cv::inRange(frame(cv::Rect(area.x(), area.y(), area.width(), area.height())),
                 cv::Scalar(145, 145, 145), cv::Scalar(255, 255, 255), bright);
     return cv::countNonZero(bright) >= double(bright.total()) * .62;
+}
+
+bool matchMinimapIcon(TaskContext &context, const QString &name, double threshold) {
+    if (context.find(name, {.threshold = threshold, .filter = Filter::White}))
+        return true;
+    // An inset remote image can shift the icon below the usual minimap position.
+    // Keep the fallback close to that position and require a stronger match.
+    return context.streamedCapture && context.streamedImage() &&
+           bool(context.find(name, {.threshold = std::max(threshold, .72),
+                                     .horizontal = .006, .vertical = .03, .filter = Filter::White}));
+}
+
+bool visibleWorldIconRightHalf(TaskContext &c) {
+    const QString name = "world_earth_icon";
+    const QSize size(c.frame.cols, c.frame.rows);
+    auto pattern = c.templates.pattern(name, size);
+    if (pattern.cols < 8 || pattern.rows < 8)
+        return false;
+    const int half = pattern.cols / 2;
+    auto area = c.templates.box(name, size);
+    area.setLeft(area.left() + half);
+    const int margin = std::max(2, c.frame.rows / 270);
+    area = area.adjusted(-margin, -margin, margin, margin).intersected(QRect(QPoint(), size));
+    pattern = pattern.colRange(half, pattern.cols);
+    if (area.width() < pattern.cols || area.height() < pattern.rows)
+        return false;
+    cv::Mat scores;
+    cv::matchTemplate(filtered(c.frame(cv::Rect(area.x(), area.y(), area.width(), area.height())),
+                               Filter::White), pattern, scores, cv::TM_CCOEFF_NORMED);
+    double confidence = 0;
+    cv::minMaxLoc(scores, nullptr, &confidence);
+    return confidence >= .64;
+}
+
+std::optional<TextLine> challengeButtonText(TaskContext &context) {
+    const QString challenge = "^(?:开启挑战|开始挑战|開啟挑戰|開始挑戰|Start\\s*Challenge)$";
+    if (auto label = matchingText(context.text(.64, .82, .99, .98), challenge))
+        return label;
+    if (!context.streamedCapture || !context.streamedImage())
+        return {};
+
+    // Exclude stream statistics at the right edge and keep the adjacent team button as a second cue.
+    const auto footer = context.text(.62, .80, .935, .98);
+    const auto label = matchingText(footer, challenge);
+    const auto quickSetup = matchingText(footer, "^(?:快速[编編][队隊]|Quick\\s*(?:Team\\s*)?(?:Setup|Formation))$");
+    if (!label || !quickSetup)
+        return {};
+    const auto challengeArea = gameBox(context.frame, .76, .86, .935, .975);
+    const auto quickSetupArea = gameBox(context.frame, .62, .86, .76, .975);
+    if (challengeArea.contains(label->center().toPoint()) && quickSetupArea.contains(quickSetup->center().toPoint()) &&
+        std::abs(label->center().y() - quickSetup->center().y()) <= context.frame.rows * .035)
+        return label;
+    return {};
 }
 
 [[noreturn]] void navigationError(int reason, const QString &name = {}) {
@@ -106,6 +160,21 @@ struct NavigationBridge {
     std::optional<bool> lastGuideVisible;
     bool nextIsChallenge = false;
     int guideKeyAttempts = 0;
+    double nextFailedChallengeProbe = 0.;
+
+    bool leaveFailedChallenge() {
+        const auto now = c.execution.now();
+        if (now < nextFailedChallengeProbe) return false;
+        nextFailedChallengeProbe = now + 0.8;
+        if (!matchingText(c.text(.35, .20, .65, .37, .72),
+                          "^(?:挑战失败|挑戰失敗|Challenge\\s*Failed)$")) return false;
+        const auto exit = matchingText(c.text(.28, .81, .46, .90, .72),
+                                      "^(?:退出副本|Exit\\s*(?:Domain|Challenge|Instance)|Leave\\s*Domain)$");
+        if (!exit) return false;
+        if (c.info) c.info("中断自动继续", "退出上一轮失败的副本");
+        c.click(*exit, 1.5);
+        return true;
+    }
 
     QRect guideSidebar() const {
         return c.templates.box("box_gray_book", {c.frame.cols, c.frame.rows});
@@ -236,6 +305,9 @@ struct NavigationBridge {
                 case rust::WorkflowOp::CanBackToWorld:
                     out[0] = c.canBackToWorld();
                     break;
+                case rust::WorkflowOp::LeaveFailedChallenge:
+                    out[0] = leaveFailedChallenge();
+                    break;
                 case rust::WorkflowOp::DesktopCapture:
                     out[0] = c.streamedCapture || c.browserCapture;
                     break;
@@ -288,12 +360,14 @@ struct NavigationBridge {
                     break;
                 }
                 case rust::WorkflowOp::RealmIcon: {
-                    out[0] =
-                        bool(c.find("illusive_realm_exit", {.threshold = a[0], .filter = Filter::White}));
+                    out[0] = matchMinimapIcon(c, "illusive_realm_exit", a[0]);
                     break;
                 }
                 case rust::WorkflowOp::WorldIcon: {
-                    out[0] = bool(c.find("world_earth_icon", {.threshold = a[0], .filter = Filter::White}));
+                    // A performance overlay can cover the left side of the minimap icon.
+                    out[0] = matchMinimapIcon(c, "world_earth_icon", a[0]) ||
+                             (c.streamedCapture && c.streamedImage() &&
+                              !matchMinimapIcon(c, "illusive_realm_exit", .7) && visibleWorldIconRightHalf(c));
                     break;
                 }
                 case rust::WorkflowOp::InTeam: {
@@ -550,8 +624,7 @@ struct NavigationBridge {
                     break;
                 }
                 case rust::WorkflowOp::FindChallengeText: {
-                    label = matchingText(c.text(.64, .82, .99, .98),
-                                         "^(?:开启挑战|开始挑战|開啟挑戰|開始挑戰|Start\\s*Challenge)$");
+                    label = challengeButtonText(c);
                     out[0] = label.has_value();
                     break;
                 }
@@ -658,6 +731,11 @@ struct NavigationBridge {
                     if (!nextIsChallenge && c.find("team_close")) {
                         nextIsChallenge = matchingText(c.text(.63, .85, .96, .96, .65),
                             "^(?:单人挑[战戰]|單人挑[战戰]|Solo\\s*Challenge|Single[- ]?Player\\s*Challenge)$").has_value();
+                    }
+                    if (!nextIsChallenge && c.streamedCapture && c.streamedImage() &&
+                        matchingText(c.text(.025, .035, .14, .125, .65),
+                                     "^(?:[队隊]伍|Team)\\s*[0-9]+$")) {
+                        nextIsChallenge = challengeButtonText(c).has_value();
                     }
                     out[0] = nextIsChallenge;
                     break;

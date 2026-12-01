@@ -7,24 +7,47 @@ impl Host {
                 continue;
             }
             let mut needed = true;
+            let mut row_status_found = false;
+            let mut subtitle_counter: Option<(f64, bool)> = None;
             for candidate in 0..count {
                 if candidate != index {
-                    let [gap, height, _] = self.call(
+                    let [gap, height, subtitle_aligned] = self.call(
                         Op::DailyObjectiveGeometry,
                         &[candidate as f64, index as f64],
                     )?;
                     if gap.abs() > height * 1.1 {
+                        if subtitle_aligned != 0.
+                            && gap <= height * 1.75
+                            && self.flag(Op::DailyObjectiveCounter, &[candidate as f64, 1.])?
+                        {
+                            let [current, maximum, _] =
+                                self.call(Op::DailyObjectiveCounterValues, &[])?;
+                            if maximum > 0.
+                                && maximum <= 20.
+                                && current <= maximum
+                                && subtitle_counter.is_none_or(|(nearest, _)| gap < nearest)
+                            {
+                                subtitle_counter = Some((gap, current < maximum));
+                            }
+                        }
                         continue;
                     }
                 }
                 if self.flag(Op::DailyObjectiveCompleted, &[candidate as f64])? {
                     needed = false;
+                    row_status_found = true;
                 }
-                if self.flag(Op::DailyObjectiveCounter, &[candidate as f64])? {
+                if self.flag(Op::DailyObjectiveCounter, &[candidate as f64, 0.])? {
                     let [current, maximum, _] = self.call(Op::DailyObjectiveCounterValues, &[])?;
                     if maximum > 0. && maximum <= 20. {
                         needed = current < maximum;
+                        row_status_found = true;
                     }
+                }
+            }
+            if !row_status_found {
+                if let Some((_, subtitle_needed)) = subtitle_counter {
+                    needed = subtitle_needed;
                 }
             }
             self.action(Op::StoreDailyEchoNeeded, &[needed as u8 as f64])?;

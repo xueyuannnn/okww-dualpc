@@ -1,3 +1,4 @@
+use super::world::{ECHO_PROMPT_ACTIVE, ECHO_PROMPT_BELOW};
 use crate::services::*;
 impl Host {
     fn world_walk_interact(&self, a: &[f64]) -> Result<bool> {
@@ -18,9 +19,13 @@ impl Host {
         let mut moving = false;
         while self.scalar(Op::Now, &[])? < end {
             self.action(Op::Sleep, &[0.001])?;
-            if self.flag(Op::WorldPickDefault, &[])? {
+            let prompt = self.scalar(Op::ReadEchoPickupPrompt, &[])?;
+            if prompt == ECHO_PROMPT_ACTIVE || prompt == ECHO_PROMPT_BELOW {
                 self.action(Op::WorldMovementStop, &[])?;
-                return Ok(true);
+                if self.flag(Op::WorldPickEchoOnly, &[])? {
+                    return Ok(true);
+                }
+                moving = false;
             }
             if self.flag(Op::WorldHasCombat, &[])? && self.flag(Op::WorldCombat, &[])? {
                 self.action(Op::WorldMovementStop, &[])?;

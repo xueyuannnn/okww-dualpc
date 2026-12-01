@@ -1,6 +1,7 @@
 use super::*;
 const CONFIRMS: &str = "confirm_btn_hcenter_vcenter\0confirm_btn_highlight_hcenter_vcenter";
 const LOGIN: &str = "登录|登入|Log|点击连接|Click to Connect";
+const TITLE_CONNECT: &str = "^(?:点击连接|點擊連接|Click to Connect)$";
 impl Host {
     fn m_round(&self, value: f64) -> Result<f64> {
         crate::execution::pixel_round(value)
@@ -147,8 +148,12 @@ impl Host {
             let size = self.call(Op::FrameSize, &[])?;
             self.action(
                 Op::ClickAbsolute,
-                &[r[0] + size[0] * 0.315, r[1] + r[3] * 3., 0.2],
+                // Text buttons span the panel, while sticker replies are centered in it.
+                &[r[0] + size[0] * 0.235, r[1] + r[3] * 3., 0.2],
             )?;
+            return Ok(true);
+        }
+        if self.fly_message_reply()? {
             return Ok(true);
         }
         if self.query(9, "继续普通NPC对白", &[0.])? != 0. && self.flag(Op::ContinueMarker, &[])?
@@ -172,6 +177,24 @@ impl Host {
             }
         }
         Ok(false)
+    }
+    fn fly_message_reply(&self) -> Result<bool> {
+        self.m_area(2, [0.15, 0.033, 0.22, 0.085], false, false)?;
+        self.m_text(2, 2)?;
+        if !self.m_match("^(?:飞讯|飛訊)$", 2, 2)? {
+            return Ok(false);
+        }
+        // Sticker replies use a light marker that the original template can miss.
+        self.m_area(2, [0.34, 0.26, 0.45, 0.83], false, false)?;
+        self.m_text(2, 2)?;
+        if !self.m_match("^(?:待发送|待發送)$", 2, 2)? {
+            return Ok(false);
+        }
+        let size = self.call(Op::FrameSize, &[])?;
+        let x = self.value(Op::TextField, &[2., 0.])? + size[0] * 0.21;
+        let y = self.value(Op::TextField, &[2., 1.])? + self.value(Op::TextField, &[2., 3.])? * 2.25;
+        self.action(Op::ClickAbsolute, &[x, y, 0.35])?;
+        Ok(true)
     }
     fn m_find(&self, name: &str, slot: usize, threshold: f64, h: f64, v: f64) -> Result<bool> {
         Ok(self.query(0, name, &[slot as f64, threshold, h, v, 0., -1., 1.])? != 0.)
@@ -315,6 +338,21 @@ impl Host {
             if self.m_match("^(?:确认|確認|Confirm)$", 1, 0)? {
                 self.action(Op::ClickText, &[0., 0.])?;
                 self.m_sleep(90.)?;
+                return Ok(true);
+            }
+            return Ok(false);
+        }
+        self.m_area(3, [0.34, 0.78, 0.66, 0.99], true, true)?;
+        self.m_text(3, 3)?;
+        if self.m_match(TITLE_CONNECT, 3, 0)? {
+            if self.m_match("\\+86", 0, 1)? {
+                return Ok(false);
+            }
+            self.m_sleep(4.)?;
+            self.m_text(0, 0)?;
+            self.m_text(3, 3)?;
+            if self.m_match(TITLE_CONNECT, 3, 0)? && !self.m_match("\\+86", 0, 1)? {
+                self.action(Op::ClickText, &[0., 1.])?;
                 return Ok(true);
             }
             return Ok(false);

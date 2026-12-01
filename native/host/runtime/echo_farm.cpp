@@ -840,7 +840,7 @@ double EchoFarm::rustTravel(int method) {
             out[0] = combat_.remoteDesktopCombat();
             break;
         case rust::WorkflowOp::RestartEchoDomain: {
-            restartBossDomain(c_, [&] { return combat_.hasHealthBar(); });
+            restartBossDomain(c_, [&] { return combat_.hasEchoBossHealth(); });
             break;
         }
         case rust::WorkflowOp::FollowEchoBossDefault: {
@@ -885,33 +885,41 @@ double EchoFarm::rustTravel(int method) {
                 combat_.combatOnce(*combatOptions);
             } catch (const NavigationFailure &failure) {
                 const bool entryTimeout = dynamic_cast<const CombatEntryTimeout *>(&failure);
-                const bool weekly = realm_ && config_["Teleport to Boss"] == "Weekly Challenge";
-                if (!entryTimeout && !weekly) throw;
+                const bool domain = realm_ || navigation_.inRealm();
+                if (!entryTimeout && !domain) throw;
                 c_.refresh();
                 if (entryTimeout && (realm_ || navigation_.inRealm()) && c_.inTeam() && domainRewardObjective(c_)) {
                     realm_ = true;
                     if (c_.info) c_.info("再次挑战", "仍在上一轮领奖现场，重新进入本轮");
                     out[0] = 1.;
-                } else if (!weekly || combat_.challengeResult() != std::optional<bool>(false)) {
+                } else if (!domain || combat_.challengeResult() != std::optional<bool>(false)) {
                     throw;
                 }
             }
             break;
         }
-        case rust::WorkflowOp::EchoWeeklyRoundOutcome: {
-            if (c_.inTeam() && combat_.hasHealthBar()) {
-                out[0] = 2.;
-            } else if (const auto result = combat_.challengeResult()) {
+        case rust::WorkflowOp::ExpectEchoDomainOutcome: {
+            out[0] = realm_ || navigation_.inRealm() || (c_.inTeam() && domainCombatObjective(c_));
+            break;
+        }
+        case rust::WorkflowOp::EchoDomainRoundOutcome: {
+            if (const auto result = combat_.challengeResult()) {
                 out[0] = *result ? 1. : -1.;
+            } else if (c_.inTeam() && combat_.hasEchoBossHealth()) {
+                out[0] = 2.;
+            } else if (c_.inTeam() && domainCombatObjective(c_)) {
+                // The boss HUD can be hidden during an animation. Wait for a
+                // live health bar or a confirmed victory before counting it.
+                out[0] = 0.;
             } else if (world_.treasure() || findInteract(c_, "吸收|领取奖励|領取獎勵|Absorb|Claim Rewards")
                        || (c_.inTeam() && domainRewardObjective(c_))) {
                 out[0] = 1.;
             }
             break;
         }
-        case rust::WorkflowOp::EchoWeeklyRoundRecoveryInfo: {
-            c_.info("战歌重奏恢复", QString(a[0] < 0. ? "挑战失败，重开本轮（%1/2）"
-                                                        : "敌人仍在，继续本轮（%1/2）").arg(int(a[1])));
+        case rust::WorkflowOp::EchoDomainRoundRecoveryInfo: {
+            c_.info("副本战斗恢复", QString(a[0] < 0. ? "挑战失败，重开本轮（%1/%2）"
+                                                        : "敌人仍在，继续本轮（%1/%2）").arg(int(a[1])).arg(int(a[2])));
             break;
         }
         case rust::WorkflowOp::EchoPickupMethod: {
@@ -920,7 +928,7 @@ double EchoFarm::rustTravel(int method) {
             break;
         }
         case rust::WorkflowOp::FindEchoDrop: {
-            out[0] = world_.findEcho(false, a[0] != 0, a[1], a[2]).first;
+            out[0] = world_.findEcho(false, a[0] != 0, a[1], a[2], {}, a[3] != 0).first;
             break;
         }
         case rust::WorkflowOp::CircleEchoDrop: {
@@ -928,7 +936,11 @@ double EchoFarm::rustTravel(int method) {
             break;
         }
         case rust::WorkflowOp::WalkEchoDrop: {
-            out[0] = world_.walkToInteract("w", 3, false, 1, "吸收|Absorb", true);
+            out[0] = world_.walkToInteract("w", 3, false, 1, "吸收|Absorb", a[0] != 0);
+            break;
+        }
+        case rust::WorkflowOp::EchoRoundPickupResult: {
+            c_.info("本轮声骸拾取", a[0] != 0. ? "已确认" : "未确认");
             break;
         }
         case rust::WorkflowOp::WalkEchoMaterialTreasure: {
@@ -986,7 +998,7 @@ double EchoFarm::rustTravel(int method) {
             case 1:
                 fail("未确认周本材料领奖按钮，不重复消耗");
             case 2:
-                fail("战歌重奏未确认本轮完成，已保留挑战现场和实际完成轮数");
+                fail("未确认本轮副本完成，已保留挑战现场和实际完成轮数");
             case 3:
                 throw RestartNavigationFailure("再次挑战后仍在上一轮领奖现场，未计入新一轮");
             default:
@@ -1386,8 +1398,8 @@ int EchoFarm::run(bool enhanced, const QJsonObject &supplied) {
             out[0] = realm_;
             break;
         }
-        case rust::WorkflowOp::EchoPickDefault: {
-            out[0] = world_.pick();
+        case rust::WorkflowOp::EchoPickEchoOnly: {
+            out[0] = world_.pick(true, true);
             break;
         }
         case rust::WorkflowOp::IncrementEchoDrops: {
@@ -1399,11 +1411,17 @@ int EchoFarm::run(bool enhanced, const QJsonObject &supplied) {
             break;
         }
         case rust::WorkflowOp::EchoHasHealthBar: {
-            out[0] = combat_.hasHealthBar();
+            out[0] = combat_.hasEchoBossHealth();
             break;
         }
         case rust::WorkflowOp::EchoDetectedDrops: {
             out[0] = !world_.echoes().empty();
+            break;
+        }
+        case rust::WorkflowOp::SettleEchoExitDialog: {
+            const bool weeklyEchoOnly = config_["Teleport to Boss"] == "Weekly Challenge" &&
+                                        !(enhanced_ && config_["Advanced Skill Material Mode"].toBool());
+            settleBossExitDialog(c_, weeklyEchoOnly);
             break;
         }
         case rust::WorkflowOp::EchoRunFailure: {

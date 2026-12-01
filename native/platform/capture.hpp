@@ -21,6 +21,7 @@ QJsonArray
 captureCapabilities(const Config &config,
                     const std::function<std::vector<Device>(const QString &)> &enumerateDevices = devices,
                     const std::function<std::vector<Mode>(const Config &)> &enumerateModes = modes);
+bool isBlackDesktopFrame(const QImage &image);
 class Capture {
     friend struct CaptureFlowSdk;
     friend struct CaptureDsRunSdk;
@@ -37,6 +38,8 @@ class Capture {
     QString error_;
     QString desktopRecovery_;
     bool ready_ = false;
+    bool usingWin32Fallback_ = false;
+    bool usingDxgiCompositionAssist_ = false;
     std::atomic<bool> stop_{false};
     uint64_t seq_ = 0;
     uint64_t unchangedPolls_ = 0;

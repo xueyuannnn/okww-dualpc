@@ -10,6 +10,7 @@
 
 ## Windows compatibility
 
+- Base Win7 application builds on the latest published GitHub application Release tag and its exact commit, excluding environment releases and drafts. Do not include unreleased development changes or change only the version label. Keep Win7 platform adaptations separate.
 - Maintain Windows 7 SP1 x64 as a separate compatibility target alongside the Windows 10/11 build. Follow `docs/windows-compatibility.md` for the current status and acceptance requirements.
 - Keep the task, combat and device protocol behavior shared. Isolate platform and dependency differences instead of downgrading the modern runtime.
 - When changing Windows APIs, capture, inference, Python dependencies or packaging, check both targets. Run `tools_release/audit_win7.py --check-optional-apis` for source changes.

@@ -1506,9 +1506,48 @@ void Window::failStartup(const QString &error) {
     updateStartControl();
     emit startupFailed(error);
 }
+#ifdef OKWW_NATIVE_ONLY
+void Window::finishUnattendedFailure(const QString &error, QJsonObject event) {
+    if (unattendedExitCode_ != 0)
+        return;
+    unattendedExitCode_ = 1;
+    closing_ = true;
+    log(error);
+    const bool engineRecordsResult = event["selected_task"].toString() == unattendedTask_
+        && event.contains("selected_task");
+    if (!engineRecordsResult) {
+        try {
+            event["event"] = "error";
+            event["error"] = error;
+            event["task"] = unattendedTask_;
+            event["elapsed_seconds"] = unattendedClock_.elapsed() / 1000.;
+            if (!busy_)
+                event["devices"] = backend_.snapshot();
+            if (event["diagnostic_report"].toString().isEmpty())
+                event = runtime::saveDiagnostic(data_, event);
+            writeJson(data_ + "/native-last-run.json",
+                      {{"task", unattendedTask_}, {"success", false}, {"error", error},
+                       {"finished", QDateTime::currentDateTime().toString(Qt::ISODate)},
+                       {"diagnostic_report", event["diagnostic_report"]},
+                       {"seconds", event["elapsed_seconds"]}});
+        } catch (const std::exception &exception) {
+            log("运行结果保存失败：" + errorText(exception));
+        }
+    }
+    // The shutdown path joins the engine worker before dropping its capture.
+    // An engine error can be delivered just before the worker writes its last result.
+    QTimer::singleShot(0, this, &Window::requestExit);
+}
+#endif
 void Window::showExecutionError(const QString &error, QJsonObject event) {
     pendingStart_.reset();
     startupTimer_.stop();
+#ifdef OKWW_NATIVE_ONLY
+    if (unattendedClock_.isValid()) {
+        finishUnattendedFailure(error, std::move(event));
+        return;
+    }
+#endif
     pauseExecution();
     executionError_ = error;
     retryTaskId_ = event["task"].toString(currentTask_);
@@ -1707,7 +1746,14 @@ void Window::startTask(QString id, bool exitAfter, double limitSeconds) {
         return;
     }
     if(config_.browserCloud() && openedCloudBrowserPreference_!=config_.s("capture.cloud_browser")) {
-        showCloudGameHint("请先点击“打开云游戏浏览器”，登录并进入游戏后再启动。");
+        const QString hint = "请先点击“打开云游戏浏览器”，登录并进入游戏后再启动。";
+#ifdef OKWW_NATIVE_ONLY
+        if (unattendedClock_.isValid()) {
+            failStartup(hint);
+            return;
+        }
+#endif
+        showCloudGameHint(hint);
         return;
     }
     pendingStart_ = StartRequest{id, exitAfter, limitSeconds, config_};
@@ -2000,9 +2046,14 @@ void Window::updateStatus() {
         test->setProperty("boxConnected", box["connected"].toBool());
         test->setEnabled(running && box["connected"].toBool() && !pendingStart_ && !stopRequested_ && !stoppingDevices_);
     }
+    QString captureConnectionLabel = "已连接";
+    if (actual["fallback_from"] == "DXGI")
+        captureConnectionLabel = "已改用 Win32";
+    else if (actual["backend"] == "WEBRTC")
+        captureConnectionLabel = actual["browser_capture"] == "video" ? "WebRTC 视频流" : "浏览器页面";
     captureConnection_->setText(
         captured ? QString("%1 · 实测 %2 FPS")
-                       .arg(actual["backend"] == "WEBRTC" ? (actual["browser_capture"] == "video" ? "WebRTC 视频流" : "浏览器页面") : "已连接")
+                       .arg(captureConnectionLabel)
                        .arg(actual["measured_fps"].toDouble(), 0, 'f', 1)
                  : "未连接");
     boxConnection_->setText(s["dry_run"].toBool()       ? "离线测试 · 未连接实物"

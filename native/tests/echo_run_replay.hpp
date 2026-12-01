@@ -36,6 +36,7 @@ struct World {
 };
 struct Probe {
     int scene, drops_ = 0, totalCompleted_ = 0, calls = 0;
+    int exitDialogChecks = 0;
     bool enhanced_ = false, realm_ = false, treatAsWorld_ = true, justEntered_ = true;
     QString aimBoss_ = "old-boss";
     QJsonObject config_, saved;

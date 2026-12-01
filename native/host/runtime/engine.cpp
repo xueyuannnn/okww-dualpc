@@ -56,7 +56,11 @@ Engine::Engine(Backend &backend, QString root, QString data, QObject *parent)
             break;
         }
         case rust::EngineOp::DefaultModelPath: {
+#ifdef OKWW_WINDOWS7
+            models = root_ + "/assets/ocr/ppocrv6-small";
+#else
             models = root_ + "/assets/ocr/ppocrv5";
+#endif
             break;
         }
         case rust::EngineOp::ModelExists: {

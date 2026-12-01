@@ -118,6 +118,35 @@ struct Scenes {
 class WorkflowTests : public QObject {
     Q_OBJECT
   private slots:
+    void titleConnectRequiresStableButton_data() {
+        QTest::addColumn<QString>("scenario");
+        QTest::addColumn<bool>("expectedClick");
+        QTest::newRow("remote-title") << QString("title") << true;
+        QTest::newRow("button-disappears") << QString("loading") << false;
+        QTest::newRow("phone-login") << QString("phone") << false;
+        QTest::newRow("unrelated-status") << QString("status") << false;
+    }
+    void titleConnectRequiresStableButton() {
+        QFETCH(QString, scenario);
+        QFETCH(bool, expectedClick);
+        Scenes s;
+        s.c.streamedCapture = true;
+        s.c.desktopRecognitionMode = "remote";
+        s.c.task = "AutoLoginTask";
+        s.frames["title"] = s.frames["blank"];
+        s.words["title"] = {s.word(scenario == "status" ? "无法点击连接" : "点击连接", .468, .923, .064)};
+        if (scenario == "phone")
+            s.words["title"].append(s.word("+86", .45, .43));
+        if (scenario == "loading")
+            s.clock.tick = [&] { if (s.clock.time >= 4.) s.scene = "blank"; };
+        s.show("title");
+
+        QCOMPARE(s.c.login(), expectedClick);
+        QCOMPARE(s.clicks(), expectedClick ? 1 : 0);
+        if (expectedClick)
+            QVERIFY(s.words["title"].front().box.contains(s.pointer));
+        QVERIFY(s.input.idle());
+    }
     void cameraResetDoesNotMoveCapturedGamePointer() {
         Scenes s;
         s.show("world");
@@ -355,6 +384,30 @@ class WorkflowTests : public QObject {
         s.clock.time += 1.6;
         QVERIFY(!combat.active());
         QVERIFY(!s.c.state->inCombat);
+        QVERIFY(s.input.idle());
+    }
+    void echoRoundCanReenterWithOnlyConfirmedBossSliver() {
+        Scenes s;
+        s.c.task = "FarmEchoTask2";
+        s.c.streamedCapture = true;
+        s.frame("low", {"no_target", "char_2_text", "char_3_text"});
+        cv::rectangle(s.frames["low"], {680, 56, 7, 10}, cv::Scalar(60, 175, 234), cv::FILLED);
+        s.words["low"] = {s.word("Lv. 90 Boss", .44, .014, .12, .025)};
+        s.show("low");
+
+        CombatSession combat(s.c, s.root, s.directory.path());
+        QVERIFY(!combat.active());
+        QVERIFY(combat.hasEchoBossHealth());
+        bool entered = false;
+        combat.onCombatCheck = [&]() -> bool {
+            entered = true;
+            throw Cancelled{};
+        };
+        CombatOptions options;
+        options.waitSeconds = 1.;
+        options.target = true;
+        QVERIFY_THROWS_EXCEPTION(Cancelled, combat.combatOnce(options));
+        QVERIFY(entered);
         QVERIFY(s.input.idle());
     }
     void localDesktopBgraFramesRecognizeEachMemberAndStopAtTheEndOfCombat() {
@@ -599,6 +652,56 @@ class WorkflowTests : public QObject {
         QCOMPARE(committedAt, 7);
         QCOMPARE(taps, 1);
         QCOMPARE(attacks, 0);
+    }
+    void switchTargetFallingDuringRotationUsesCurrentCharacter() {
+        using O = rust::SessionOp;
+        double now = 1.;
+        int frame = 0, choices = 0, taps = 0, attacks = 0;
+        const std::array args{1., 0.};
+        rust::sessionRun(rust::SessionMethod::SwitchNext, args,
+            [&](O op, const double *a, double *out, const std::exception_ptr &) {
+                switch (op) {
+                case O::Now: out[0] = now; break;
+                case O::PartySize: out[0] = 2.; break;
+                case O::ChooseDecision: out[0] = ++choices == 1 ? 0. : 1.; break;
+                case O::DecisionMatchesPrevious: out[0] = choices > 1; break;
+                case O::PreviousIndex: out[0] = 1.; break;
+                case O::ReadHud: out[0] = 1.; out[1] = 2.; out[2] = 1.; break;
+                case O::TargetDowned: out[0] = frame > 0; break;
+                case O::TapTargetIndex: ++taps; break;
+                case O::PreviousNormalAttack: ++attacks; QCOMPARE(a[0], .2); break;
+                case O::NextFrame: ++frame; now += .03; break;
+                case O::Sleep: now += a[0]; break;
+                case O::Throw: QFAIL("a confirmed downed target must not exhaust switch timeout"); break;
+                default: break;
+                }
+            });
+        QCOMPARE(choices, 2);
+        QCOMPARE(taps, 1);
+        QCOMPARE(attacks, 1);
+    }
+    void towerDownedPortraitReplay() {
+        const auto replay = qEnvironmentVariable("OKWW_TOWER_DOWNED_REPLAY");
+        if (replay.isEmpty())
+            QSKIP("Set OKWW_TOWER_DOWNED_REPLAY to the folder containing the recorded tower frames");
+        Scenes s;
+        CombatVision vision(s.c, s.root + "/native/resources/characters.json");
+        for (const auto &[capture, downed] : {std::pair{"dec01-beta104-tower-active1423", false},
+                                             std::pair{"dec01-beta104-tower-combat-finished", true}}) {
+            const auto frame = readImage(replay + '/' + capture + "/capture-frame.png");
+            QVERIFY(!frame.empty());
+            s.c.frame = frame;
+            ++s.c.frameVersion;
+            const auto hud = vision.party();
+            QVERIFY(hud.visible);
+            QCOMPARE(hud.size, 2);
+            if (downed)
+                QCOMPARE(hud.current, 1);
+            QCOMPARE(vision.downedMember(0, "char_danjin"), downed);
+            QVERIFY(!vision.downedMember(1, "char_verina"));
+            QVERIFY(!vision.downedMember(2, "char_danjin"));
+            QVERIFY(!vision.downedMember(0, "char_chisa"));
+        }
     }
     void remoteCompressionKeepsPartyAndTargetRecognition() {
         QFETCH(int,quality); QFETCH(int,height);
@@ -918,6 +1021,199 @@ class WorkflowTests : public QObject {
         QCOMPARE(sidebarClicks, 0);
         QCOMPARE(s.scene, QString("world"));
         QVERIFY(s.clock.time < 15);
+    }
+    void remoteGuideRecognizesMinimapIconsBelowAWindowBorder() {
+        Scenes s;
+        s.c.streamedCapture = true;
+        const auto shiftIcon = [&](const QString &scene, const QString &feature) {
+            auto &frame = s.frames[scene];
+            const auto box = s.templates.box(feature, s.size);
+            const cv::Rect original(box.x(), box.y(), box.width(), box.height());
+            const auto icon = frame(original).clone();
+            frame(original).setTo(cv::Scalar(17, 23, 31));
+            icon.copyTo(frame(original + cv::Point(0, 24)));
+        };
+        shiftIcon("realm", "illusive_realm_exit");
+        shiftIcon("world", "world_earth_icon");
+        Navigation navigation(s.c);
+        s.show("realm");
+        QVERIFY(navigation.inRealm());
+        QVERIFY(!navigation.inWorld());
+        s.show("world");
+        QVERIFY(navigation.inWorld());
+        QVERIFY(!navigation.inRealm());
+        s.c.localDesktopGame = true;
+        QVERIFY(!navigation.inWorld());
+    }
+    void beginningANewTaskLeavesOnlyAnExplicitlyFailedChallenge() {
+        Scenes s;
+        s.c.streamedCapture = true;
+        s.c.state->loggedIn = true;
+        s.profile.set("Task Recovery", "Resume Interrupted Tasks", false);
+        s.frame("result", {});
+        const auto exit = s.word("退出副本", .34, .84, .065);
+        s.words["result"] = {s.word("挑战成功", .44, .28, .12), exit};
+        s.action = [&](const QJsonObject &event) {
+            if (s.leftUp(event) && (s.pointer - exit.center().toPoint()).manhattanLength() < 12)
+                s.scene = "world";
+        };
+        s.show("result");
+        QVERIFY_THROWS_EXCEPTION(NavigationFailure, Navigation(s.c).ensureMain(2., true));
+        QCOMPARE(s.clicks(), 0);
+        s.words["result"][0].text = "挑战失败";
+        Navigation(s.c).ensureMain(4., true);
+        QCOMPARE(s.clicks(), 1);
+        QCOMPARE(s.scene, QString("world"));
+    }
+    void shieldedBossNeedsAlignedGaugesAndAnEnemyLevel() {
+        Scenes s;
+        s.frame("boss", {});
+        auto &frame = s.frames["boss"];
+        cv::rectangle(frame, cv::Rect(678, 56, 400, 10), cv::Scalar(8, 231, 249), cv::FILLED);
+        cv::rectangle(frame, cv::Rect(678, 77, 266, 6), cv::Scalar(250, 250, 250), cv::FILLED);
+        s.show("boss");
+        CombatVision vision(s.c, s.root + "/native/resources/characters.json");
+        QVERIFY(!vision.shieldedBossHealth());
+        s.words["boss"] = {s.word("Lv.90 千傀重楼·渊底遗音", .417, .018, .17, .024)};
+        QVERIFY(vision.shieldedBossHealth());
+        frame(cv::Rect(678, 77, 266, 6)).setTo(cv::Scalar(17, 23, 31));
+        QVERIFY(!vision.shieldedBossHealth());
+        auto shield = s.templates.pattern("boss_break_shield", s.size);
+        if (shield.channels() == 1) cv::cvtColor(shield, shield, cv::COLOR_GRAY2BGR);
+        const auto box = s.templates.box("boss_break_shield", s.size);
+        shield.copyTo(frame(cv::Rect(box.x(), box.y(), box.width(), box.height())));
+        s.show("boss");
+        QVERIFY(vision.shieldedBossHealth());
+        s.words["boss"].clear();
+        QVERIFY(!vision.shieldedBossHealth());
+    }
+    void replaysCapturedShortGoldBossHealthAndVictory() {
+        const auto alive = qEnvironmentVariable("OKWW_SHORT_GOLD_BOSS_REPLAY");
+        const auto victory = qEnvironmentVariable("OKWW_BOSS_VICTORY_REPLAY");
+        const auto models = qEnvironmentVariable("OKWW_REPLAY_OCR_MODELS");
+        if (alive.isEmpty() || victory.isEmpty() || models.isEmpty())
+            QSKIP("Set the captured live and finished boss frames and OCR model directory");
+        Scenes s;
+        s.c.streamedCapture = true;
+        s.c.desktopRecognitionMode = "remote";
+        s.frames["alive"] = readImage(alive);
+        s.frames["victory"] = readImage(victory);
+        QVERIFY(!s.frames["alive"].empty());
+        QVERIFY(!s.frames["victory"].empty());
+        Ocr ocr(models);
+        s.textOverride = [&](QRect area, QVector<TextLine>) {
+            return ocr.read(s.frames[s.scene], area, .65);
+        };
+        CombatVision vision(s.c, s.root + "/native/resources/characters.json");
+        s.show("alive");
+        QVERIFY(!vision.healthBar(true));
+        QVERIFY(!vision.lowBossHealth());
+        QVERIFY(vision.shieldedBossHealth());
+        QVERIFY(domainCombatObjective(s.c));
+        QVERIFY(!domainRewardObjective(s.c));
+        s.show("victory");
+        QVERIFY(!vision.shieldedBossHealth());
+        QVERIFY(!domainCombatObjective(s.c));
+        QVERIFY(domainRewardObjective(s.c));
+        QVERIFY(s.events.isEmpty());
+    }
+    void finishedBossChoosesTheRightExitButton() {
+        Scenes s;
+        s.frame("dialog", {});
+        const auto heading = s.word("确认离开", .46, .46, .07, .04);
+        const auto retry = s.word("重新挑战", .30, .61, .07, .04);
+        const auto confirm = s.word("确认", .63, .61, .05, .04);
+        s.words["dialog"] = {heading, retry, confirm};
+        s.action = [&](const QJsonObject &event) {
+            if (s.leftUp(event) && confirm.box.contains(s.pointer))
+                s.scene = "world";
+        };
+        s.show("dialog");
+        settleBossExitDialog(s.c);
+        QCOMPARE(s.clicks(), 1);
+        QCOMPARE(s.scene, QStringLiteral("world"));
+
+        s.words["dialog"][0].text = "确认消耗结晶波片";
+        s.show("dialog");
+        settleBossExitDialog(s.c);
+        QCOMPARE(s.clicks(), 1);
+        QCOMPARE(s.scene, QStringLiteral("dialog"));
+    }
+    void replaysCapturedBossExitDialog() {
+        const auto sample = qEnvironmentVariable("OKWW_BOSS_EXIT_REPLAY");
+        const auto models = qEnvironmentVariable("OKWW_REPLAY_OCR_MODELS");
+        if (sample.isEmpty() || models.isEmpty()) QSKIP("Set the 1080p boss-exit replay and OCR model paths");
+        Scenes s;
+        const auto frame = readImage(sample);
+        QVERIFY(!frame.empty());
+        QCOMPARE(QSize(frame.cols, frame.rows), s.size);
+        s.frames["dialog"] = frame;
+        Ocr ocr(models);
+        s.textOverride = [&](QRect area, QVector<TextLine> fallback) {
+            return s.scene == "dialog" ? ocr.read(frame, area, .65) : fallback;
+        };
+        s.action = [&](const QJsonObject &event) {
+            if (s.leftUp(event) && QRect(1170, 625, 235, 110).contains(s.pointer))
+                s.scene = "world";
+        };
+        s.show("dialog");
+        settleBossExitDialog(s.c);
+        QCOMPARE(s.clicks(), 1);
+        QCOMPARE(s.scene, QStringLiteral("world"));
+    }
+    void completedWeeklyEchoOpensAndConfirmsExit() {
+        Scenes s;
+        s.frame("realm", {"char_2_text", "char_3_text", "illusive_realm_exit"});
+        s.frame("dialog", {});
+        const auto confirm = s.word("确认", .63, .61, .05, .04);
+        int escapeCount = 0;
+        s.action = [&](const QJsonObject &event) {
+            if (s.keyUp(event, Input::keyCode("esc"))) {
+                ++escapeCount;
+                s.scene = "dialog";
+            }
+            if (s.leftUp(event) && confirm.box.contains(s.pointer))
+                s.scene = "world";
+        };
+        s.show("realm");
+        s.words["dialog"] = {s.word("确认离开", .46, .46, .07, .04),
+                             s.word("重新挑战", .30, .61, .07, .04), confirm};
+        settleBossExitDialog(s.c, true);
+        QCOMPARE(escapeCount, 1);
+        QCOMPARE(s.clicks(), 1);
+        QCOMPARE(s.scene, QStringLiteral("world"));
+
+        settleBossExitDialog(s.c, true);
+        QCOMPARE(escapeCount, 1);
+        QCOMPARE(s.clicks(), 1);
+    }
+    void completedWeeklyEchoRetriesOnlyTheSameExitPrompt() {
+        Scenes s;
+        s.frame("dialog", {});
+        const auto confirm = s.word("确认", .63, .61, .05, .04);
+        s.words["dialog"] = {s.word("确认离开", .46, .46, .07, .04),
+                             s.word("重新挑战", .30, .61, .07, .04), confirm};
+        int confirmations = 0;
+        s.action = [&](const QJsonObject &event) {
+            if (s.leftUp(event) && confirm.box.contains(s.pointer) && ++confirmations == 2)
+                s.scene = "world";
+        };
+        s.show("dialog");
+        settleBossExitDialog(s.c, true);
+        QCOMPARE(s.clicks(), 2);
+        QCOMPARE(s.scene, QStringLiteral("world"));
+
+        s.frame("other", {});
+        s.words["other"] = s.words["dialog"];
+        s.words["other"][0].text = "确认消耗结晶波片";
+        s.action = [&](const QJsonObject &event) {
+            if (s.leftUp(event) && confirm.box.contains(s.pointer))
+                s.scene = "other";
+        };
+        s.show("dialog");
+        QVERIFY_THROWS_EXCEPTION(NavigationFailure, settleBossExitDialog(s.c, true));
+        QCOMPARE(s.clicks(), 3);
+        QCOMPARE(s.scene, QStringLiteral("other"));
     }
     void browserEchoWaitsForTheSelectedCategoryAndStopsScrollingIfItChanges() {
         Scenes s;
@@ -1531,6 +1827,57 @@ class WorkflowTests : public QObject {
             QVERIFY(s.input.idle());
         }
     }
+    void cycleExitReplaysWorldWithPerformanceOverlay() {
+        const auto worldPath = qEnvironmentVariable("OKWW_CYCLE_RETURN_REPLAY");
+        const auto realmPath = qEnvironmentVariable("OKWW_CYCLE_INSIDE_REPLAY");
+        if (worldPath.isEmpty() || realmPath.isEmpty())
+            QSKIP("Set the captured cycle world and dungeon frames");
+        Scenes s;
+        s.c.streamedCapture = true;
+        s.c.desktopRecognitionMode = "remote";
+        s.frames["overlay-world"] = readImage(worldPath);
+        s.frames["overlay-realm"] = readImage(realmPath);
+        QVERIFY(!s.frames["overlay-world"].empty());
+        QVERIFY(!s.frames["overlay-realm"].empty());
+        s.show("overlay-realm");
+        Navigation navigation{s.c};
+        QVERIFY(navigation.inRealm());
+        QVERIFY(!navigation.inWorld());
+        int escapes = 0;
+        s.action = [&](const QJsonObject &event) {
+            if (s.keyUp(event, Input::keyCode("esc"))) {
+                ++escapes;
+                s.scene = "overlay-world";
+            }
+        };
+        navigation.exitRealm(10);
+        QVERIFY(navigation.inWorld());
+        QVERIFY(!navigation.inRealm());
+        QCOMPARE(escapes, 1);
+        QVERIFY(s.clock.time < 7.);
+    }
+    void nightmareExitReplaysWorldWithPerformanceOverlay() {
+        const auto worldPath = qEnvironmentVariable("OKWW_NEST_RETURN_REPLAY");
+        const auto realmPath = qEnvironmentVariable("OKWW_NEST_INSIDE_REPLAY");
+        if (worldPath.isEmpty() || realmPath.isEmpty())
+            QSKIP("Set the saved world and dungeon frames");
+        Scenes s;
+        s.c.streamedCapture = true;
+        s.c.desktopRecognitionMode = "remote";
+        for (const auto &entry : {qMakePair(QString("overlay-world"), worldPath),
+                                  qMakePair(QString("overlay-realm"), realmPath)}) {
+            const auto frame = readImage(entry.second);
+            QVERIFY(!frame.empty());
+            s.frames[entry.first] = frame;
+        }
+        s.show("overlay-world");
+        QVERIFY(s.c.inTeam());
+        leaveNest(s.c, false);
+        QVERIFY(s.events.isEmpty());
+        s.show("overlay-realm");
+        QVERIFY_THROWS_EXCEPTION(NavigationFailure, leaveNest(s.c, false));
+        QVERIFY(s.events.isEmpty());
+    }
     void repeatedDomainWaitsForVerifiedNextRound_data() {
         QTest::addColumn<bool>("fast");
         QTest::newRow("loading-then-party") << false;
@@ -1685,6 +2032,164 @@ class WorkflowTests : public QObject {
         s.show("merge");
         QVERIFY_EXCEPTION_THROWN(awaitEchoMergeResult(s.c), std::runtime_error);
         QCOMPARE(s.clicks(), 0);
+    }
+    void mergeOnlySubmitsAFullBatchAndStopsWithoutAResult_data() {
+        QTest::addColumn<QString>("selection");
+        QTest::addColumn<bool>("confirmed");
+        QTest::newRow("short-batch") << QString("99/100") << false;
+        QTest::newRow("wrong-numerator") << QString("1100/100") << false;
+        QTest::newRow("wrong-denominator") << QString("100/1000") << false;
+        QTest::newRow("missing-count") << QString() << false;
+        QTest::newRow("exact-count") << QString("100/100") << true;
+        QTest::newRow("formatted-count") << QString("已选数量：100 ／ 100") << true;
+    }
+    void mergeRejectsAmbiguousEntry_data() {
+        QTest::addColumn<QString>("body");
+        QTest::addColumn<QString>("outsideBody");
+        QTest::addColumn<bool>("enters");
+        QTest::newRow("generic-cancel") << QString("确认离开挑战") << QString("取消") << false;
+        QTest::newRow("no-merge-in-body") << QString("已弃置的声骸过多") << QString("数据融合") << false;
+        QTest::newRow("smart-discard") << QString("已弃置的声骸可使用智能弃置或数据融合") << QString() << false;
+        QTest::newRow("no-discard-in-body") << QString("声骸可前往数据融合") << QString() << false;
+        QTest::newRow("simplified") << QString("已弃置的声骸过多，请前往数据融合") << QString("取消") << true;
+        QTest::newRow("traditional") << QString("已棄置的聲骸過多，請前往數據融合") << QString("取消") << true;
+        QTest::newRow("english") << QString("You have many discarded Echoes. Go to Data Merge.") << QString("Cancel") << true;
+    }
+    void mergeRejectsAmbiguousEntry() {
+        QFETCH(QString, body);
+        QFETCH(QString, outsideBody);
+        QFETCH(bool, enters);
+        Scenes s;
+        s.frame("prompt", {"cancel_button_hcenter_vcenter"});
+        s.frame("inventory", {"echo_select_all"});
+        s.words["prompt"] = {s.word(body, .42, .42), s.word(outsideBody, .235, .62)};
+        int promptClicks = 0;
+        s.action = [&](const QJsonObject &event) {
+            if (s.keyUp(event, Input::keyCode("b"))) {
+                s.scene = "prompt";
+            } else if (s.leftUp(event) && s.scene == "prompt") {
+                ++promptClicks;
+                s.scene = "inventory";
+            } else if (s.keyUp(event, Input::keyCode("esc"))) {
+                s.scene = "world";
+            }
+        };
+        s.show("world");
+        EchoOperations operations{s.c, s.directory.path()};
+        QCOMPARE(operations.merge(), 0);
+        QCOMPARE(promptClicks, enters ? 1 : 0);
+        QVERIFY(enters || s.clicks() == 0);
+        QVERIFY(s.input.idle());
+    }
+    void mergeOnlySubmitsAFullBatchAndStopsWithoutAResult() {
+        QFETCH(QString, selection);
+        QFETCH(bool, confirmed);
+        Scenes s;
+        s.frame("prompt", {"cancel_button_hcenter_vcenter"});
+        s.frame("inventory", {"echo_select_all"});
+        s.words["prompt"] = {s.word("已弃置的声骸过多，请前往数据融合", .42, .42)};
+        s.words["inventory"] = {s.word(selection, .71, .8)};
+        const QPoint submit = gameBox(s.frames["blank"], .781, .909, .784, .912).center();
+        int submissions = 0;
+        int inventoryVisits = 0;
+        s.action = [&](const QJsonObject &event) {
+            if (s.keyUp(event, Input::keyCode("b"))) {
+                s.scene = "prompt";
+            } else if (s.leftUp(event) && s.scene == "prompt") {
+                ++inventoryVisits;
+                s.scene = "inventory";
+            } else if (s.leftUp(event) && (s.pointer - submit).manhattanLength() <= 5) {
+                ++submissions;
+                s.scene = "blank";
+            } else if (s.keyUp(event, Input::keyCode("esc"))) {
+                s.scene = "world";
+            }
+        };
+        s.show("world");
+        EchoOperations operations{s.c, s.directory.path()};
+        try {
+            QCOMPARE(operations.merge(), 0);
+            QVERIFY2(!confirmed, "The missing merge result should abort the task");
+        } catch (const std::exception &error) {
+            QVERIFY2(confirmed, qPrintable(errorText(error)));
+            QCOMPARE(errorText(error), QString("合成结果未确认，停止重复合成"));
+        }
+        QCOMPARE(inventoryVisits, 1);
+        QCOMPARE(submissions, confirmed ? 1 : 0);
+        QVERIFY(s.input.idle());
+    }
+    void reconstructRequiresRecognizedMainAndExactOption_data() {
+        QTest::addColumn<QStringList>("current");
+        QTest::addColumn<QString>("target");
+        QTest::addColumn<QString>("error");
+        QTest::newRow("numeric-only") << QStringList{"22.0%", "100"} << QString("暴击")
+                                     << QString("找不到当前主属性");
+        QTest::newRow("conflicting-labels") << QStringList{"暴击", "生命"} << QString("攻击")
+                                          << QString("找不到当前主属性");
+        QTest::newRow("same-property") << QStringList{"主属性：暴击伤害 44.0%"} << QString("暴击伤害")
+                                       << QString("目标属性和当前属性相同，请修改声骸过滤条件");
+        QTest::newRow("matching-prefix") << QStringList{"暴击伤害", "44.0%"} << QString("暴击")
+                                        << QString("未能确认重构结果，停止继续消耗材料");
+        QTest::newRow("attack-with-icon") << QStringList{"生命", "33.0%"} << QString("攻击")
+                                         << QString("未能确认重构结果，停止继续消耗材料");
+    }
+    void reconstructRequiresRecognizedMainAndExactOption() {
+        QFETCH(QStringList, current);
+        QFETCH(QString, target);
+        QFETCH(QString, error);
+        Scenes s;
+        s.profile.set("ChangeEchoTask", "目标属性", target);
+        for (const auto &scene : {"bag", "enhance", "main", "choices", "confirm", "submit"})
+            s.frame(scene, {});
+        s.words["bag"] = {s.word("培养", .86, .90, .08), s.word("声骸技能", .67, .49, .09)};
+        s.words["enhance"] = {s.word("声骸强化", .44, .10)};
+        for (int index = 0; index < current.size(); ++index)
+            s.words["enhance"].append(s.word(current[index], .135 + index * .1, .24, .08));
+        s.words["main"] = {s.word("主音属性", .20, .44)};
+        const auto crit = s.word("暴击", .40, .4);
+        const auto attack = s.word("X攻击", .155, .28);
+        s.words["choices"] = {s.word("暴击伤害", .20, .4), crit, attack};
+        s.words["confirm"] = {s.word("确认", .77, .83)};
+        s.words["submit"] = {s.word("数据重构", .43, .90)};
+        QPoint selected;
+        int submissions = 0;
+        s.action = [&](const QJsonObject &event) {
+            if (!s.leftUp(event))
+                return;
+            if (s.scene == "bag") {
+                s.scene = "enhance";
+            } else if (s.scene == "enhance") {
+                s.scene = "main";
+            } else if (s.scene == "main") {
+                s.scene = "choices";
+            } else if (s.scene == "choices") {
+                selected = s.pointer;
+                s.scene = "confirm";
+            } else if (s.scene == "confirm") {
+                s.scene = "submit";
+            } else if (s.scene == "submit") {
+                ++submissions;
+                s.scene = "blank";
+            }
+        };
+        s.show("bag");
+        EchoOperations operations{s.c, s.directory.path()};
+        QString actualError;
+        try {
+            operations.change();
+        } catch (const std::exception &caught) {
+            actualError = errorText(caught);
+        }
+        QCOMPARE(actualError, error);
+        if (s.scene == "blank") {
+            const auto expected = target == "攻击" ? attack.center() : crit.center();
+            QVERIFY((selected - expected.toPoint()).manhattanLength() <= 3);
+            QCOMPARE(submissions, 1);
+        } else {
+            QCOMPARE(s.scene, QString("enhance"));
+            QCOMPARE(submissions, 0);
+        }
+        QVERIFY(s.input.idle());
     }
     void weeklyMaterialConfirmationIsNotARewardReceipt() {
         Scenes s;
@@ -1977,6 +2482,81 @@ class WorkflowTests : public QObject {
         QCOMPARE(confirmations, 1);
         QCOMPARE(returns, 1);
         QCOMPARE(s.scene, QString("book"));
+    }
+    void weeklyStageObjectiveCanResumeWithTheCenteredConfirm_data() {
+        QTest::addColumn<QString>("source");
+        QTest::addColumn<QString>("replayVariable");
+        QTest::addColumn<bool>("isStageObjective");
+        QTest::addColumn<QString>("locale");
+        QTest::newRow("card-objective") << "card" << "" << true << "zh_CN";
+        QTest::newRow("remote-objective") << "remote" << "" << true << "zh_TW";
+        QTest::newRow("local-objective") << "local" << "" << true << "en_US";
+        QTest::newRow("generic-confirm") << "card" << "" << false << "zh_CN";
+        QTest::newRow("captured-dxgi-objective") << "remote" << "OKWW_GARDEN_STAGE_DXGI_REPLAY" << true << "zh_CN";
+        QTest::newRow("captured-nv12-objective") << "card" << "OKWW_GARDEN_STAGE_NV12_REPLAY" << true << "zh_CN";
+    }
+    void weeklyStageObjectiveCanResumeWithTheCenteredConfirm() {
+        QFETCH(QString, source);
+        QFETCH(QString, replayVariable);
+        QFETCH(bool, isStageObjective);
+        QFETCH(QString, locale);
+        Scenes s;
+        s.c.streamedCapture = source != "card";
+        s.c.desktopRecognitionMode = source == "local" ? "local" : "remote";
+        s.frame("dialog", {"garden_confirm"});
+        s.frame("finish", {"a_garden_back", "a_garden_restart"});
+        s.frame("book", {"gray_book_quest"});
+        s.words["book"] = {s.word("周度游历", .3, .12), s.word("本周游历值已满", .1, .8, .22)};
+        const auto confirm = s.word(locale == "en_US" ? "Confirm" : locale == "zh_TW" ? "確認" : "确认",
+            .48, .64, .04, .042);
+        QString heading = "乐园阶段1/7目标", body = "本阶段天数";
+        if (locale == "en_US") {
+            heading = "Garden Stage 2 / 7 Objectives";
+            body = "Please complete the current stage objectives.";
+        } else if (locale == "zh_TW") {
+            heading = "樂園階段 3／7 目標";
+            body = "本階段天數";
+        }
+        s.words["dialog"] = {confirm, s.word(body, .276, .415, .1, .036),
+            s.word(isStageObjective ? heading : QStringLiteral("乐园商店"), .415, .205, .21, .056)};
+        std::unique_ptr<Ocr> ocr;
+        if (!replayVariable.isEmpty()) {
+            const auto sample = qEnvironmentVariable(replayVariable.toLatin1().constData());
+            const auto models = qEnvironmentVariable("OKWW_REPLAY_OCR_MODELS");
+            if (sample.isEmpty() || models.isEmpty())
+                QSKIP("Set the saved Garden stage frame and OCR model directory");
+            s.frames["dialog"] = readImage(sample);
+            QVERIFY(!s.frames["dialog"].empty());
+            ocr = std::make_unique<Ocr>(models);
+            s.textOverride = [&](QRect area, QVector<TextLine> current) {
+                return s.scene == "dialog" ? ocr->read(s.frames[s.scene], area, .75) : current;
+            };
+        }
+        int confirmed = 0;
+        s.action = [&](const QJsonObject &event) {
+            if (s.keyUp(event, Input::keyCode("esc")) && s.scene == "dialog")
+                s.scene = "world";
+            if (s.keyUp(event, Input::keyCode("f2")))
+                s.scene = "book";
+            if (!s.leftUp(event))
+                return;
+            if (s.scene == "dialog") {
+                if (!isStageObjective || !confirm.box.contains(s.pointer))
+                    fail("周常误点通用确认，或未点击识别到的阶段目标按钮");
+                ++confirmed;
+                s.scene = "finish";
+            } else if (s.scene == "finish") {
+                if (!s.templates.box("a_garden_back", s.size).contains(s.pointer))
+                    fail("周常未从结算返回");
+                s.scene = "world";
+            }
+        };
+        s.show("dialog");
+        QVERIFY(!s.c.find("garden_new_stage"));
+        Garden(s.c, s.root).run();
+        QCOMPARE(confirmed, isStageObjective ? 1 : 0);
+        QCOMPARE(s.scene, QString("book"));
+        QVERIFY(s.input.idle());
     }
     void weeklyRoundUsesMaxAndChecksSkillEachTurnThenReturnsToWeeklyRewards() {
         Scenes s;

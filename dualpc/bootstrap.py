@@ -7,6 +7,11 @@ from .settings import Settings
 def make_config(settings: Settings, root: Path):
     from config import config as upstream
     config = dict(upstream)
+    # Only the isolated Win7 distribution writes this marker. Modern Python
+    # keeps its existing OpenVINO backend and dependencies.
+    if Path(__file__).with_name('win7_runtime.json').is_file():
+        from .win7_inference import install_ocr_backend
+        install_ocr_backend(Path(__file__).resolve().parents[1])
     config.update({"gui_title": "OK-WW-E 双机 · 外部采集 + 硬件键鼠", "version": "dualpc-0.1.0",
                    "dualpc_settings": settings, "dualpc_settings_path": str(root / "dualpc.json"),
                    "config_folder": str(root / "configs-dualpc"), "blur_area": None,

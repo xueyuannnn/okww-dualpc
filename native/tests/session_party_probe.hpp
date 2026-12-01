@@ -65,6 +65,7 @@ template<class Base> struct PartyProbe:Base {
         case O::PublishPartyState:emitted.append(a[0]!=0?"loading":"ready");event(a[0]);break;
         case O::CreateSelectedMacro:event();if(this->scene%37==0)throw std::runtime_error("macro creation failed");macro=(this->scene&64)!=0;break;
         case O::MacroExists:out[0]=macro;break;
+        case O::PythonMacro:out[0]=macro&&selected.startsWith("python:");break;
         case O::MacroReset:event();if(this->scene%31==0)throw std::runtime_error("macro reset failed");break;
         case O::PublishParty:emitted.append("ready");event();break;
         case O::HasCombatInfo:out[0]=(this->scene&2)!=0;break;

@@ -1350,9 +1350,9 @@ msgid "Merge Discarded Echoes"
 msgstr "融合已棄置聲骸"
 
 msgid ""
-"Must have 1000 discarded Echo to Run, Merge discarded Echoes in full batches"
-" of 100."
-msgstr "執行前必須有1000個已棄置聲骸，每批融合100個。"
+"Merge discarded Echoes in batches of 100 when the game shows the Data Merge "
+"reminder."
+msgstr "遊戲提示可融合時合成棄置聲骸，每批100個。"
 
 msgid "Bag Key"
 msgstr "背包按鍵"
@@ -1373,7 +1373,7 @@ msgid "Teleport and Farm 4C Echo"
 msgstr "傳送並刷取4C聲骸"
 
 msgid "Merge Echo If discarded > 1000"
-msgstr "已棄置聲骸超過1000時融合"
+msgstr "遊戲提示可融合時合成棄置聲骸"
 
 msgid "Additional Tasks to Run After Daily Task"
 msgstr "每日任務後執行的附加任務"

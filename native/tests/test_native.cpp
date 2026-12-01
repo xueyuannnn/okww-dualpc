@@ -83,28 +83,39 @@ class NativeTests : public QObject {
         config.set("capture.local_target",identity);
         QCOMPARE(desktopCaptureTarget(config),identity);
     }
-    void localWindowsCanResizeAcrossSupportedResolutions() {
+    void remoteBlackFrameIgnoresAlphaAndKeepsSparseLoadingText() {
+        QImage image(1920, 1080, QImage::Format_RGB32);
+        image.fill(qRgb(0, 0, 0));
+        QVERIFY(isBlackDesktopFrame(image));
+        reinterpret_cast<QRgb *>(image.scanLine(0))[0] = 0;
+        QVERIFY(isBlackDesktopFrame(image));
+        image.setPixel(1, 1, qRgb(1, 0, 0));
+        QVERIFY(!isBlackDesktopFrame(image));
+        QVERIFY(!isBlackDesktopFrame(QImage{}));
+    }
+    void selectedCaptureWindowsCanResizeAcrossSupportedResolutions() {
         auto config = Config::defaults();
         config.set("capture.source", "desktop");
         config.set("capture.local_target", QJsonObject{{"kind", "window"}});
         const QSize moderate(1920, 1080);
-        for (const auto &backend : {"DXGI", "WIN32"}) {
-            config.set("capture.local_backend", backend);
-            for (const QSize size : {QSize(1280, 720), QSize(1600, 900), moderate,
-                                     QSize(2560, 1440), QSize(3840, 2160)})
-                QVERIFY(canResizeLocalGameWindow(config, moderate, size));
+        for (const auto &mode : {"local", "remote"}) {
+            config.set("capture.recognition_mode", mode);
+            for (const auto &backend : {"DXGI", "WIN32"}) {
+                config.set("capture.local_backend", backend);
+                for (const QSize size : {QSize(1280, 720), QSize(1600, 900), moderate,
+                                         QSize(2560, 1440), QSize(3840, 2160)})
+                    QVERIFY(canResizeDesktopCaptureWindow(config, size));
+            }
         }
-        QVERIFY(!canResizeLocalGameWindow(config, moderate, {3440, 1440}));
-        QVERIFY(!canResizeLocalGameWindow(config, moderate, {1920, 1200}));
-        QVERIFY(!canResizeLocalGameWindow(config, moderate, {1024, 576}));
+        QVERIFY(!canResizeDesktopCaptureWindow(config, {1466, 865}));
+        QVERIFY(!canResizeDesktopCaptureWindow(config, {3440, 1440}));
+        QVERIFY(!canResizeDesktopCaptureWindow(config, {1920, 1200}));
+        QVERIFY(!canResizeDesktopCaptureWindow(config, {1024, 576}));
         config.set("capture.crop", QJsonArray{0, 0, 1280, 720});
-        QVERIFY(!canResizeLocalGameWindow(config, moderate, {1600, 900}));
+        QVERIFY(!canResizeDesktopCaptureWindow(config, {1600, 900}));
         config.set("capture.crop", QJsonValue());
-        config.set("capture.recognition_mode", "remote");
-        QVERIFY(!canResizeLocalGameWindow(config, moderate, {1600, 900}));
-        config.set("capture.recognition_mode", "local");
         config.set("capture.local_target", QJsonObject{});
-        QVERIFY(!canResizeLocalGameWindow(config, moderate, {1600, 900}));
+        QVERIFY(!canResizeDesktopCaptureWindow(config, {1600, 900}));
     }
     void resumedTaskHeartbeatRecoversWithoutReplayingReleasedKeys() {
         Backend backend(false);backend.start(Config::defaults(),true);backend.arm(true);

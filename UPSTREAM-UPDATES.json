@@ -60,6 +60,21 @@
     "GalGame"
   ],
   "activity_adapters": "Unified native capture, OCR, cancellation and input; no additional input backend",
+  "activity_updates": {
+    "release": "v3.8.18",
+    "commit": "8d6e236f97f27795debfed3018c2ede4772a8010",
+    "files": [
+      {
+        "path": "src/task/RahaiBlocksTask.py",
+        "sha256": "307238bb9f37915e107d15f95d6be3a66a13271b2a3e0672ee876b04c7e366c4"
+      },
+      {
+        "path": "src/task/rahai_blocks.py",
+        "sha256": "76ac6ec80975b9c53036ea903030b2b24761ae6d26d16bd5a007f2e12bb12a0a"
+      }
+    ],
+    "features": ["Rahai Blocks search budget", "Rahai Blocks late manual recovery"]
+  },
   "templates": "assets/upstream-20261121/manifest.json",
   "ocr": "assets/ocr/ppocrv6-small/manifest.json"
 }

@@ -37,10 +37,11 @@ int main(int argc, char **argv) {
     parser.addOptions({{"root", "Native resources root", "path"},
                        {"data", "Isolated profile directory", "path"},
                        {"run-task", "Start a scheduled native task", "id"},
-                       {"exit-after-task", "Exit after successful scheduled execution"},
+                       {"exit-after-task", "Exit after scheduled execution (nonzero on failure in a new session)"},
                        {"limit-seconds", "Maximum scheduled execution time; 0 is unlimited", "seconds", "0"},
                        {"smoke", "Offline native UI check report", "path"}});
     parser.process(app);
+    const bool unattended = parser.isSet("run-task") && parser.isSet("exit-after-task") && !parser.isSet("smoke");
     if (!parser.isSet("run-task") && !parser.isSet("smoke") && requestAdministratorLaunch())
         return 0;
     try {
@@ -100,7 +101,11 @@ int main(int argc, char **argv) {
             return reply["ok"].toBool() ? 0 : 3;
         }
         Window window(root, data, {});
-        QObject::connect(&window, &Window::exitAccepted, &app, &QCoreApplication::quit, Qt::QueuedConnection);
+        if (unattended)
+            app.setQuitOnLastWindowClosed(false);
+        QObject::connect(&window, &Window::exitAccepted, &app, [&] {
+            app.exit(window.unattendedExitCode());
+        }, Qt::QueuedConnection);
         QLocalServer server;
         server.setSocketOptions(QLocalServer::UserAccessOption);
         if (!server.listen(socketName))
@@ -145,13 +150,15 @@ int main(int argc, char **argv) {
             window.smoke(parser.value("smoke"), false);
         else if (parser.isSet("run-task"))
             QTimer::singleShot(0, &window, [&] {
-                if (!window.scheduledStart(parser.value("run-task"), parser.isSet("exit-after-task"), limit))
+                if (unattended)
+                    window.startUnattendedTask(parser.value("run-task"), limit);
+                else if (!window.scheduledStart(parser.value("run-task"), false, limit))
                     qWarning() << "计划任务未能启动";
             });
         return app.exec();
     } catch (const std::exception &e) {
         qCritical().noquote() << errorText(e);
-        if (!parser.isSet("smoke"))
+        if (!parser.isSet("smoke") && !unattended)
             QMessageBox::critical(nullptr, product::name, errorText(e));
         return 1;
     }

@@ -1,7 +1,7 @@
 //! Desktop capture lifecycle and the original bounded recovery loop.
 use crate::services::{Host, Op, Result, HOST_ERROR};
 impl Host {
-    fn desktop_capture_iteration(&self, dxgi: bool) -> Result<bool> {
+    fn desktop_capture_iteration(&self, dxgi: &mut bool) -> Result<bool> {
         self.action(Op::DesktopRunReadRect, &[])?;
         if !self.flag(Op::DesktopRunRectInDesktop, &[])? {
             self.action(Op::DesktopRunFailure, &[1.])?;
@@ -13,7 +13,7 @@ impl Host {
             self.action(Op::DesktopRunFailure, &[2.])?;
             return Err(HOST_ERROR);
         }
-        if dxgi {
+        if *dxgi {
             if !self.flag(Op::DesktopRunHasDuplication, &[])? {
                 self.action(Op::DesktopRunCreateDuplication, &[])?;
             }
@@ -29,7 +29,12 @@ impl Host {
             if self.flag(Op::DesktopRunImageNull, &[])? {
                 if self.flag(Op::DesktopRunFirstFrameTimedOut, &[])? {
                     self.action(Op::DesktopRunReportFirstFrameRetry, &[])?;
+                    self.action(Op::DesktopRunTryCompositionAssist, &[])?;
                     self.action(Op::DesktopRunResetDuplication, &[])?;
+                    if self.flag(Op::DesktopRunUseRemoteFallback, &[])? {
+                        self.action(Op::DesktopRunMarkRemoteFallback, &[])?;
+                        *dxgi = false;
+                    }
                 }
                 self.action(Op::DesktopRunWaitMilliseconds, &[5.])?;
                 self.action(Op::DesktopRunDropImage, &[])?;
@@ -57,7 +62,7 @@ impl Host {
     pub(in crate::services) fn run_capture_desktop_loop(&self) -> Result<[f64; 3]> {
         self.action(Op::DesktopRunSetDpi, &[])?;
         self.action(Op::DesktopRunDpiGuard, &[])?;
-        let dxgi = self.flag(Op::DesktopRunIsDxgi, &[])?;
+        let mut dxgi = self.flag(Op::DesktopRunIsDxgi, &[])?;
         self.action(Op::DesktopRunIdentity, &[])?;
         self.action(Op::DesktopRunTarget, &[])?;
         self.action(Op::DesktopRunInitialRect, &[])?;
@@ -78,7 +83,7 @@ impl Host {
         self.action(Op::DesktopRunPacer, &[])?;
         self.action(Op::DesktopRunSetNextNow, &[])?;
         while !self.flag(Op::DesktopRunStopped, &[])? {
-            match self.desktop_capture_iteration(dxgi) {
+            match self.desktop_capture_iteration(&mut dxgi) {
                 Ok(true) => continue,
                 Ok(false) => {}
                 Err(_) => {

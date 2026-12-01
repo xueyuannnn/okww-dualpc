@@ -170,6 +170,7 @@ class WorkshopTests final : public QObject {
         } catch(const std::exception &error) { QFAIL(error.what()); }
     }
     void unicodeInstallAndProfileLoadTemplatesOcrAndWorkshopCode() {
+        try {
         QTemporaryDir directory;const auto data=directory.path()+"/中文账号 数据";seed(data);
         TeamStore store(root,data);
         store.saveDraft(team,"Baizhi.py","from src.char.Baizhi import Baizhi as Native\n"
@@ -181,6 +182,7 @@ class WorkshopTests final : public QObject {
         WorkshopHost host;auto macro=store.create(store.selection(host),host);macro->reset();
         QVERIFY(macro->perform(host.entry()));QVERIFY(host.keys.isEmpty());
         QVERIFY(!host.input.isEmpty());
+        } catch (const std::exception &error) { QFAIL(error.what()); }
     }
     void unicodeProfileCanValidateAndRunGeneralScript() {
         QTemporaryDir directory;const auto data=directory.path()+"/中文脚本 配置";

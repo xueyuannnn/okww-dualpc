@@ -1795,6 +1795,46 @@ class ClassicUiTests final : public QObject {
         QCOMPARE(accepted.count(), 0);
         QCOMPARE(connections.load(), 1);
     }
+    void unattendedFirstFrameFailureRecordsResultAndCloses() {
+        QTemporaryDir data;
+        std::atomic<int> connections{0};
+        auto window = create(data, [&](Backend &, const Config &) {
+            ++connections;
+            throw std::runtime_error("offline first-frame timeout");
+        });
+        QSignalSpy exited(window.get(), &Window::exitAccepted);
+        window->startUnattendedTask("DailyTask2", 60);
+        QTRY_COMPARE(exited.count(), 1);
+        QCOMPARE(connections.load(), 1);
+        QCOMPARE(window->unattendedExitCode(), 1);
+        QVERIFY(!window->findChild<QDialog *>("runtimeErrorDialog"));
+        const auto result = readJson(data.path() + "/native-last-run.json");
+        QCOMPARE(result["task"].toString(), QString("DailyTask2"));
+        QCOMPARE(result["success"], QJsonValue(false));
+        QCOMPARE(result["error"].toString(), QString("offline first-frame timeout"));
+        QVERIFY(QFile::exists(result["diagnostic_report"].toString()));
+    }
+    void unattendedTaskTimeoutRecordsEngineResultAndCloses() {
+        QTemporaryDir data;
+        Backend *connected = nullptr;
+        auto window = create(data, [&](Backend &backend, const Config &config) {
+            backend.start(config, true);
+            connected = &backend;
+        });
+        QSignalSpy exited(window.get(), &Window::exitAccepted);
+        window->startUnattendedTask("DailyTask2", .05);
+        QTRY_COMPARE_WITH_TIMEOUT(exited.count(), 1, 15000);
+        QCOMPARE(window->unattendedExitCode(), 1);
+        QVERIFY(!window->findChild<QDialog *>("runtimeErrorDialog"));
+        QVERIFY(connected);
+        QVERIFY(!connected->snapshot()["armed"].toBool());
+        QTRY_VERIFY(QFile::exists(data.path() + "/native-last-run.json"));
+        const auto result = readJson(data.path() + "/native-last-run.json");
+        QCOMPARE(result["task"].toString(), QString("DailyTask2"));
+        QCOMPARE(result["success"], QJsonValue(false));
+        QVERIFY(result["error"].toString().contains("最长运行时间"));
+        QVERIFY(QFile::exists(result["diagnostic_report"].toString()));
+    }
     void scheduledRequestUsesTheCancellableStartupPipelineBeforeEngineReady() {
         QTemporaryDir data;
         int connections = 0;

@@ -1213,9 +1213,9 @@ msgid "Merge Discarded Echoes"
 msgstr "破棄済み音骸を融合"
 
 msgid ""
-"Must have 1000 discarded Echo to Run, Merge discarded Echoes in full batches"
-" of 100."
-msgstr "実行には破棄済み音骸が1000個必要です。破棄済み音骸を100個単位で融合します。"
+"Merge discarded Echoes in batches of 100 when the game shows the Data Merge "
+"reminder."
+msgstr "ゲームにデータ融合の案内が出たら、破棄済み音骸を100個ずつ融合します。"
 
 msgid "Bag Key"
 msgstr "バッグキー"
@@ -1236,7 +1236,7 @@ msgid "Teleport and Farm 4C Echo"
 msgstr "テレポートしてコスト4音骸を収集"
 
 msgid "Merge Echo If discarded > 1000"
-msgstr "破棄済み音骸が1000個超なら融合"
+msgstr "案内が出たら破棄済み音骸を融合"
 
 msgid "Additional Tasks to Run After Daily Task"
 msgstr "デイリータスク後に実行する追加タスク"

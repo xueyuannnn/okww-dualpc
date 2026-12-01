@@ -1,5 +1,6 @@
 #pragma once
 #include "navigation.hpp"
+#include <span>
 namespace okww::runtime {
 QString normalizeAccount(QString value);
 class AccountCycle {
@@ -17,11 +18,12 @@ class MultiAccountDaily {
     QString activeAccount_;
     std::optional<TextLine> rustRun(int method, AccountCycle *cycle = nullptr,
                                     const std::function<void()> &daily = {},
-                                    QVector<TextLine> *result = nullptr);
+                                    QVector<TextLine> *result = nullptr,
+                                    std::span<const double> args = {});
     QVector<TextLine> accounts();
     void logout();
     TextLine currentAccount();
-    std::optional<TextLine> choose(AccountCycle &cycle);
+    std::optional<TextLine> choose(AccountCycle &cycle, bool applySelection);
 
   public:
     explicit MultiAccountDaily(TaskContext &context) : c_(context), navigation_(context) {}

@@ -43,7 +43,7 @@ def create_runtime(root, data, channel, activity_only=False):
     apply_game_patch(root)
     from dualpc.settings import Settings
     import dualpc.bootstrap as bootstrap
-    settings = Settings.load(data / 'dualpc.json') if (data / 'dualpc.json').is_file() else Settings()
+    settings = Settings.load(data / 'dualpc.json', native_host=True) if (data / 'dualpc.json').is_file() else Settings()
     settings.capture.crop = None  # already applied by the native frame source
     original = bootstrap.make_config
 

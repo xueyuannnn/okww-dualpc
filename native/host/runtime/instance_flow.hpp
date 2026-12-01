@@ -9,6 +9,7 @@ struct RestartDialog {
 RestartDialog restartDialog(const QVector<TextLine> &lines);
 bool combatIntroVisible(TaskContext &context);
 bool domainRewardObjective(TaskContext &context);
+bool domainCombatObjective(TaskContext &context);
 std::optional<TextLine> nestExitConfirmation(const QVector<TextLine> &lines, int width);
 bool nestExitContext(const QVector<TextLine> &lines);
 bool isNestExitText(QString text);
@@ -21,6 +22,7 @@ class RestartTracker {
     RestartAction step(RestartKind kind, bool hud, bool realm);
 };
 void restartBossDomain(TaskContext &context, const std::function<bool()> &hasEnemyHealth = {});
+void settleBossExitDialog(TaskContext &context, bool leaveCompletedDomain = false);
 bool completedNest(TaskContext &context);
 void leaveNest(TaskContext &context, bool sendEscape = true);
 } // namespace okww::runtime

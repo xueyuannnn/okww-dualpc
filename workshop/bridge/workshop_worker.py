@@ -81,7 +81,7 @@ def main():
     apply_game_patch(root)
     from dualpc.settings import Settings
     import dualpc.bootstrap as bootstrap
-    settings = Settings.load(data/'dualpc.json')
+    settings = Settings.load(data/'dualpc.json', native_host=True)
     # C++ already applies the configured crop and inference resolution.
     settings.capture.crop = None
     original_config = bootstrap.make_config

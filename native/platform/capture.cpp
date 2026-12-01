@@ -983,6 +983,11 @@ struct CaptureFlowSdk {
             break;
         case rust::WorkflowOp::CaptureLocalBackendState:
             state["backend"] = c.browser_ ? "WEBRTC" : c.config_.s("capture.local_backend");
+            if (c.usingWin32Fallback_) {
+                state["backend"] = "WIN32";
+                state["fallback_from"] = "DXGI";
+            }
+            if (c.usingDxgiCompositionAssist_) state["dxgi_assisted"] = true;
             if (c.browser_) state["browser_capture"] = c.browser_->video() ? "video" : "page";
             break;
         case rust::WorkflowOp::CaptureCardBackendState:

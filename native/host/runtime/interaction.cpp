@@ -174,6 +174,30 @@ QRect fSearchBox(TaskContext &c) {
         });
     return result;
 }
+namespace {
+QRect interactTextRegion(const QRect &key) {
+    return {pixelRound(key.x() + key.width() * 5.2), pixelRound(key.y() - .8 * key.height()),
+            key.width() * 7, pixelRound(key.height() * 5.5)};
+}
+
+enum class EchoPickupPrompt { Absent, Active, Below, Unreadable };
+
+EchoPickupPrompt readEchoPickupPrompt(TaskContext &c) {
+    const auto found = c.find("pick_up_f_hcenter_vcenter", {.search = fSearchBox(c)});
+    if (!found)
+        return EchoPickupPrompt::Absent;
+    if (colorPercentage(c.frame, found->box, {235, 235, 235}, {255, 255, 255}) < .5)
+        return EchoPickupPrompt::Unreadable;
+    const auto region = interactTextRegion(found->box);
+    const auto lines = c.text(region);
+    if (lines.isEmpty())
+        return EchoPickupPrompt::Unreadable;
+    const auto echo = matchingText(lines, "^(?:吸\\s*收(?:声骸|聲骸)?|Absorb(?:\\s+Echo)?)$");
+    if (!echo)
+        return EchoPickupPrompt::Absent;
+    return echo->box.y() > region.y() + found->box.height() ? EchoPickupPrompt::Below : EchoPickupPrompt::Active;
+}
+} // namespace
 std::optional<Match> findInteract(TaskContext &c, const QString &pattern) {
     std::optional<Match> found;
     std::optional<TextLine> line;
@@ -231,9 +255,7 @@ std::optional<Match> findInteract(TaskContext &c, const QString &pattern) {
                 break;
             }
             case rust::WorkflowOp::WorldReadInteractText: {
-                const auto r = found->box;
-                region = QRect(pixelRound(r.x() + r.width() * 5.2), pixelRound(r.y() - .8 * r.height()),
-                               r.width() * 7, pixelRound(r.height() * 5.5));
+                region = interactTextRegion(found->box);
                 line = matchingText(c.text(region), pattern);
                 break;
             }
@@ -348,12 +370,42 @@ bool WorldInteraction::pick(bool handleClaim, bool echoOnly) {
     return rust::workflowRun(rust::WorkflowMethod::WorldPick, args,
                              [&](rust::WorkflowOp op, const double *a, double *out) {
                                  switch (op) {
+                                 case rust::WorkflowOp::Now:
+                                     out[0] = c_.execution.now();
+                                     break;
+                                 case rust::WorkflowOp::Refresh:
+                                     c_.refresh();
+                                     break;
+                                 case rust::WorkflowOp::Checkpoint:
+                                     c_.execution.checkpoint();
+                                     break;
+                                 case rust::WorkflowOp::ExecutionWait:
+                                     c_.execution.wait(a[0]);
+                                     break;
+                                 case rust::WorkflowOp::InvalidCondition:
+                                     fail("等待条件参数无效");
+                                     break;
+                                 case rust::WorkflowOp::InTeam:
+                                     out[0] = c_.inTeam();
+                                     break;
+                                 case rust::WorkflowOp::WorldClaimDialog:
+                                     out[0] = claimDialog();
+                                     break;
+                                 case rust::WorkflowOp::EchoPickupFrame:
+                                     out[0] = double(c_.frameVersion);
+                                     break;
+                                 case rust::WorkflowOp::ReadEchoPickupPrompt:
+                                     out[0] = int(readEchoPickupPrompt(c_));
+                                     break;
+                                 case rust::WorkflowOp::WorldScrollInteract:
+                                     c_.input.scroll(1, QPointF(c_.frame.cols * .5, c_.frame.rows * .5));
+                                     break;
                                  case rust::WorkflowOp::WorldFindPick: {
-                                     out[0] = bool(findInteract(c_, a[0] != 0 ? "吸收|Absorb" : ""));
+                                     out[0] = bool(findInteract(c_));
                                      break;
                                  }
                                  case rust::WorkflowOp::WorldKeyF: {
-                                     c_.key("f", a[0]);
+                                     c_.key("f", a[0], echoOnly ? .09 : .02);
                                      break;
                                  }
                                  case rust::WorkflowOp::WorldDismissClaim: {
@@ -559,7 +611,8 @@ QVector<Match> WorldInteraction::echoes(double threshold) {
                       });
     return result;
 }
-bool WorldInteraction::walkToEcho(double timeout, double threshold, const std::function<void()> &update) {
+bool WorldInteraction::walkToEcho(double timeout, double threshold, const std::function<void()> &update,
+                                  bool checkCombat) {
     std::optional<Movement> movement;
     const QStringList directions{"w", "a", "s", "d"};
     std::function<void(rust::WorkflowOp, const double *, double *)> action;
@@ -607,7 +660,7 @@ bool WorldInteraction::walkToEcho(double timeout, double threshold, const std::f
             break;
         }
         case rust::WorkflowOp::WorldHasCombat: {
-            out[0] = bool(inCombat_);
+            out[0] = checkCombat && bool(inCombat_);
             break;
         }
         case rust::WorkflowOp::WorldCombat: {
@@ -622,8 +675,12 @@ bool WorldInteraction::walkToEcho(double timeout, double threshold, const std::f
             c_.input.release();
             break;
         }
-        case rust::WorkflowOp::WorldPickDefault: {
-            out[0] = pick();
+        case rust::WorkflowOp::ReadEchoPickupPrompt: {
+            out[0] = int(readEchoPickupPrompt(c_));
+            break;
+        }
+        case rust::WorkflowOp::WorldPickEchoOnly: {
+            out[0] = pick(true, true);
             break;
         }
         case rust::WorkflowOp::WorldReadEchoes: {
@@ -672,7 +729,7 @@ void WorldInteraction::centerCamera() {
                       });
 }
 std::pair<bool, bool> WorldInteraction::findEcho(bool useColor, bool turn, double timeout, double threshold,
-                                                 const std::function<void()> &update) {
+                                                 const std::function<void()> &update, bool checkCombat) {
     std::optional<Movement> movement;
     const QStringList directions{"w", "a", "s", "d"};
     std::function<void(rust::WorkflowOp, const double *, double *)> action;
@@ -749,7 +806,7 @@ std::pair<bool, bool> WorldInteraction::findEcho(bool useColor, bool turn, doubl
             break;
         }
         case rust::WorkflowOp::WorldWalkEcho: {
-            out[0] = walkToEcho(a[0], a[1], update);
+            out[0] = walkToEcho(a[0], a[1], update, checkCombat);
             break;
         }
         case rust::WorkflowOp::WorldReadFrontBox: {
@@ -788,8 +845,8 @@ bool WorldInteraction::circleEcho(int circles) {
                                                         keys.at(int(a[0])), a[1], true);
                                      break;
                                  }
-                                 case rust::WorkflowOp::WorldPickDefault: {
-                                     out[0] = pick();
+                                 case rust::WorkflowOp::WorldPickEchoOnly: {
+                                     out[0] = pick(true, true);
                                      break;
                                  }
                                  default:

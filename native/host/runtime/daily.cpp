@@ -120,6 +120,10 @@ DailyProgress dailyProgress(const QVector<TextLine> &objectives, const QVector<T
                 const auto &line = objectives.at(int(a[1]));
                 out[0] = candidate.center().y() - line.center().y();
                 out[1] = std::max(candidate.box.height(), line.box.height());
+                // This layout puts the small counter on a second line below the objective title.
+                out[2] = candidate.box.top() > line.box.bottom() &&
+                         candidate.box.width() < line.box.width() * .65 &&
+                         std::abs(candidate.box.left() - line.box.left()) <= out[1] * .65;
                 break;
             }
             case rust::WorkflowOp::DailyObjectiveCompleted: {
@@ -130,7 +134,9 @@ DailyProgress dailyProgress(const QVector<TextLine> &objectives, const QVector<T
                 break;
             }
             case rust::WorkflowOp::DailyObjectiveCounter: {
-                match = QRegularExpression("(\\d+)\\s*[/／]\\s*(\\d+)").match(objectives.at(int(a[0])).text);
+                const QString pattern = a[1] != 0. ? "^\\s*(\\d+)\\s*[/／]\\s*(\\d+)\\s*$" :
+                                                    "(\\d+)\\s*[/／]\\s*(\\d+)";
+                match = QRegularExpression(pattern).match(objectives.at(int(a[0])).text);
                 out[0] = match.hasMatch();
                 break;
             }

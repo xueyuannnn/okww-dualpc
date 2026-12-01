@@ -50,6 +50,7 @@ class CombatVision {
     void reset();
     QRect box(const QString &name);
     std::optional<CharacterIdentity> character(int index, const CharacterState *previous = nullptr);
+    bool downedMember(int index, const QString &portrait);
     void refreshCooldowns(int currentIndex);
     double cooldown(Skill skill, int index, const FreezeTimeline &time, double now) const;
     const QMap<int, Cooldowns> &cooldowns() const { return cooldowns_; }
@@ -58,6 +59,7 @@ class CombatVision {
     const QJsonObject &targetEvidence() const { return targetEvidence_; }
     bool healthBar(bool inCombat);
     bool lowBossHealth();
+    bool shieldedBossHealth();
     bool shiftedHealthBar();
     bool deathDialog();
     std::optional<bool> challengeResult(); // true: success; false: failure

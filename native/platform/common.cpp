@@ -296,12 +296,17 @@ void writeJson(const QString &p, const QJsonObject &obj) {
                               });
 }
 Config Config::defaults() {
+#ifdef OKWW_WINDOWS7
+    const char *desktopBackend = "WIN32";
+#else
+    const char *desktopBackend = "DXGI";
+#endif
     return {{{"capture", QJsonObject{{"device_index", 0},
                                      {"device_name", ""},
                                      {"device_path", ""},
                                      {"backend", "DSHOW"},
                                      {"source", "card"},
-                                     {"local_backend", "DXGI"},
+                                     {"local_backend", desktopBackend},
                                      {"recognition_mode", "local"},
                                      {"dxgi_monitor", ""},
                                      {"dxgi_follow_refresh", true},

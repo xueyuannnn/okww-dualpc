@@ -502,9 +502,7 @@ impl Host {
             self.stateful_lib(0.1)?;
             if self.mornye_air()?
                 && self.truth(Op::Forte, &[0.])?
-                && self.heavy_forte(|| {
-                    Ok(self.truth(Op::Forte, &[0.])? && !self.elbow(detect_elbow)?)
-                })?
+                && self.heavy_forte(|| Ok(self.truth(Op::Forte, &[0.])? && !self.elbow(detect_elbow)?))?
             {
                 if self.elbow(detect_elbow)? {
                     continue;

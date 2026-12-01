@@ -33,7 +33,9 @@ template<class H> bool combatActive(H &h){
     const bool boss=h.flag(O::BossFeatures);
     if(!target&&!(autoTarget&&(h.flag(O::SessionHealthBar)||boss)))return false;
     if(!target&&!h.flag(O::TargetEnemy))return false;
-    h.set(Bool::HasLevitator,h.flag(O::LevitatorFeature));h.set(Bool::Engaged,true);h.set(Bool::ContextCombat,true);return true;
+    h.set(Bool::HasLevitator,h.flag(O::LevitatorFeature));
+    if(h.flag(O::PythonMacro))h.action(O::MacroReset);
+    h.set(Bool::Engaged,true);h.set(Bool::ContextCombat,true);return true;
 }
 template<class H> void releaseReset(H &h){using O=rust::SessionOp;h.action(O::ReleaseInput);h.action(O::ResetCombat);}
 template<class H> bool runAutoCombat(H &h){

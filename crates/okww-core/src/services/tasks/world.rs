@@ -1,4 +1,10 @@
 use crate::services::*;
+
+// ReadEchoPickupPrompt uses these results. An unreadable prompt is not absent.
+const ECHO_PROMPT_ABSENT: f64 = 0.;
+pub(super) const ECHO_PROMPT_ACTIVE: f64 = 1.;
+pub(super) const ECHO_PROMPT_BELOW: f64 = 2.;
+
 impl Host {
     fn world_find_interact(&self) -> Result<bool> {
         self.action(Op::WorldFindInteract, &[])?;
@@ -26,6 +32,64 @@ impl Host {
         }
         self.action(Op::WorldClearMatch, &[])?;
         Ok(false)
+    }
+    fn world_pick_echo(&self, dismiss_claim: bool) -> Result<bool> {
+        self.action(Op::Refresh, &[])?;
+        let prompt = self.scalar(Op::ReadEchoPickupPrompt, &[])?;
+        if prompt == ECHO_PROMPT_BELOW {
+            let previous = self.scalar(Op::EchoPickupFrame, &[])?;
+            self.action(Op::WorldScrollInteract, &[])?;
+            if !self.wait_for_interval(
+                || {
+                    Ok(self.scalar(Op::EchoPickupFrame, &[])? != previous
+                        && self.scalar(Op::ReadEchoPickupPrompt, &[])? == ECHO_PROMPT_ACTIVE)
+                },
+                1.,
+                0.1,
+            )? {
+                return Ok(false);
+            }
+        } else if prompt != ECHO_PROMPT_ACTIVE {
+            return Ok(false);
+        }
+        let previous = Cell::new(self.scalar(Op::EchoPickupFrame, &[])?);
+        self.action(Op::WorldKeyF, &[0.1])?;
+        // An ignored F, stale frame, or temporary disappearance does not confirm acquisition.
+        let absent_since = Cell::new(None);
+        let blocked = Cell::new(false);
+        let outcome = self.wait_for_interval(
+            || {
+                let frame = self.scalar(Op::EchoPickupFrame, &[])?;
+                if frame == previous.get() {
+                    return Ok(false);
+                }
+                previous.set(frame);
+                if self.flag(Op::WorldClaimDialog, &[])? {
+                    blocked.set(true);
+                    return Ok(true);
+                }
+                if !self.flag(Op::InTeam, &[])?
+                    || self.scalar(Op::ReadEchoPickupPrompt, &[])? != ECHO_PROMPT_ABSENT
+                {
+                    absent_since.set(None);
+                    return Ok(false);
+                }
+                let now = self.scalar(Op::Now, &[])?;
+                match absent_since.get() {
+                    Some(first) => Ok(now - first >= 0.22),
+                    None => {
+                        absent_since.set(Some(now));
+                        Ok(false)
+                    }
+                }
+            },
+            1.8,
+            0.1,
+        )?;
+        if blocked.get() && dismiss_claim {
+            self.action(Op::WorldDismissClaim, &[])?;
+        }
+        Ok(outcome && !blocked.get())
     }
     fn world_move_direction(&self) -> Result {
         if self.flag(Op::WorldSameDirection, &[])? {
@@ -104,8 +168,10 @@ impl Host {
                 }
             }
             Method::WorldPick => {
-                if self.flag(Op::WorldFindPick, &[a[1]])? {
-                    self.action(Op::WorldKeyF, &[if a[1] != 0. { 0. } else { 1. }])?;
+                if a[1] != 0. {
+                    result[0] = self.world_pick_echo(a[0] != 0.)? as u8 as f64;
+                } else if self.flag(Op::WorldFindPick, &[0.])? {
+                    self.action(Op::WorldKeyF, &[1.])?;
                     result[0] =
                         (a[0] == 0. || !self.flag(Op::WorldDismissClaim, &[])?) as u8 as f64;
                 }
@@ -167,7 +233,7 @@ impl Host {
                             duration += 0.8;
                         }
                         if self.flag(Op::WorldCircleWalk, &[key as f64, duration])?
-                            && self.flag(Op::WorldPickDefault, &[])?
+                            && self.flag(Op::WorldPickEchoOnly, &[])?
                         {
                             return Ok([1., 0., 0.]);
                         }

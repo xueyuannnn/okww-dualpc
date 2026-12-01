@@ -719,7 +719,9 @@ void CombatSession::switchNext(Character &previous, bool freeIntro, bool targetL
                     break;
                 }
                 case rust::SessionOp::AppendCandidate: {
-                    candidates.push_back({&party_.at(size_t(a[0]))->state, int(a[1])});
+                    const auto &member = party_.at(size_t(a[0]))->state;
+                    if (!vision_.downedMember(member.index, member.name))
+                        candidates.push_back({&member, int(a[1])});
                     break;
                 }
                 case rust::SessionOp::ChooseDecision: {
@@ -810,6 +812,10 @@ void CombatSession::switchNext(Character &previous, bool freeIntro, bool targetL
                 }
                 case rust::SessionOp::TargetIndex: {
                     out[0] = target->state.index;
+                    break;
+                }
+                case rust::SessionOp::TargetDowned: {
+                    out[0] = vision_.downedMember(target->state.index, target->state.name);
                     break;
                 }
                 case rust::SessionOp::PreviousSwitchOut: {

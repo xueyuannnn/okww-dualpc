@@ -45,7 +45,7 @@ case rust::WorkflowOp::EchoMaterialMode: {
     out[0] = config_["Advanced Skill Material Mode"].toBool();
     break;
 }
-case rust::WorkflowOp::EchoPickDefault: {
+case rust::WorkflowOp::EchoPickEchoOnly: {
     out[0] = world_.pick();
     break;
 }
@@ -138,6 +138,10 @@ case rust::WorkflowOp::RecoverEchoStartingPopup: {
 }
 case rust::WorkflowOp::ResetEchoRunCounters: {
     totalCompleted_ = drops_ = 0;
+    break;
+}
+case rust::WorkflowOp::SettleEchoExitDialog: {
+    ++exitDialogChecks;
     break;
 }
 case rust::WorkflowOp::RestoreEchoCombatCheck: {

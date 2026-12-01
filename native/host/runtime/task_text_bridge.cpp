@@ -1,3 +1,4 @@
+#include "opencv_geometry.hpp"
 #include "task.hpp"
 #include "task_abi.hpp"
 #include "workflow_abi.hpp"

@@ -57,6 +57,16 @@ class EnvironmentPackageTests(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             environment_manifest(dict(variant='personal', personal_profiles=1, files=[]))
 
+    def test_legacy_environment_cannot_be_mistaken_for_modern(self):
+        base = dict(variant='full', platform='win7-sp1-x64', files=[
+            entry('workshop-engine/runtime/python.exe', b'legacy python')])
+        with self.assertRaisesRegex(RuntimeError, 'platform mismatch'):
+            environment_manifest(base)
+        legacy = environment_manifest(base, platform='win7-sp1-x64')
+        self.assertTrue(legacy['environment_id'].startswith('win7-sp1-x64-'))
+        modern = environment_manifest(dict(base, platform='win10-11-x64'))
+        self.assertNotEqual(legacy['environment_id'], modern['environment_id'])
+
 
 if __name__ == '__main__':
     unittest.main()

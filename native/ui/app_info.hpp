@@ -4,7 +4,11 @@
 
 namespace okww::product {
 inline const QString name = QStringLiteral("OK-WW-DualPC");
+#ifdef OKWW_WINDOWS7
+inline const QString title = QStringLiteral("OK-WW-DualPC · Win7 x64 测试版");
+#else
 inline const QString title = QStringLiteral("OK-WW-DualPC · OK-WW双机版");
+#endif
 inline const QString version = QStringLiteral("0.2.0");
 inline const QString releaseVersion = QStringLiteral(OKWW_RELEASE_VERSION);
 inline const QString github = QStringLiteral("https://github.com/xueyuannnn/okww-dualpc");

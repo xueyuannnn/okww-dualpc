@@ -1,8 +1,8 @@
 #pragma once
 #include "workflow_abi.hpp"
-#include <openvino/openvino.hpp>
+#include "inference_backend.hpp"
 namespace okww::runtime {
-inline void inferWithCheckpoint(ov::InferRequest &request, const std::function<void()> &checkpoint,
+inline void inferWithCheckpoint(inference::InferRequest &request, const std::function<void()> &checkpoint,
                                 const QString &name) {
     QElapsedTimer elapsed;
     bool aborted = false;

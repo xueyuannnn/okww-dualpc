@@ -211,6 +211,24 @@ class NavigationContracts : public QObject {
             QCOMPARE(actual["sources"].toInt(),expected["sources"].toInt()+1);
             actual["sources"]=expected["sources"]; // Additional read-only reuse probe.
         }
+        if ((scenario / 16 == 2 || scenario / 16 == 5) && expected["reads"].toInt() == 0) {
+            // Navigation can probe the failed-challenge title before sending Escape.
+            // Keep comparing the exact input timeline with the reference implementation.
+            QJsonArray originalEvents;
+            int probes = 0;
+            for (const auto &event : actual["events"].toArray()) {
+                const auto record = event.toObject();
+                if (record.contains("read") && record["threshold"] == 0.72 &&
+                    record["area"] == QJsonArray{224, 72, 192, 61}) {
+                    ++probes;
+                } else {
+                    originalEvents.append(event);
+                }
+            }
+            QCOMPARE(actual["reads"].toInt(), probes);
+            actual["events"] = originalEvents;
+            actual["reads"] = expected["reads"];
+        }
         if(scenario/16==7 && scenario%8!=7) {
             QCOMPARE(actual["sources"].toInt(),expected["sources"].toInt()+1);
             QCOMPARE(actual["reads"].toInt(),expected["reads"].toInt()+1);
@@ -252,6 +270,92 @@ class NavigationContracts : public QObject {
                  qPrintable(
                      QString::fromUtf8(QJsonDocument(QJsonObject{{"expected", expected}, {"actual", actual}})
                                            .toJson(QJsonDocument::Compact))));
+    }
+    void streamedChallengeWithCursorOverlay() {
+        const auto imagePath = qEnvironmentVariable("OKWW_DXGI_CHALLENGE_REPLAY");
+        const auto modelDirectory = qEnvironmentVariable("OKWW_DXGI_CHALLENGE_OCR_MODELS");
+        if (imagePath.isEmpty() || modelDirectory.isEmpty())
+            QSKIP("Set OKWW_DXGI_CHALLENGE_REPLAY and OKWW_DXGI_CHALLENGE_OCR_MODELS");
+        const auto frame = readImage(imagePath);
+        QVERIFY(!frame.empty());
+        const QSize size(frame.cols, frame.rows);
+        QCOMPARE(size, QSize(1920, 1080));
+        const QString root = OKWW_SOURCE_ROOT;
+        Ocr ocr(modelDirectory);
+        Templates templates(root + "/assets/coco_annotations.json");
+        const cv::Mat loaded(size.height(), size.width(), CV_8UC3, cv::Scalar(17, 23, 31));
+        const auto originalRegion = gameBox(frame, .64, .82, .99, .98);
+        const auto footer = gameBox(frame, .62, .80, .935, .98);
+        const auto levelWarning = gameBox(frame, .22, .4, .78, .57);
+        const QRect visibleButton(1480, 957, 340, 72);
+        std::optional<QVector<TextLine>> originalText, footerText, warningText;
+        struct Replay {
+            QVector<QPoint> clicks;
+            QString error;
+            bool readFooter = false;
+        };
+        const auto replay = [&](bool omitQuickSetup) {
+            Replay result;
+            QTemporaryDir directory;
+            Profile profile(directory.path(), root + "/native/resources/catalog.json");
+            NavigationClock clock;
+            ExecutionGate gate;
+            Execution execution(gate, gate.start(), clock);
+            auto config = Config::defaults();
+            config.set("capture.output_width", size.width());
+            config.set("capture.output_height", size.height());
+            config.set("kmbox.desktop_width", size.width());
+            config.set("kmbox.desktop_height", size.height());
+            QPoint cursor;
+            Input input(config, size, true, [&](const QJsonObject &packet) {
+                if (packet["op"] == "absolute")
+                    cursor = {packet["x"].toInt(), packet["y"].toInt()};
+                if (packet["op"] == "button" && !packet["down"].toBool())
+                    result.clicks.append(cursor);
+                return QJsonObject{};
+            }, execution);
+            TaskContext context(execution, input, templates, profile, [&] {
+                return result.clicks.isEmpty() ? frame : loaded;
+            }, [&](const cv::Mat &image, QRect area, double threshold) {
+                if (image.data != frame.data)
+                    return ocr.read(image, area, threshold);
+                const bool isFooter = area == footer;
+                if (!isFooter && area != originalRegion && area != levelWarning)
+                    return ocr.read(image, area, threshold);
+                auto &cache = isFooter ? footerText : (area == originalRegion ? originalText : warningText);
+                if (!cache)
+                    cache = ocr.read(image, area, threshold);
+                auto lines = *cache;
+                if (isFooter) {
+                    result.readFooter = true;
+                    if (omitQuickSetup)
+                        lines.removeIf([](const TextLine &line) { return line.text == "快速编队"; });
+                }
+                return lines;
+            });
+            context.task = "FarmEchoTask";
+            context.streamedCapture = true;
+            context.desktopRecognitionMode = "remote";
+            context.state->retryingStep = true;
+            context.refresh();
+            try {
+                Navigation(context).startChallenge();
+            } catch (const NavigationFailure &error) {
+                result.error = QString::fromUtf8(error.what());
+            }
+            return result;
+        };
+
+        const auto recognized = replay(false);
+        QVERIFY2(recognized.error.isEmpty(), qPrintable(recognized.error));
+        QVERIFY(recognized.readFooter);
+        QCOMPARE(recognized.clicks.size(), 1);
+        QVERIFY(visibleButton.contains(recognized.clicks.first()));
+
+        const auto unconfirmed = replay(true);
+        QVERIFY(unconfirmed.readFooter);
+        QCOMPARE(unconfirmed.error, QString("未识别到开始挑战按钮"));
+        QVERIFY(unconfirmed.clicks.isEmpty());
     }
     void bookScroll_data() {
         QTest::addColumn<int>("scene");

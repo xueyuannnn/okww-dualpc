@@ -30,7 +30,7 @@ template<class H> bool loadParty(H &h){
         h.action(O::DropMacro);h.action(O::StoreTeamSelection);h.action(O::ClearBridgeInfo);
         h.action(O::PublishPartyState,h.flag(O::SelectionPython));if(h.flag(O::TeamsExist))h.action(O::CreateSelectedMacro);
     }
-    if(h.flag(O::MacroExists))h.action(O::MacroReset);
+    if(h.flag(O::MacroExists)&&!h.flag(O::PythonMacro))h.action(O::MacroReset);
     h.set(Time::CombatStart,h.now());h.action(O::PublishParty);return h.value(O::PartySize)>=2;
 }
 template<class H> void publishParty(H &h){

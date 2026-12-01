@@ -11,7 +11,8 @@ struct State {
     std::array<uint8_t, 256> bytes{};
     std::atomic<bool> *stop = nullptr;
     QSize resizeTo;
-    bool missingFirstFrame = false;
+    int missingFrames = 0;
+    bool remote = false;
     explicit State(int s) : scene(s) {}
 };
 inline thread_local State *active = nullptr;
@@ -88,7 +89,7 @@ struct Duplication {
         if (active->scene % 37 == 0)
             throw std::runtime_error("frame fixture");
         changed = active->scene % 3 != 0;
-        if (active->missingFirstFrame && index == 1) return {};
+        if (index <= active->missingFrames) return {};
         if (active->scene % 5 == 0 && index < 3)
             return {};
         QImage image(active->resizeTo.isValid() ? rect.size() : QSize(8, 4), QImage::Format_RGB32);
@@ -273,6 +274,7 @@ struct CaptureDesktopRunSdk {
     std::optional<FramePacer> pacer;
     std::chrono::steady_clock::time_point next{};
     i64 recoveryBegan = 0;
+    int firstFrameTimeouts = 0;
     QRect rect;
     bool changed = false;
     QImage image;
@@ -350,10 +352,20 @@ struct CaptureDesktopRunSdk {
             out[0] = image.isNull();
             break;
         case rust::WorkflowOp::DesktopRunFirstFrameTimedOut:
-            out[0] = active->missingFirstFrame;
+            out[0] = active->missingFrames > 0;
+            break;
+        case rust::WorkflowOp::DesktopRunUseRemoteFallback:
+            out[0] = ++firstFrameTimeouts >= 2 && active->remote;
+            break;
+        case rust::WorkflowOp::DesktopRunMarkRemoteFallback:
+            active->trace.append(QJsonObject{{"fallback", "WIN32"}});
             break;
         case rust::WorkflowOp::DesktopRunReportFirstFrameRetry:
             c.desktopRecovery("DXGI 未收到画面，正在重新建立桌面复制");
+            break;
+        case rust::WorkflowOp::DesktopRunTryCompositionAssist:
+            if (active->remote && firstFrameTimeouts == 0)
+                active->trace.append(QJsonObject{{"composition-assist", true}});
             break;
         case rust::WorkflowOp::DesktopRunImageChanged:
             out[0] = changed;
@@ -397,6 +409,7 @@ struct CaptureDesktopRunSdk {
             break;
         case rust::WorkflowOp::DesktopRunResetRecovery:
             recoveryBegan = 0;
+            firstFrameTimeouts = 0;
             break;
         case rust::WorkflowOp::DesktopRunClearRecoveryStatus:
             c.desktopRecovery({});
@@ -486,9 +499,10 @@ inline QJsonObject resizeOutcome(bool dxgi) {
     result["trace"] = state.trace;
     return result;
 }
-inline QJsonObject firstFrameRecoveryOutcome() {
+inline QJsonObject firstFrameRecoveryOutcome(int missingFrames = 1, bool remote = false) {
     State state(13);
-    state.missingFirstFrame = true;
+    state.missingFrames = missingFrames;
+    state.remote = remote;
     active = &state;
     auto result = run<current::Capture>(true);
     result["trace"] = state.trace;

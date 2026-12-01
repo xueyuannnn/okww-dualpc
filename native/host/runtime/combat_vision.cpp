@@ -383,6 +383,42 @@ PartyHud CombatVision::party() {
 QRect CombatVision::box(const QString &name) {
     return context_.templates.box(name, {context_.frame.cols, context_.frame.rows});
 }
+bool CombatVision::downedMember(int index, const QString &portrait) {
+    const auto hud = party();
+    const auto &frame = context_.frame;
+    if (!hud.visible || hud.current < 0 || index < 0 || index >= hud.size || index == hud.current ||
+        frame.type() != CV_8UC3 || !context_.templates.contains(portrait))
+        return false;
+
+    const auto area = box(QString("box_char_%1").arg(index + 1));
+    const auto scaled = [&](double value) { return qRound(value * frame.rows / 1080.); };
+    const QRect face(area.left() + qRound(.20 * area.width()), area.top() + scaled(15),
+                     qRound(.74 * area.width()), scaled(48));
+    const QRect health(area.left() - scaled(2), area.top() + scaled(79), scaled(78),
+                       std::max(2, scaled(3)));
+    const QRect bounds(0, 0, frame.cols, frame.rows);
+    if (face.isEmpty() || health.isEmpty() || !bounds.contains(face) || !bounds.contains(health))
+        return false;
+
+    const auto neutralRatio = [](const cv::Mat &image, int chroma, int brightness) {
+        int neutral = 0;
+        for (int y = 0; y < image.rows; ++y) {
+            const auto *row = image.ptr<cv::Vec3b>(y);
+            for (int x = 0; x < image.cols; ++x) {
+                const auto &[low, high] = std::minmax({row[x][0], row[x][1], row[x][2]});
+                neutral += high - low <= chroma && high <= brightness;
+            }
+        }
+        return double(neutral) / double(image.total());
+    };
+    if (neutralRatio(frame(cv::Rect(face.x(), face.y(), face.width(), face.height())), 14, 255) < .90 ||
+        neutralRatio(frame(cv::Rect(health.x(), health.y(), health.width(), health.height())), 17, 120) < .98)
+        return false;
+
+    // Naturally monochrome character portraits cannot confirm loss of colour.
+    const auto reference = context_.templates.pattern(portrait, {frame.cols, frame.rows});
+    return !reference.empty() && reference.type() == CV_8UC3 && neutralRatio(reference, 24, 255) < .60;
+}
 std::optional<Match> CombatVision::best(QRect area, QStringList names, double threshold) {
     std::optional<Match> result, match;
     const std::array args{threshold};
@@ -946,6 +982,43 @@ bool CombatVision::lowBossHealth() {
                (context_.streamedImage() && enemyLevelConfirmed(context_.textScaled(title, .65, 2.)));
     }
     return false;
+}
+bool CombatVision::shieldedBossHealth() {
+    const auto &image = context_.frame;
+    if (image.empty()) return false;
+    // Some shielded phases replace the red bar and hide the lower stagger gauge.
+    const auto upper = relativeBox(image, .347, .047, .424, .066);
+    const auto lower = relativeBox(image, .347, .070, .424, .083);
+    cv::Mat hsv, gold, pale;
+    cv::cvtColor(image(cv::Rect(upper.x(), upper.y(), upper.width(), upper.height())), hsv, cv::COLOR_BGR2HSV);
+    cv::inRange(hsv, cv::Scalar(14, 145, 200), cv::Scalar(37, 255, 255), gold);
+    const auto lowerImage = image(cv::Rect(lower.x(), lower.y(), lower.width(), lower.height()));
+    cv::inRange(lowerImage, cv::Scalar(210, 210, 210), cv::Scalar(255, 255, 255), pale);
+    const auto hasLine = [](const cv::Mat &mask, double coverage, int rows) {
+        int streak = 0;
+        for (int y = 0; y < mask.rows; ++y) {
+            if (cv::countNonZero(mask.row(y)) >= mask.cols * coverage) {
+                if (++streak >= rows)
+                    return true;
+            } else {
+                streak = 0;
+            }
+        }
+        return false;
+    };
+    if (!hasLine(gold, .75, 1) && !hasLine(gold, .35, std::max(2, pixelRound(image.rows / 360.))))
+        return false;
+    if (!hasLine(pale, .75, 1) && !context_.find("boss_break_shield", {.threshold = .8})) {
+        // The lower gauge can be gold while the boss is charging a skill.
+        cv::Mat lowerGold;
+        cv::cvtColor(lowerImage, hsv, cv::COLOR_BGR2HSV);
+        cv::inRange(hsv, cv::Scalar(14, 145, 200), cv::Scalar(37, 255, 255), lowerGold);
+        if (!hasLine(lowerGold, .75, 2))
+            return false;
+    }
+    const auto title = relativeBox(image, .35, .002, .65, .048);
+    return enemyLevelConfirmed(context_.text(title, .65)) ||
+           (context_.streamedImage() && enemyLevelConfirmed(context_.textScaled(title, .65, 2.)));
 }
 bool CombatVision::shiftedHealthBar() {
     const auto &image = context_.frame;

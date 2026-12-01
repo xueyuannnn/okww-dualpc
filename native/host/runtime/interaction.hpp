@@ -23,9 +23,11 @@ class WorldInteraction {
                         double backward = 0, const QString &textPattern = {}, bool checkCombat = false,
                         bool running = false);
     QVector<Match> echoes(double threshold = .3);
-    bool walkToEcho(double timeout = 8, double threshold = .5, const std::function<void()> &update = {});
+    bool walkToEcho(double timeout = 8, double threshold = .5, const std::function<void()> &update = {},
+                    bool checkCombat = true);
     std::pair<bool, bool> findEcho(bool useColor = false, bool turn = true, double timeout = 8,
-                                   double threshold = .5, const std::function<void()> &update = {});
+                                   double threshold = .5, const std::function<void()> &update = {},
+                                   bool checkCombat = true);
     bool circleEcho(int circles = 3);
     std::optional<Match> treasure();
     bool walkToBox(const std::function<std::optional<Match>()> &find, const std::function<bool()> &end = {},

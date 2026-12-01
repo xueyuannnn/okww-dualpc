@@ -4,6 +4,19 @@
 using namespace okww;
 using namespace okww::runtime;
 namespace {
+void prepareEchoPickup(Scenes &s) {
+    s.c.streamedCapture = true;
+    s.c.desktopRecognitionMode = "remote";
+    s.c.task = "FarmEchoTask2";
+    s.frame("absorb", {"char_2_text", "char_3_text", "world_earth_icon", "pick_up_f_hcenter_vcenter"});
+    s.frames["reward-selected"] = s.frames["absorb"];
+    const auto prompt = s.templates.box("pick_up_f_hcenter_vcenter", s.size);
+    const QRect active{prompt.x() + 6 * prompt.width(), prompt.y() - 4, 3 * prompt.width(), prompt.height()};
+    const auto below = active.translated(0, 2 * prompt.height());
+    s.words["absorb"] = {{"吸收", active, .99}};
+    s.words["reward-selected"] = {{"领取奖励", active, .99}, {"吸收", below, .99}};
+}
+
 template <class World> QJsonObject trace(int operation, int scene) {
     Scenes s({640, 360});
     s.profile.set("Monthly Card Config", "Check Monthly Card", false);
@@ -175,6 +188,90 @@ class WorldContracts : public QObject {
         } catch (const std::exception &e) {
             QFAIL(qPrintable(errorText(e)));
         }
+    }
+    void absorbPickupRequiresFreshConfirmation_data() {
+        QTest::addColumn<QString>("afterInput");
+        QTest::addColumn<bool>("publishFreshFrames");
+        QTest::addColumn<bool>("picked");
+        QTest::newRow("prompt-disappears-with-party") << QString("world") << true << true;
+        QTest::newRow("prompt-remains") << QString("absorb") << true << false;
+        QTest::newRow("prompt-disappears-with-stale-sequence") << QString("world") << false << false;
+        QTest::newRow("prompt-disappears-without-party") << QString("blank") << true << false;
+    }
+    void absorbPickupRequiresFreshConfirmation() {
+        QFETCH(QString, afterInput);
+        QFETCH(bool, publishFreshFrames);
+        QFETCH(bool, picked);
+        Scenes s;
+        prepareEchoPickup(s);
+        uint64_t sequence = 0;
+        int releases = 0;
+        int scrolls = 0;
+        double pressedAt = -1.;
+        s.c.sourceSequence = [&] { return releases == 0 || publishFreshFrames ? ++sequence : sequence; };
+        s.action = [&](const QJsonObject &event) {
+            if (s.keyUp(event, Input::keyCode("f"))) {
+                ++releases;
+                pressedAt = s.clock.time;
+            }
+            if (event["op"] == "wheel")
+                ++scrolls;
+        };
+        s.clock.tick = [&] {
+            if (pressedAt >= 0. && s.clock.time - pressedAt >= .18)
+                s.scene = afterInput;
+        };
+        s.show("absorb");
+        QVERIFY(s.c.inTeam());
+        WorldInteraction world(s.c);
+        QCOMPARE(world.pick(true, true), picked);
+        QCOMPARE(releases, 1);
+        QCOMPARE(scrolls, 0);
+        QVERIFY(s.input.idle());
+    }
+    void absorbPickupWaitsForSelectedRow_data() {
+        QTest::addColumn<bool>("selectAbsorb");
+        QTest::addColumn<bool>("publishFreshFrames");
+        QTest::newRow("active-row-changes-after-scroll") << true << true;
+        QTest::newRow("absorb-stays-below") << false << true;
+        QTest::newRow("active-row-changes-with-stale-sequence") << true << false;
+    }
+    void absorbPickupWaitsForSelectedRow() {
+        QFETCH(bool, selectAbsorb);
+        QFETCH(bool, publishFreshFrames);
+        Scenes s;
+        prepareEchoPickup(s);
+        uint64_t sequence = 0;
+        uint64_t beforeScroll = 0;
+        double scrolledAt = -1.;
+        int releases = 0;
+        int scrolls = 0;
+        bool pressedOnFreshAbsorb = false;
+        s.c.sourceSequence = [&] { return scrolls == 0 || publishFreshFrames ? ++sequence : sequence; };
+        s.action = [&](const QJsonObject &event) {
+            if (event["op"] == "wheel") {
+                ++scrolls;
+                scrolledAt = s.clock.time;
+                beforeScroll = s.c.frameVersion;
+            }
+            if (s.keyUp(event, Input::keyCode("f"))) {
+                ++releases;
+                pressedOnFreshAbsorb = s.scene == "absorb" && s.c.frameVersion > beforeScroll;
+                s.scene = "world";
+            }
+        };
+        s.clock.tick = [&] {
+            if (selectAbsorb && releases == 0 && scrolledAt >= 0. && s.clock.time - scrolledAt >= .18)
+                s.scene = "absorb";
+        };
+        s.show("reward-selected");
+        const bool picked = selectAbsorb && publishFreshFrames;
+        WorldInteraction world(s.c);
+        QCOMPARE(world.pick(true, true), picked);
+        QCOMPARE(scrolls, 1);
+        QCOMPARE(releases, picked ? 1 : 0);
+        QCOMPARE(pressedOnFreshAbsorb, picked);
+        QVERIFY(s.input.idle());
     }
     void echoDirection_data() {
         QTest::addColumn<int>("scene");

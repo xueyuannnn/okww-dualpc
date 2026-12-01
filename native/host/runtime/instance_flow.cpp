@@ -1,5 +1,6 @@
 #include "instance_flow.hpp"
 #include "workflow_abi.hpp"
+#include <opencv2/imgproc.hpp>
 namespace okww::runtime {
 bool combatIntroVisible(TaskContext &c) {
     return matchingText(c.text(.38, .16, .85, .25),
@@ -8,6 +9,10 @@ bool combatIntroVisible(TaskContext &c) {
 bool domainRewardObjective(TaskContext &c) {
     return matchingText(c.text(.02, .19, .29, .47, .7),
         "(?i)^\\s*(?:领\\s*取\\s*奖\\s*励|領\\s*取\\s*獎\\s*勵|Claim\\s+Rewards?)\\s*$").has_value();
+}
+bool domainCombatObjective(TaskContext &c) {
+    return matchingText(c.text(.025, .19, .29, .47, .7),
+        "(?i)^\\s*(?:[①②③④⑤]\\s*)?(?:击\\s*败\\s*敌\\s*人|擊\\s*敗\\s*敵\\s*人|Defeat\\s+(?:the\\s+)?enem(?:y|ies))\\s*$").has_value();
 }
 namespace {
 QString clean(QString text) { return text.remove(QRegularExpression("\\s+")); }
@@ -220,6 +225,50 @@ std::optional<TextLine> nestExitConfirmation(const QVector<TextLine> &lines, int
 }
 RestartAction RestartTracker::step(RestartKind kind, bool hud, bool realm) {
     return RestartAction(rust::okww_rs_restart_step(&state_, int(kind), hud, realm));
+}
+
+void settleBossExitDialog(TaskContext &c, bool leaveCompletedDomain) {
+    Navigation navigation(c);
+    const auto exitButton = [&]() -> std::optional<TextLine> {
+        const auto heading = c.text(.30, .38, .70, .57, .65);
+        if (!exact(heading, "^(?:确认离开|確認離開|confirm(?:leave|exit))$"))
+            return {};
+        const auto left = c.text(.23, .58, .48, .70, .65);
+        if (restartDialog(left).kind != RestartKind::Restart)
+            return {};
+        return exact(c.text(.52, .58, .77, .70, .65), "^(?:确认|確認|确定|確定|confirm)$");
+    };
+    c.refresh();
+    auto confirm = exitButton();
+    if (!confirm && leaveCompletedDomain && !navigation.inWorld()) {
+        if (c.inTeam())
+            c.key("esc", .3);
+        if (!c.wait([&] {
+                confirm = exitButton();
+                return confirm.has_value();
+            }, 5., .25))
+            throw NavigationFailure("战歌重奏已完成，但未识别到退出确认");
+    }
+    if (!confirm)
+        return;
+    c.click(*confirm, 1.);
+    const auto retryAfter = c.execution.now() + 2.;
+    bool retried = false;
+    if (!c.wait([&] {
+            if (c.inTeam() && !navigation.inRealm() && !domainRewardObjective(c))
+                return true;
+            if (leaveCompletedDomain && !retried && c.execution.now() >= retryAfter) {
+                // A streamed client can miss the first click. Re-read all three labels
+                // from the current frame before sending a second confirmation.
+                if (const auto stillOpen = exitButton()) {
+                    retried = true;
+                    c.click(*stillOpen, 1.);
+                }
+            }
+            return false;
+        }, 40., .3))
+        throw NavigationFailure("副本退出未完成：尚未确认回到大世界");
+    if (c.info) c.info("退出副本", "已确认离开副本");
 }
 
 void restartBossDomain(TaskContext &c, const std::function<bool()> &hasEnemyHealth) {

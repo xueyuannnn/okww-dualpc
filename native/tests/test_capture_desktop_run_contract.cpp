@@ -56,6 +56,31 @@ class CaptureDesktopRunContracts final : public QObject {
         QCOMPARE(sessions, 2);
         QVERIFY(published > 0);
     }
+    void onlyRemoteDxgiFallsBackAfterTwoMissingFirstFrames() {
+        for (bool remote : {false, true}) {
+            const auto replay = capture_desktop_run_test::firstFrameRecoveryOutcome(2, remote);
+            QVERIFY(replay["error"].toString().isEmpty());
+            int sessions = 0, assists = 0, fallbacks = 0, published = 0;
+            for (const auto value : replay["trace"].toArray()) {
+                const auto event = value.toObject();
+                sessions += event.contains("duplication");
+                if (event.contains("composition-assist")) {
+                    QCOMPARE(sessions, 1);
+                    QCOMPARE(fallbacks, 0);
+                    ++assists;
+                }
+                fallbacks += event.contains("fallback");
+                if (event.contains("publish")) {
+                    QCOMPARE(event["compare"].toBool(), remote);
+                    ++published;
+                }
+            }
+            QCOMPARE(sessions, remote ? 2 : 3);
+            QCOMPARE(assists, remote ? 1 : 0);
+            QCOMPARE(fallbacks, remote ? 1 : 0);
+            QVERIFY(published > 0);
+        }
+    }
 };
 QTEST_GUILESS_MAIN(CaptureDesktopRunContracts)
 #include "test_capture_desktop_run_contract.moc"

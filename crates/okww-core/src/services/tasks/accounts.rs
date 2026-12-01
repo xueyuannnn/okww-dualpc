@@ -34,7 +34,7 @@ impl Host {
         self.action(Op::ResetAccountLoggedIn, &[])?;
         self.action(Op::ReadCurrentAccount, &[])
     }
-    fn choose_account(&self) -> Result {
+    fn choose_account(&self, apply_selection: bool) -> Result {
         self.action(Op::ReadCurrentAccount, &[])?;
         self.action(Op::ClickAccountLine, &[0.8])?;
         let pages = (self.scalar(Op::AccountPageLimit, &[])? as i32).clamp(1, 40);
@@ -44,7 +44,7 @@ impl Host {
                 self.action(Op::AccountFailure, &[3.])?;
             }
             self.action(Op::ReadNextAccount, &[])?;
-            if self.flag(Op::HasSelectedAccount, &[])? {
+            if !apply_selection || self.flag(Op::HasSelectedAccount, &[])? {
                 break;
             }
             self.action(Op::ClearAccountNames, &[])?;
@@ -61,6 +61,30 @@ impl Host {
             self.action(Op::StoreAccountFingerprint, &[])?;
             self.action(Op::ScrollAccountList, &[])?;
             self.action(Op::Sleep, &[0.5])?;
+        }
+        if !apply_selection {
+            if self.flag(Op::HasSelectedAccount, &[])? {
+                self.action(Op::ClickAccountLine, &[0.5])?;
+            } else {
+                self.action(Op::AccountEscape, &[0.3])?;
+            }
+            if !self.wait_for_interval(
+                || {
+                    self.action(Op::ReadAccounts, &[])?;
+                    if self.scalar(Op::AccountLineCount, &[])? != 1.
+                        || !self.flag(Op::AccountSelectionMatches, &[])?
+                    {
+                        return Ok(false);
+                    }
+                    self.action(Op::ReadAccountLogin, &[1.])?;
+                    self.flag(Op::HasAccountLogin, &[])
+                },
+                4.,
+                0.2,
+            )? {
+                self.action(Op::AccountFailure, &[9.])?;
+            }
+            return Ok(());
         }
         if !self.flag(Op::HasSelectedAccount, &[])? {
             self.action(Op::AccountFailure, &[4.])?;
@@ -87,7 +111,7 @@ impl Host {
         // path still starts in the world when independent profiles are disabled.
         if self.flag(Op::IndependentAccountConfig, &[])? {
             self.action(Op::LogoutAccount, &[])?;
-            self.action(Op::ReadAccountLogin, &[])?;
+            self.action(Op::ReadAccountLogin, &[0.])?;
             if !self.flag(Op::HasAccountLogin, &[])? {
                 self.action(Op::AccountFailure, &[7.])?;
             }
@@ -102,14 +126,12 @@ impl Host {
             if self.flag(Op::HasInfo, &[])? {
                 self.action(Op::AccountCountInfo, &[])?;
             }
-            self.action(Op::ChooseAccount, &[])?;
-            if !self.flag(Op::HasSelectedAccount, &[])? {
+            let at_limit = self.scalar(Op::AccountCycleCount, &[])? >= maximum as f64;
+            self.action(Op::ChooseAccount, &[(!at_limit) as u8 as f64])?;
+            if at_limit || !self.flag(Op::HasSelectedAccount, &[])? {
                 return Ok(());
             }
-            if self.scalar(Op::AccountCycleCount, &[])? >= maximum as f64 {
-                self.action(Op::AccountFailure, &[6.])?;
-            }
-            self.action(Op::ReadAccountLogin, &[])?;
+            self.action(Op::ReadAccountLogin, &[0.])?;
             if !self.flag(Op::HasAccountLogin, &[])? {
                 self.action(Op::AccountFailure, &[7.])?;
             }
@@ -161,7 +183,7 @@ impl Host {
             Method::ReadAccounts => self.read_accounts()?,
             Method::CurrentAccount => self.current_account()?,
             Method::LogoutAccount => self.logout_account()?,
-            Method::ChooseAccount => self.choose_account()?,
+            Method::ChooseAccount => self.choose_account(a[0] != 0.)?,
             Method::RunAccounts => self.run_accounts()?,
             Method::AccountCount => return self.call(Op::AccountCycleCount, &[]),
             _ => return Err(INVALID_ACTION),

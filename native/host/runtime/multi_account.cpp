@@ -116,7 +116,7 @@ int AccountCycle::count() const {
 }
 std::optional<TextLine> MultiAccountDaily::rustRun(int method, AccountCycle *cycle,
                                                    const std::function<void()> &daily,
-                                                   QVector<TextLine> *result) {
+                                                   QVector<TextLine> *result, std::span<const double> args) {
     QVector<TextLine> text, lines;
     std::optional<TextLine> selected, login;
     TextLine displayed;
@@ -125,7 +125,7 @@ std::optional<TextLine> MultiAccountDaily::rustRun(int method, AccountCycle *cyc
     std::optional<AccountCycle> owned;
     const QRegularExpression pattern("(?:\\*{3,}|[•·]{3,}|[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\\.[A-Za-z]{2,})");
     rust::workflowRun(
-        rust::WorkflowMethod(method), {}, [&](rust::WorkflowOp op, const double *a, double *out) {
+        rust::WorkflowMethod(method), args, [&](rust::WorkflowOp op, const double *a, double *out) {
             switch (op) {
             case rust::WorkflowOp::ReadAccountText: {
                 text = c_.text(.15, .12, .85, .85, .65);
@@ -207,6 +207,7 @@ std::optional<TextLine> MultiAccountDaily::rustRun(int method, AccountCycle *cyc
             }
             case rust::WorkflowOp::ReadCurrentAccount: {
                 displayed = currentAccount();
+                expected = normalizeAccount(displayed.text);
                 activeAccount_ = displayed.text;
                 break;
             }
@@ -306,7 +307,7 @@ std::optional<TextLine> MultiAccountDaily::rustRun(int method, AccountCycle *cyc
                 break;
             }
             case rust::WorkflowOp::ChooseAccount: {
-                selected = choose(*cycle);
+                selected = choose(*cycle, a[0] != 0);
                 break;
             }
             case rust::WorkflowOp::AccountCycleCount: {
@@ -314,8 +315,14 @@ std::optional<TextLine> MultiAccountDaily::rustRun(int method, AccountCycle *cyc
                 break;
             }
             case rust::WorkflowOp::ReadAccountLogin: {
-                login = matchingText(c_.text(.25, .25, .75, .85, .65),
-                                     "登录|登入|登錄|Log\\s*[Ii]n|Sign\\s*[Ii]n");
+                if (a[0] != 0) {
+                    // The centered login button is obscured by the expanded dropdown.
+                    login = matchingText(c_.text(.35, .50, .65, .66, .65),
+                                         "^\\s*(?:登\\s*[录入錄]|(?i:Log\\s*In|Sign\\s*In))\\s*$");
+                } else {
+                    login = matchingText(c_.text(.25, .25, .75, .85, .65),
+                                         "登录|登入|登錄|Log\\s*[Ii]n|Sign\\s*[Ii]n");
+                }
                 break;
             }
             case rust::WorkflowOp::HasAccountLogin: {
@@ -344,7 +351,8 @@ std::optional<TextLine> MultiAccountDaily::rustRun(int method, AccountCycle *cyc
                     "选择后显示的账号不一致，已停止以免重复执行",
                     "达到账号数量上限，剩余账号未运行",
                     "未识别到登录按钮，停止切换账号",
-                    "日常完成后登录框显示的账号发生变化，已停止"};
+                    "日常完成后登录框显示的账号发生变化，已停止",
+                    "已达到账号数量上限，但无法确认账号列表已收起并保留原账号"};
                 fail(errors.at(int(a[0])));
                 break;
             }
@@ -361,8 +369,9 @@ QVector<TextLine> MultiAccountDaily::accounts() {
 }
 TextLine MultiAccountDaily::currentAccount() { return *rustRun(int(rust::WorkflowMethod::CurrentAccount)); }
 void MultiAccountDaily::logout() { rustRun(int(rust::WorkflowMethod::LogoutAccount)); }
-std::optional<TextLine> MultiAccountDaily::choose(AccountCycle &cycle) {
-    return rustRun(int(rust::WorkflowMethod::ChooseAccount), &cycle);
+std::optional<TextLine> MultiAccountDaily::choose(AccountCycle &cycle, bool applySelection) {
+    const std::array args{double(applySelection)};
+    return rustRun(int(rust::WorkflowMethod::ChooseAccount), &cycle, {}, nullptr, args);
 }
 void MultiAccountDaily::run(const std::function<void()> &daily) {
     rustRun(int(rust::WorkflowMethod::RunAccounts), nullptr, daily);

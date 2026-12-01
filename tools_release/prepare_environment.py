@@ -39,17 +39,17 @@ def checked_entries(manifest: dict) -> dict[str, dict]:
     return result
 
 
-def environment_manifest(base: dict) -> dict:
+def environment_manifest(base: dict, platform: str = PLATFORM) -> dict:
     if base.get('personal_profiles', 0) or base.get('variant') != 'full':
         raise RuntimeError('An ordinary package is required as the environment baseline')
-    if base.get('platform', PLATFORM) != PLATFORM:
+    if base.get('platform', platform) != platform:
         raise RuntimeError('Environment platform mismatch')
     files = sorted((entry for entry in checked_entries(base).values() if frozen(entry['path'])), key=lambda e: e['path'])
     if not any(e['path'] == 'workshop-engine/runtime/python.exe' for e in files):
         raise RuntimeError('Portable Python is missing from the environment')
     fingerprint = hashlib.sha256(json.dumps(files, sort_keys=True, separators=(',', ':')).encode()).hexdigest()
-    return dict(schema=1, variant='environment', platform=PLATFORM,
-                environment_id=PLATFORM + '-' + fingerprint[:12], fingerprint=fingerprint,
+    return dict(schema=1, variant='environment', platform=platform,
+                environment_id=platform + '-' + fingerprint[:12], fingerprint=fingerprint,
                 personal_profiles=0, files=files)
 
 

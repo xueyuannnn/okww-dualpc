@@ -68,17 +68,12 @@ class CultivationTask(NativeActivity, DomainTask):
     }
     TACET_OPTION = 'Echo Set Tacet Suppression'
     NIGHTMARE_OPTION = 'Echo Set Nightmare Nest'
-    DEFEATED_PATTERN = re.compile(r'已击败残象[:：]?(\d+)/(\d+)')
+    # On the cropped guide, OCR can read 击 as 未 or 象 as 像.
+    DEFEATED_PATTERN = re.compile(r'已[击未]败残[象像]:?(\d+)/(\d+)(?![\d./])')
     ECHO_SCROLLS = 8
     WEEKLY_MATERIAL = '技能升级材料'
     WEEKLY_PATTERN = re.compile(r'本周剩余可收取次数[:：]?(\d+)/\d+')
     CLAIM_COST_PATTERN = re.compile(r'领取奖励需消耗\s*(\d+)\s*点结晶波片')
-    CHALLENGE_BUTTON_X = 0.900
-    CHALLENGE_BUTTON_Y = {
-        '共鸣者突破材料': 0.320,
-        '技能升级材料': 0.597,
-    }
-    SOLO_CHALLENGE = (0.800, 0.910)
     REWARD_SLOT_Y = 0.526
     REWARD_SLOT_SPACING = 0.0878
     REWARD_SLOT_INDEX = 4
@@ -153,6 +148,8 @@ class CultivationTask(NativeActivity, DomainTask):
             self.tr('Failed to read {label}. Stopped. Check the game screen and retry.').format(label=label))
 
     def open_cultivation(self):
+        if self.is_cultivation_page():
+            return
         self.openF2Book('gray_book_boss')
         self.click(0.24, 0.17, after_sleep=1)
         if not self.wait_until(self.is_cultivation_page, time_out=5):
@@ -164,8 +161,13 @@ class CultivationTask(NativeActivity, DomainTask):
 
     def is_cultivation_page(self):
         texts = self.page_headers()
-        # A fully cultivated resonator shows 已完成共鸣者培养 instead of the 所需材料 rows.
-        return '培养目标' in texts and bool({'所需材料', '已完成共鸣者培养', '声骸培养'} & texts)
+        if '培养目标' not in texts:
+            return False
+        if {'所需材料', '已完成共鸣者培养', '声骸培养'} & texts:
+            return True
+        # The echo section sits below the material rows when both are visible.
+        echo_section = {compact_text(b.name) for b in self.ocr(0.39, 0.42, 0.94, 0.82)}
+        return {'声骸培养', '切换方案'} <= echo_section
 
     def has_material_rows(self):
         return '所需材料' in self.page_headers()
@@ -192,18 +194,34 @@ class CultivationTask(NativeActivity, DomainTask):
         return stamina
 
     def read_target_row(self, material_type):
-        labels = [b for b in self.ocr(0.36, 0.18, 0.64, 0.75)
-                  if compact_text(b.name) == material_type]
+        page_labels = [(box, compact_text(box.name)) for box in self.ocr(0.36, 0.18, 0.64, 0.75)]
+        labels = [box for box, text in page_labels if text == material_type]
+        if not labels and self.has_material_rows():
+            # The guide omits material rows for completed parts of the
+            # selected target. Other recognized material rows anchor the list.
+            other_labels = ({'武器与技能素材'} | set(self.MATERIALS)) - {material_type}
+            if (any(text == '声骸培养' for _, text in page_labels)
+                    and any(text in other_labels for _, text in page_labels)):
+                return MaterialRow(material_type, 0, [])
         if len(labels) != 1:
             return None
         y = labels[0].center()[1] / self.height
+        row_headers = {'武器与技能素材', '声骸培养', *self.MATERIALS}
+        next_row = min((box.y / self.height for box, text in page_labels
+                        if text in row_headers and box.y / self.height > y), default=1)
+        bottom = min(y + 0.085, next_row)
         quantities = []
         weekly_left = None
-        for box in self.ocr(0.36, y + 0.01, 0.82, y + 0.075):
+        # The title and quota are on the left. Include the entire item icons
+        # so a tight crop doesn't miss the small count at their lower edge.
+        for box in self.ocr(0.36, max(0, y - 0.035), 0.82, bottom):
+            x, center_y = box.center()
+            if not y < center_y / self.height < bottom:
+                continue
             text = compact_text(box.name)
-            if (value := parse_quantity(text)) is not None:
+            if x >= self.width * 0.64 and (value := parse_quantity(text)) is not None:
                 quantities.append((box, value))
-            elif weekly_left is None and material_type == self.WEEKLY_MATERIAL:
+            elif x < self.width * 0.64 and weekly_left is None and material_type == self.WEEKLY_MATERIAL:
                 if match := self.WEEKLY_PATTERN.search(text):
                     weekly_left = int(match[1])
         quantities.sort(key=lambda entry: entry[0].x)
@@ -252,6 +270,8 @@ class CultivationTask(NativeActivity, DomainTask):
                 raise CultivationError(
                     self.tr('{material} quantities changed. Stopped. Run the task again.').format(
                         material=self.material_label(material_type)))
+            if not row.quantities:
+                continue
             if material_type == self.WEEKLY_MATERIAL and row.weekly_left is None:
                 raise CultivationError(
                     self.tr('Weekly claims left for Skill Materials not recognized. Stopped. Check the cultivation target.'))
@@ -298,16 +318,28 @@ class CultivationTask(NativeActivity, DomainTask):
             if goal.material_type == material_type and goal.weekly_left is not None:
                 goal.weekly_left -= 1
 
+    def find_material_challenge(self, row):
+        buttons = [box for box in self.ocr(.82, row.y - .05, .96, row.y + .05)
+                   if compact_text(box.name) in {'直接挑战', '直接挑戰', '单人挑战', '單人挑戰'}
+                   and abs(box.center()[1] / self.height - row.y) < .05]
+        return buttons[0] if len(buttons) == 1 else None
+
     def enter_challenge(self, material_type):
-        if self.read_target_row(material_type) is None:
+        row = self.read_target_row(material_type)
+        if row is None or not row.quantities:
             raise CultivationError(
                 self.tr('{material} row is missing. Stopped. Check the cultivation target.').format(
                     material=self.material_label(material_type)))
-        # 培养页行位置固定，直接使用比例坐标点击，按钮文字随版本变化也不影响。
-        self.click(self.CHALLENGE_BUTTON_X, self.CHALLENGE_BUTTON_Y[material_type], after_sleep=1)
+        button = self.find_material_challenge(row)
+        if button is None:
+            raise CultivationError('未确认本行的挑战按钮，请检查培养目标。')
+        self.click(button, after_sleep=1)
         if not self.wait_feature('team_start_challenge', time_out=10, raise_if_not_found=False):
-            # 技能材料行先打开副本详情页，需要再点单人挑战。
-            self.click(*self.SOLO_CHALLENGE, after_sleep=1)
+            solo = [box for box in self.ocr(.67, .84, .94, .97)
+                    if compact_text(box.name) in {'单人挑战', '單人挑戰'}]
+            if len(solo) != 1:
+                raise CultivationError('未确认副本详情页的单人挑战按钮。')
+            self.click(solo[0], after_sleep=1)
             if not self.wait_feature('team_start_challenge', time_out=20, raise_if_not_found=False):
                 raise CultivationError(self.tr('Team page did not open. Stopped. Check the selected challenge.'))
         self.click_team_challenge()
@@ -558,21 +590,36 @@ class CultivationTask(NativeActivity, DomainTask):
                 continue
             row = EchoRow(kind, text, min(near, key=lambda b: abs(b.center()[1] - cy)))
             if kind == 'nightmare':
+                counts = set()
                 for box in right:
                     if 0 < box.y - label.y < self.height * 0.08:
                         if match := self.DEFEATED_PATTERN.search(compact_text(box.name)):
-                            row.defeated, row.total = int(match[1]), int(match[2])
+                            defeated, total = int(match[1]), int(match[2])
+                            if total > 0 and 0 <= defeated <= total:
+                                counts.add((defeated, total))
+                if len(counts) == 1:
+                    row.defeated, row.total = counts.pop()
             rows.append(row)
         return rows
 
     def find_echo_row(self, kind):
         """Open the cultivation page and return the first echo row of this kind, scrolling down if needed."""
         self.open_cultivation()
-        for attempt in range(self.ECHO_SCROLLS + 1):
+
+        def visible_rows():
             self.next_frame()
-            rows = [r for r in self.parse_echo_rows(self.ocr(0.35, 0.12, 0.99, 0.95)) if r.kind == kind]
+            return [r for r in self.parse_echo_rows(self.ocr(0.35, 0.12, 0.99, 0.95)) if r.kind == kind]
+
+        for attempt in range(self.ECHO_SCROLLS + 1):
+            rows = visible_rows()
             if rows:
-                return rows[0]
+                row = rows[0]
+                for _ in range(self.READ_ATTEMPTS - 1):
+                    if kind != 'nightmare' or row.total is not None:
+                        break
+                    self.sleep(.3)
+                    row = next((visible for visible in visible_rows() if visible.name == row.name), row)
+                return row
             if attempt < self.ECHO_SCROLLS:
                 # The rewards strip consumes the mouse wheel horizontally.
                 self.scroll_relative(*BOOK_WHEEL_POINT, -2)

@@ -88,6 +88,9 @@ case rust::WorkflowOp::EchoPickEchoOnly: {
     out[0] = world_.pick(true, true);
     break;
 }
+case rust::WorkflowOp::EchoRoundPickupResult: {
+    break;
+}
 case rust::WorkflowOp::EchoPickupMethod: {
     out[0] = QStringList{"Yolo", "Run in Circle"}.indexOf(config_["Echo Pickup Method"].toString("Yolo"));
     break;
@@ -150,7 +153,7 @@ case rust::WorkflowOp::ExecutionWait: {
     break;
 }
 case rust::WorkflowOp::FindEchoDrop: {
-    out[0] = world_.findEcho(false, a[0] != 0, a[1], a[2]).first;
+    out[0] = world_.findEcho(false, a[0] != 0, a[1], a[2], a[3] != 0).first;
     break;
 }
 case rust::WorkflowOp::FindEchoNearestBoss: {
@@ -228,11 +231,15 @@ case rust::WorkflowOp::RunEchoCombatOnce: {
     }
     break;
 }
-case rust::WorkflowOp::EchoWeeklyRoundOutcome: {
+case rust::WorkflowOp::ExpectEchoDomainOutcome: {
+    out[0] = confirmDomainOutcome || (realm_ && config_["Teleport to Boss"] == "Weekly Challenge");
+    break;
+}
+case rust::WorkflowOp::EchoDomainRoundOutcome: {
     out[0] = weeklyOutcomes.isEmpty() ? 1. : weeklyOutcomes.takeFirst();
     break;
 }
-case rust::WorkflowOp::EchoWeeklyRoundRecoveryInfo: {
+case rust::WorkflowOp::EchoDomainRoundRecoveryInfo: {
     events.append(QJsonArray{"weekly-recovery", a[0], a[1], totalCompleted_});
     break;
 }
@@ -293,7 +300,7 @@ case rust::WorkflowOp::WaitEchoMaterialReward: {
     break;
 }
 case rust::WorkflowOp::WalkEchoDrop: {
-    out[0] = world_.walkToInteract("w", 3, false, 1, "吸收|Absorb", true);
+    out[0] = world_.walkToInteract("w", 3, false, 1, "吸收|Absorb", a[0] != 0);
     break;
 }
 case rust::WorkflowOp::WalkEchoMaterialTreasure: {

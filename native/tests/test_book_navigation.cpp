@@ -1,5 +1,6 @@
 #include "runtime/navigation.hpp"
 #include "runtime/book_rows.hpp"
+#include "workflow_scene_replay.hpp"
 #include <QtTest>
 #include <opencv2/imgproc.hpp>
 #include <opencv2/imgcodecs.hpp>
@@ -13,6 +14,32 @@ struct BookClock final : Clock {
 class BookNavigationTests final : public QObject {
     Q_OBJECT
   private slots:
+    void colonyCategoryAcceptsObservedSpellings_data() {
+        QTest::addColumn<QString>("label");
+        QTest::newRow("simplified-observed") << QString("残象聚落");
+        QTest::newRow("traditional-observed") << QString("殘象聚落");
+        QTest::newRow("simplified-legacy") << QString("残像聚落");
+        QTest::newRow("traditional-legacy") << QString("殘像聚落");
+        QTest::newRow("english-singular") << QString("Tacet Discord Colony");
+        QTest::newRow("english-plural") << QString("Tacet Discord Colonies");
+    }
+    void colonyCategoryAcceptsObservedSpellings() {
+        QFETCH(QString, label);
+        Scenes s;
+        s.frame("guide", {"gray_book_boss"});
+        const QRect category(204, 560, 240, 42);
+        s.words["guide"] = {{label, category, .98}};
+        QPoint clicked;
+        s.action = [&](const QJsonObject &event) {
+            if (s.leftUp(event))
+                clicked = s.pointer;
+        };
+        s.show("guide");
+        Navigation(s.c).bookCategory("canxiang", .1);
+        QCOMPARE(s.clicks(), 1);
+        // The position is away from the fallback row at y = .83.
+        QCOMPARE(clicked, QPoint(category.x() + category.width() / 2, category.y() + category.height() / 2));
+    }
     void uuWeeklyGuideAndChallengeTransition() {
         const auto folder = qEnvironmentVariable("OKWW_UU_REPLAY");
         if (folder.isEmpty()) QSKIP("Set OKWW_UU_REPLAY to the captured UU test frames");
@@ -119,10 +146,24 @@ class BookNavigationTests final : public QObject {
             QVERIFY(std::abs(selected.y() / double(size.height()) - .526) < .015);
         }
     }
+    void observedGuideScreenshot_data() {
+        QTest::addColumn<QString>("path");
+        QTest::addColumn<int>("target");
+        QTest::addColumn<int>("total");
+        QTest::addColumn<double>("centerY");
+        QTest::newRow("tacet") << qEnvironmentVariable("OKWW_BOOK_REPLAY") << 2 << 21 << .472;
+        QTest::newRow("forgery") << qEnvironmentVariable("OKWW_FORGERY_GUIDE_REPLAY") << 1 << 20 << .384;
+    }
     void observedGuideScreenshot() {
-        const auto path=qEnvironmentVariable("OKWW_BOOK_REPLAY");
-        if(path.isEmpty())QSKIP("Set OKWW_BOOK_REPLAY to an observed guide screenshot");
+        QFETCH(QString,path);
+        QFETCH(int,target);
+        QFETCH(int,total);
+        QFETCH(double,centerY);
+        if(path.isEmpty())QSKIP("Set the guide replay environment variable for this category");
         const auto original=readImage(path);QVERIFY(!original.empty());
+        const auto challengePath=qEnvironmentVariable("OKWW_BOOK_TEAM_REPLAY");
+        const auto challenge=challengePath.isEmpty()?cv::Mat():readImage(challengePath);
+        QVERIFY(challengePath.isEmpty() || !challenge.empty());
         const QString root=OKWW_SOURCE_ROOT;
         auto models=root+"/assets/ocr/ppocrv5";
         if(!QFile::exists(models+"/det/det.onnx"))models=root+"/.venv/Lib/site-packages/onnxocr/models/ppocrv5";
@@ -148,6 +189,11 @@ class BookNavigationTests final : public QObject {
             },execution);
             TaskContext context(execution,input,templates,profile,[&]{
                 if(selected.isNull())return frame;
+                if(!challenge.empty()) {
+                    cv::Mat next;
+                    cv::resize(challenge,next,{size.width(),size.height()});
+                    return next;
+                }
                 cv::Mat next(size.height(),size.width(),CV_8UC3,cv::Scalar(35,43,52));
                 auto icon=templates.pattern("team_start_challenge",size);auto box=templates.box("team_start_challenge",size);
                 icon.copyTo(next(cv::Rect(box.x(),box.y(),icon.cols,icon.rows)));return next;
@@ -157,10 +203,61 @@ class BookNavigationTests final : public QObject {
             for(const auto &row:rows)qInfo()<<quality<<row.title<<row.button.box<<row.button.confidence;
             QCOMPARE(rows.size(),4);
             for(const auto &row:rows)QVERIFY(row.button.center().x()<frame.cols*.94);
-            Navigation navigation(context);QVERIFY(navigation.selectBookEntry(2,21,{4,5,5,7}));
-            QVERIFY(std::abs(selected.y()/double(frame.rows)-.472)<.025);
+            QCOMPARE(bookListBoundary(context),1);
+            Navigation navigation(context);QVERIFY(navigation.selectBookEntry(target,total));
+            QVERIFY(std::abs(selected.y()/double(frame.rows)-centerY)<.025);
             QVERIFY(selected.x()/double(frame.cols)<.94);
         }
+    }
+    void simulationGuideUnderStreamingStatistics() {
+        const auto path = qEnvironmentVariable("OKWW_SIMULATION_GUIDE_REPLAY");
+        if (path.isEmpty()) QSKIP("Set OKWW_SIMULATION_GUIDE_REPLAY to the saved guide diagnostic");
+        const auto frame = readImage(path);
+        QVERIFY(!frame.empty());
+        const QString root = OKWW_SOURCE_ROOT;
+        Ocr ocr(root + "/assets/ocr/ppocrv6-small");
+        Templates templates(root + "/assets/coco_annotations.json");
+        QTemporaryDir data;
+        Profile profile(data.path(), root + "/native/resources/catalog.json");
+        BookClock clock;
+        ExecutionGate gate;
+        Execution execution(gate, gate.start(), clock);
+        const QSize size(frame.cols, frame.rows);
+        auto config = Config::defaults();
+        config.set("capture.output_width", size.width());
+        config.set("capture.output_height", size.height());
+        config.set("kmbox.desktop_width", size.width());
+        config.set("kmbox.desktop_height", size.height());
+        QPoint cursor, selected;
+        Input input(config, size, true, [&](const QJsonObject &packet) {
+            if (packet["op"] == "absolute") cursor = {packet["x"].toInt(), packet["y"].toInt()};
+            if (packet["op"] == "button" && !packet["down"].toBool()) selected = cursor;
+            return QJsonObject{};
+        }, execution);
+        auto page = frame;
+        cv::Mat next(size.height(), size.width(), CV_8UC3, cv::Scalar(35, 43, 52));
+        const auto icon = templates.pattern("team_start_challenge", size);
+        const auto box = templates.box("team_start_challenge", size);
+        icon.copyTo(next(cv::Rect(box.x(), box.y(), icon.cols, icon.rows)));
+        TaskContext context(execution, input, templates, profile, [&] {
+            return selected.isNull() ? page : next;
+        }, [&](const cv::Mat &image, QRect region, double threshold) {
+            return ocr.read(image, region, threshold);
+        });
+        context.streamedCapture = true;
+        context.refresh();
+        QCOMPARE(bookListBoundary(context, true), 1);
+        page = frame.clone();
+        const auto interrupted = gameBox(page, .970, .85, .977, .88);
+        page(cv::Rect(interrupted.x(), interrupted.y(), interrupted.width(), interrupted.height()))
+            .setTo(cv::Scalar(118, 106, 85));
+        context.refresh();
+        QCOMPARE(bookListBoundary(context, true), 0);
+        page = frame;
+        context.refresh();
+        Navigation navigation(context);
+        QVERIFY(navigation.selectBookEntry(1, 3, {}, true));
+        QVERIFY(std::abs(selected.y() / double(size.height()) - .813) < .015);
     }
     void rowIdentitySeparatesStationaryOcrNoiseFromDifferentDestinations() {
         cv::Mat identity(48,192,CV_8UC1);cv::RNG(42).fill(identity,cv::RNG::UNIFORM,0,255);

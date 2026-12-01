@@ -3,7 +3,7 @@
 #include "echo_detection_host.hpp"
 #include "inference_wait.hpp"
 #include <opencv2/imgproc.hpp>
-#include <openvino/openvino.hpp>
+#include "inference_backend.hpp"
 namespace okww::runtime {
 QVector<Match> echoPrediction(const float *scores, size_t length, size_t channels, size_t rows, double gain,
                               int left, int top, double threshold, int label,
@@ -47,13 +47,13 @@ QVector<Match> echoPrediction(const float *scores, size_t length, size_t channel
     return result;
 }
 struct EchoDetector::Impl {
-    ov::Core core;
-    ov::CompiledModel model;
-    ov::InferRequest request;
+    inference::Core core;
+    inference::CompiledModel model;
+    inference::InferRequest request;
     int width = 0, height = 0;
     std::mutex mutex;
     explicit Impl(const QString &path) {
-        ov::Shape shape;
+        inference::Shape shape;
         rust::workflowRun(rust::WorkflowMethod::EchoModelInitialize, {},
                           [&](rust::WorkflowOp op, const double *a, double *out) {
                               switch (op) {
@@ -62,7 +62,7 @@ struct EchoDetector::Impl {
                                   break;
                               case rust::WorkflowOp::CompileEchoModel:
                                   model = core.compile_model(path.toStdString(), "CPU",
-                                                             ov::inference_num_threads(2));
+                                                             inference::inference_num_threads(2));
                                   shape = model.input().get_shape();
                                   break;
                               case rust::WorkflowOp::EchoModelShape:
@@ -97,8 +97,8 @@ QVector<Match> EchoDetector::detect(const cv::Mat &image, double threshold, int 
                                     const std::function<void()> &checkpoint) {
     std::optional<std::unique_lock<std::mutex>> lock;
     cv::Mat resized, padded;
-    ov::Tensor tensor, prediction;
-    ov::Shape shape;
+    inference::Tensor tensor, prediction;
+    inference::Shape shape;
     double gain = 0;
     int w = 0, h = 0, left = 0, top = 0;
     QVector<Match> result;
@@ -150,7 +150,7 @@ QVector<Match> EchoDetector::detect(const cv::Mat &image, double threshold, int 
                                    impl_->width - w - left, cv::BORDER_CONSTANT, {114, 114, 114});
                 break;
             case rust::WorkflowOp::CreateEchoTensor:
-                tensor = ov::Tensor(ov::element::f32, {1, 3, size_t(impl_->height), size_t(impl_->width)});
+                tensor = inference::Tensor(inference::element::f32, {1, 3, size_t(impl_->height), size_t(impl_->width)});
                 break;
             case rust::WorkflowOp::FillEchoTensor:
                 if (!rust::okww_rs_echo_tensor(padded.data, size_t(padded.cols), size_t(padded.rows),
@@ -173,7 +173,7 @@ QVector<Match> EchoDetector::detect(const cv::Mat &image, double threshold, int 
                 out[2] = shape.size() < 2 ? 0 : double(shape[1]);
                 break;
             case rust::WorkflowOp::EchoPredictionFloat:
-                out[0] = prediction.get_element_type() == ov::element::f32;
+                out[0] = prediction.get_element_type() == inference::element::f32;
                 break;
             case rust::WorkflowOp::PostprocessEchoTensor:
                 result = echoPrediction(prediction.data<const float>(), prediction.get_size(), shape[1],

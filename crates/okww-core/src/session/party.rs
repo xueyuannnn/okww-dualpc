@@ -75,7 +75,7 @@ impl Host {
                 self.action(Op::CreateSelectedMacro, &[])?;
             }
         }
-        if self.flag(Op::MacroExists, &[])? {
+        if self.flag(Op::MacroExists, &[])? && !self.flag(Op::PythonMacro, &[])? {
             self.action(Op::MacroReset, &[])?;
         }
         self.set_time(Time::CombatStart, self.now()?)?;

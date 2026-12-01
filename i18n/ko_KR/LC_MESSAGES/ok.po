@@ -1215,9 +1215,9 @@ msgid "Merge Discarded Echoes"
 msgstr "폐기된 에코 합성"
 
 msgid ""
-"Must have 1000 discarded Echo to Run, Merge discarded Echoes in full batches"
-" of 100."
-msgstr "실행하려면 폐기된 에코가 1000개 있어야 합니다. 폐기된 에코를 100개 단위로 합성합니다."
+"Merge discarded Echoes in batches of 100 when the game shows the Data Merge "
+"reminder."
+msgstr "게임에 데이터 융합 안내가 표시되면 폐기한 에코를 100개씩 합성합니다."
 
 msgid "Bag Key"
 msgstr "가방 키"
@@ -1238,7 +1238,7 @@ msgid "Teleport and Farm 4C Echo"
 msgstr "순간이동 후 코스트 4 에코 파밍"
 
 msgid "Merge Echo If discarded > 1000"
-msgstr "폐기된 에코가 1000개 초과면 합성"
+msgstr "융합 안내가 표시되면 폐기한 에코 합성"
 
 msgid "Additional Tasks to Run After Daily Task"
 msgstr "일일 작업 후 실행할 추가 작업"

@@ -81,7 +81,9 @@ impl Host {
                     self.action(Op::Sleep, &[if fast_poll { 0.12 } else { 0.5 }])?;
                     continue;
                 }
-                if waiting && kind == 0 && hud && self.flag(Op::RestartRewardObjective, &[])? {
+                if waiting && kind == 0 && hud
+                    && self.flag(Op::RestartRewardObjective, &[])?
+                {
                     previous_evidence = (false, -1.);
                     if elapsed >= 2. {
                         // The request returned to the old round. Reopen the
@@ -100,10 +102,7 @@ impl Host {
                             old_timer = timer;
                         }
                         health_was_absent = !self.flag(Op::EchoHasHealthBar, &[])?;
-                    } else if waiting
-                        && elapsed >= 0.2
-                        && !self.flag(Op::RestartWorldMarker, &[])?
-                    {
+                    } else if waiting && elapsed >= 0.2 && !self.flag(Op::RestartWorldMarker, &[])? {
                         let health = self.flag(Op::EchoHasHealthBar, &[])?;
                         health_was_absent |= !health;
                         let new_health = health && health_was_absent;
@@ -116,10 +115,7 @@ impl Host {
                             && timer >= previous_timer - 3.;
                         if (new_health && previous_health) || confirmed_timer {
                             if self.flag(Op::HasInfo, &[])? {
-                                self.action(
-                                    Op::RestartCompleteInfo,
-                                    &[if confirmed_timer { 2. } else { 1. }],
-                                )?;
+                                self.action(Op::RestartCompleteInfo, &[if confirmed_timer { 2. } else { 1. }])?;
                             }
                             return Ok(());
                         }
@@ -167,12 +163,7 @@ impl Host {
         }
         self.action(
             Op::Throw,
-            &[
-                200.,
-                tracker.requested as f64,
-                tracker.loading as f64,
-                old_timer,
-            ],
+            &[200., tracker.requested as f64, tracker.loading as f64, old_timer],
         )?;
         Err(HOST_ERROR)
     }

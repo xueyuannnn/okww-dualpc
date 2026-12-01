@@ -482,10 +482,13 @@ bool CombatSession::rustAccess(rust::SessionOp op, const double *a, double *out,
     case O::HealthBarNative:
         out[0] = vision_.healthBar(a[0] != 0);
         return true;
-    case O::ShiftedHealthBar:
-        out[0] = (engaged_ && (echoFinishAssist() || (context_.streamedCapture && context_.localDesktopGame)) &&
-                  vision_.lowBossHealth()) || vision_.shiftedHealthBar();
+    case O::ShiftedHealthBar: {
+        const bool echoRun = echoFinishAssist() && (engaged_ || combatScope_);
+        const bool useBossSliver = echoRun || (engaged_ && context_.streamedCapture && context_.localDesktopGame);
+        out[0] = (useBossSliver && vision_.lowBossHealth()) || (echoRun && vision_.shieldedBossHealth()) ||
+                 vision_.shiftedHealthBar();
         return true;
+    }
     case O::SessionHealthBar:
         out[0] = healthBar();
         return true;

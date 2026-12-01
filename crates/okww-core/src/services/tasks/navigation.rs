@@ -143,7 +143,10 @@ impl Host {
                     if self.flag(Op::Login, &[])? || self.flag(Op::MonthlyCard, &[])? {
                         return Ok(false);
                     }
-                    if back && self.flag(Op::CanBackToWorld, &[])? {
+                    if back
+                        && !self.flag(Op::LeaveFailedChallenge, &[])?
+                        && self.flag(Op::CanBackToWorld, &[])?
+                    {
                         self.action(Op::Key, &[0., 2.])?;
                     }
                     Ok(false)

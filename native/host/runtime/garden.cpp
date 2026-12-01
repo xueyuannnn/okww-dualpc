@@ -298,6 +298,34 @@ std::optional<Match> Garden::findControl(const QString &name, MatchOptions optio
         match = matchRemoteControl(name);
     return match;
 }
+std::optional<Match> Garden::stageObjectiveConfirm() {
+    // The current stage panel uses the centered confirm button rather than the legacy right-hand button.
+    const auto button = c_.find("garden_confirm", {.threshold = .80, .grayscale = true, .blurSigma = .6});
+    if (!button)
+        return {};
+
+    const auto lines = c_.text(.25, .17, .75, .73, .75);
+    const auto in = [&](double x, double y, double right, double bottom) {
+        const auto area = gameBox(c_.frame, x, y, right, bottom);
+        QVector<TextLine> selected;
+        for (const auto &line : lines)
+            if (area.contains(line.center().toPoint()))
+                selected.append(line);
+        return selected;
+    };
+    if (!matchingText(in(.30, .18, .70, .28),
+                      "^\\s*(?:[乐樂][园園][阶階]段\\s*[1-7]\\s*[/／]\\s*7\\s*目[标標]|"
+                      "(?:Garden\\s+)?Stage\\s+[1-7]\\s*[/／]\\s*7\\s+Objectives?)\\s*$") ||
+        !matchingText(in(.26, .30, .72, .54),
+                      "^\\s*(?:[请請]完成[当當]前[阶階]段目[标標]|本[阶階]段天[数數]|"
+                      "(?:Please\\s+)?Complete\\s+(?:the\\s+)?Current\\s+Stage\\s+Objectives?|"
+                      "(?:Current\\s+)?Stage\\s+(?:Duration|Days))\\s*[.!。]?\\s*$"))
+        return {};
+    const auto confirm = matchingText(in(.40, .625, .60, .70), "^\\s*(?:确[认認]|確認|Confirm)\\s*$");
+    if (!confirm)
+        return {};
+    return Match{"garden_new_stage", confirm->box, confirm->confidence};
+}
 std::optional<Match> Garden::finishedRoundBack() {
     auto back = findControl("a_garden_back");
     if (back && findControl("a_garden_restart"))
@@ -334,6 +362,8 @@ QVector<Match> Garden::eventOptions() {
     return options;
 }
 std::optional<Match> Garden::bestFeature() {
+    if (auto stage = stageObjectiveConfirm())
+        return stage;
     std::optional<Match> modern, target, result;
     QStringList names;
     QVector<Match> matches;
@@ -513,7 +543,8 @@ bool Garden::active() {
                    case rust::WorkflowOp::GardenActiveFeatures: {
                        const QStringList controls{"garden_next_day", "garden_new_stage", "garden_get_skip",
                                                   "garden_shop_close"};
-                       out[0] = bool(c_.findAny(controls, {.threshold = a[0]}));
+                       out[0] = c_.findAny(controls, {.threshold = a[0]}).has_value() ||
+                                stageObjectiveConfirm().has_value();
                        if (!out[0] && remoteImage()) {
                            out[0] = finishedRoundBack().has_value() ||
                                     std::any_of(controls.begin(), controls.end(),

@@ -57,6 +57,46 @@ def test_menu_footer_or_choice_without_continue_marker_never_clicks():
     task.click.assert_not_called()
 
 
+def test_fictional_message_reply_targets_the_centered_sticker():
+    from ok import Box
+    from src.task.SkipDialogTask import AutoDialogTask
+
+    marker = Box(682, 697, 39, 36, name="message_dialog")
+    task = SimpleNamespace(
+        find_one=lambda name, **kwargs: marker,
+        width_of_screen=lambda fraction: round(1920 * fraction),
+        click=Mock(),
+        log_info=Mock(),
+    )
+
+    AutoDialogTask.skip_message(task)
+
+    x, y = task.click.call_args.args[0].center()
+    assert 1055 <= x <= 1206 and 747 <= y <= 901
+
+
+def test_light_reply_marker_falls_back_to_the_fictional_messenger_label():
+    from ok import Box
+    from src.task.SkipDialogTask import AutoDialogTask
+
+    title = Box(309, 46, 53, 25, name="飞讯")
+    pending = Box(724, 691, 89, 37, name="待发送")
+    task = SimpleNamespace(
+        find_one=lambda *args, **kwargs: None,
+        ocr=Mock(side_effect=[[title], [pending]]),
+        width_of_screen=lambda fraction: round(1920 * fraction),
+        click=Mock(),
+    )
+    assert AutoDialogTask.skip_message(task)
+    x, y = task.click.call_args.args
+    assert 1055 <= x <= 1206 and 747 <= y <= 901
+
+    task.ocr = Mock(return_value=[])
+    task.click.reset_mock()
+    assert not AutoDialogTask.skip_message(task)
+    task.click.assert_not_called()
+
+
 def test_hook_defaults_off_and_keeps_native_dialogue_behavior(monkeypatch):
     from dualpc import dialogue
     from src.task.SkipDialogTask import AutoDialogTask

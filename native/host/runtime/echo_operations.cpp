@@ -62,6 +62,21 @@ QString fixedMain(QString text) {
                       });
     return text;
 }
+
+const QStringList mainAttributes{
+    "攻击",         "暴击伤害",     "暴击",         "生命",
+    "防御",         "共鸣效率",     "冷凝伤害加成", "热熔伤害加成",
+    "导电伤害加成", "气动伤害加成", "衍射伤害加成", "湮灭伤害加成",
+};
+
+QString currentMainName(const QString &text) {
+    static const QRegularExpression format(
+        R"(^\s*(?:主(?:音)?属性\s*[:：]?\s*)?(\p{Han}+)(?:\s*[+＋]?\s*\d+(?:[.．]\d+)?\s*[%％]?)?\s*$)");
+    auto name = format.match(fixedMain(text)).captured(1);
+    if (name == "行射伤害加成")
+        name = "衍射伤害加成";
+    return mainAttributes.contains(name) ? name : QString{};
+}
 } // namespace
 QString normalizeEchoStat(QString p, const QString &value) {
     rust::workflowRun(rust::WorkflowMethod::EchoNormalizeStat, {},
@@ -284,7 +299,7 @@ EchoOperations::OperationResult EchoOperations::rustOperation(int method, std::i
     QJsonObject config;
     QString yes, no, directory, target;
     QRect box, crop, screen;
-    std::optional<Match> markYes, markNo, selectAll;
+    std::optional<Match> markYes, markNo, selectAll, mergeReminderDismiss;
     std::optional<TaskScope> scope;
     std::vector<uchar> buffer;
     std::optional<QSaveFile> file;
@@ -565,10 +580,7 @@ EchoOperations::OperationResult EchoOperations::rustOperation(int method, std::i
                 break;
             }
             case rust::WorkflowOp::EchoTargetAttributeKind: {
-                out[0] = QStringList{"攻击",         "暴击伤害",     "暴击",         "生命",
-                                     "防御",         "共鸣效率",     "冷凝伤害加成", "热熔伤害加成",
-                                     "导电伤害加成", "气动伤害加成", "衍射伤害加成", "湮灭伤害加成"}
-                             .indexOf(target);
+                out[0] = mainAttributes.indexOf(target);
                 break;
             }
             case rust::WorkflowOp::PrepareEchoOperationScreen: {
@@ -581,11 +593,23 @@ EchoOperations::OperationResult EchoOperations::rustOperation(int method, std::i
                 break;
             }
             case rust::WorkflowOp::ReadEchoCurrentMain: {
-                lines = c_.text(.10, .23, .35, .275);
+                // Keep the main row, excluding its left icon and the flat stat below.
+                lines.clear();
+                for (auto line : c_.text(.1276, .23, .35, .275)) {
+                    line.text = currentMainName(line.text);
+                    if (line.text.isEmpty())
+                        continue;
+                    if (lines.isEmpty()) {
+                        lines.append(line);
+                    } else if (line.text != lines.front().text) {
+                        lines.clear();
+                        break;
+                    }
+                }
                 break;
             }
             case rust::WorkflowOp::EchoCurrentMainIsTarget: {
-                out[0] = fixedMain(lines.at(int(a[0])).text).contains(target);
+                out[0] = lines.at(int(a[0])).text == target;
                 break;
             }
             case rust::WorkflowOp::ReadEchoMainAttributeHeading: {
@@ -594,7 +618,10 @@ EchoOperations::OperationResult EchoOperations::rustOperation(int method, std::i
                 break;
             }
             case rust::WorkflowOp::ReadEchoTargetOption: {
-                value.text = waitText(screen, "^(?:主属性)?" + QRegularExpression::escape(target) + "$");
+                const QString icon = target == "攻击" ? "(?:[Xx×]\\s*)?" : "";
+                value.text = waitText(gameBox(c_.frame, .12, .26, .86, .79),
+                                      "^\\s*(?:主(?:音)?属性\\s*[:：]?\\s*)?" + icon +
+                                          QRegularExpression::escape(target) + "\\s*$");
                 out[0] = value.text.has_value();
                 break;
             }
@@ -622,16 +649,33 @@ EchoOperations::OperationResult EchoOperations::rustOperation(int method, std::i
                 break;
             }
             case rust::WorkflowOp::EchoMergePrompt: {
-                out[0] = bool(
-                    c_.findAny({"cancel_button_hcenter_vcenter", "cancel_button_highlight_hcenter_vcenter"}));
+                mergeReminderDismiss.reset();
+                const auto button = c_.findAny({"cancel_button_hcenter_vcenter", "cancel_button_highlight_hcenter_vcenter"});
+                if (!button || button->center().x() >= c_.frame.cols * .5)
+                    break;
+                QString body;
+                for (const auto &line : c_.text(.25, .28, .75, std::min(.59, button->center().y() / c_.frame.rows - .035)))
+                    body += line.text + ' ';
+                static const QRegularExpression discardedEcho(
+                    R"((?=.*(?:[声聲]骸|\becho(?:es)?\b))(?=.*(?:[弃棄]置|\bdiscarded\b)))",
+                    QRegularExpression::CaseInsensitiveOption);
+                static const QRegularExpression mergeReminder(
+                    R"((?:[数數][据據]|批量)\s*融合|\b(?:data|batch)\s+merge\b)",
+                    QRegularExpression::CaseInsensitiveOption);
+                static const QRegularExpression smartDiscard(R"(智能[弃棄]置|\bsmart\s+discard\b)",
+                                                              QRegularExpression::CaseInsensitiveOption);
+                if (!smartDiscard.match(body).hasMatch() && discardedEcho.match(body).hasMatch()
+                    && mergeReminder.match(body).hasMatch())
+                    mergeReminderDismiss = button;
+                out[0] = mergeReminderDismiss.has_value();
                 break;
             }
             case rust::WorkflowOp::EchoMergeNotEnoughInfo: {
-                c_.info("声骸合成", "未达到 1000 个弃置声骸");
+                c_.info("声骸合成", "未确认弃置声骸的融合提示");
                 break;
             }
             case rust::WorkflowOp::ConfirmEchoMergeDialog: {
-                navigation_.confirmDialog(false);
+                c_.click(*mergeReminderDismiss, 2);
                 break;
             }
             case rust::WorkflowOp::ClickEchoCentered: {
@@ -648,7 +692,8 @@ EchoOperations::OperationResult EchoOperations::rustOperation(int method, std::i
                 break;
             }
             case rust::WorkflowOp::EchoMergeFullSelection: {
-                out[0] = bool(matchingText(c_.text(.670, .660, .895, .958), "100\\s*/\\s*100"));
+                out[0] = bool(matchingText(c_.text(.670, .660, .895, .958),
+                                          R"((?<![\p{N}.,/／])100\s*[/／]\s*100(?![\p{N}.,/／]))"));
                 break;
             }
             case rust::WorkflowOp::WaitEchoMergeResult: {

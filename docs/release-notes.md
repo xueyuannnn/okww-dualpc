@@ -1,11 +1,325 @@
-# 0.2.0-beta.56
+# 0.2.0-beta.107
 
 [首次安装：下载固定环境包](https://github.com/xueyuannnn/okww-dualpc/releases/tag/environment-win10-11-x64-67a1e8aae098)
 
-相比 beta.48：
+- 第二索拉遇到可选刮奖时会退出并继续旅程。
+- 修复地图上校庆入口紧邻中央广场时漏选校庆的问题。
+- 修复旅程节点解锁提示偶尔认不出确认按钮的问题。
+- 修复第二索拉只看奖励首屏就判定完成的问题。现在会滚动核对列表底部的奖励。
+- 从命令行启动任务并指定结束后退出时，任务出错也会保存诊断并退出。
 
-- 修了索拉指南选错副本、4C 打完卡在领奖页，以及战歌重奏血条漏识别导致的停手。
-- 优化远程切人和云游戏后台输入。DXGI 等不到首帧时会自动重试。
-- KMBox 回角定位改为分段移动。遇到报错可直接打开诊断 ZIP，带上日志和现场截图反馈。
+## 0.2.0-beta.106
+
+[首次安装：下载固定环境包](https://github.com/xueyuannnn/okww-dualpc/releases/tag/environment-win10-11-x64-67a1e8aae098)
+
+- 多账号日常完成设定的账号数后正常结束。
+- 修复第二索拉在「可以进行『货品整理』了！」提示出现时卡住的问题。
+
+## 0.2.0-beta.105
+
+[首次安装：下载固定环境包](https://github.com/xueyuannnn/okww-dualpc/releases/tag/environment-win10-11-x64-67a1e8aae098)
+
+- 修复内置自动战斗反复切换倒地队友的问题。只剩一人时，会用场上角色继续打。
+
+## 0.2.0-beta.104
+
+[首次安装：下载固定环境包](https://github.com/xueyuannnn/okww-dualpc/releases/tag/environment-win10-11-x64-67a1e8aae098)
+
+- 修复第二索拉奖励页被性能叠层遮挡时，无法确认领奖状态或返回菜单的问题。
+
+## 0.2.0-beta.103
+
+[首次安装：下载固定环境包](https://github.com/xueyuannnn/okww-dualpc/releases/tag/environment-win10-11-x64-67a1e8aae098)
+
+- 修复周常乐园卡在阶段目标弹窗，以及商店商品识别不完整的问题。
+- 声骸合成先确认游戏的融合提醒，避免误点「智能弃置」。
+
+## 0.2.0-beta.102
+
+[首次安装：下载固定环境包](https://github.com/xueyuannnn/okww-dualpc/releases/tag/environment-win10-11-x64-67a1e8aae098)
+
+- 修复采集卡模式下拉海洛方块卡在普通棋盘、L 形方块识别错误，以及重玩后的收尾问题。
+
+## 0.2.0-beta.101
+
+[首次安装：下载固定环境包](https://github.com/xueyuannnn/okww-dualpc/releases/tag/environment-win10-11-x64-67a1e8aae098)
+
+- 修复养成目标漏读材料数量的问题。按材料所在行定位挑战按钮，避免列表顺序变化时点错。
+
+## 0.2.0-beta.100
+
+[首次安装：下载固定环境包](https://github.com/xueyuannnn/okww-dualpc/releases/tag/environment-win10-11-x64-67a1e8aae098)
+
+- 修复每日声骸目标的计数出现在标题下一行时，已达成仍被判为待完成的问题。
+
+## 0.2.0-beta.99
+
+[首次安装：下载固定环境包](https://github.com/xueyuannnn/okww-dualpc/releases/tag/environment-win10-11-x64-67a1e8aae098)
+
+- 修复远程编队页受到鼠标指针和串流叠层影响时，无法识别「开启挑战」的问题。
+
+## 0.2.0-beta.98
+
+[首次安装：下载固定环境包](https://github.com/xueyuannnn/okww-dualpc/releases/tag/environment-win10-11-x64-67a1e8aae098)
+
+- 4C 副本确认胜利后，走动和模型搜索只找声骸，避免途中误触发工坊连招。
+
+## 0.2.0-beta.97
+
+[首次安装：下载固定环境包](https://github.com/xueyuannnn/okww-dualpc/releases/tag/environment-win10-11-x64-67a1e8aae098)
+
+- 刷 4C 在确认最后一轮副本胜利后直接收尾，避免战后重新触发连招。
+
+## 0.2.0-beta.96
+
+[首次安装：下载固定环境包](https://github.com/xueyuannnn/okww-dualpc/releases/tag/environment-win10-11-x64-67a1e8aae098)
+
+- Python 工坊在确认开战时重置连招，待机和战后拾取期间不再反复重置。
+
+## 0.2.0-beta.95
+
+[首次安装：下载固定环境包](https://github.com/xueyuannnn/okww-dualpc/releases/tag/environment-win10-11-x64-67a1e8aae098)
+
+- 修复养成目标页已打开却被误判的问题，聚落进度读不全时会重新识别。
+- 索拉指南兼容「残象聚落」的显示文字。
+
+## 0.2.0-beta.94
+
+[首次安装：下载固定环境包](https://github.com/xueyuannnn/okww-dualpc/releases/tag/environment-win10-11-x64-67a1e8aae098)
+
+- 刷声骸时先确认「吸收」已选中，按键后用新画面核对拾取。每轮记录确认结果。
+- 修复讨伐强敌遇到短金色血条时提前结束战斗的问题。副本要确认胜利后才计轮。
+
+## 0.2.0-beta.93
+
+[首次安装：下载固定环境包](https://github.com/xueyuannnn/okww-dualpc/releases/tag/environment-win10-11-x64-67a1e8aae098)
+
+- 修复远程循环刷声骸退出副本后，因性能叠层遮挡小地图而长时间等换关的问题。
+- 声骸重构会区分「暴击」和「暴击伤害」，当前主属性不明确时停止。
+
+## 0.2.0-beta.92
+
+[首次安装：下载固定环境包](https://github.com/xueyuannnn/okww-dualpc/releases/tag/environment-win10-11-x64-67a1e8aae098)
+
+- 修复声骸合成把其他数量误认为选满一批的问题。
+
+## 0.2.0-beta.91
+
+[首次安装：下载固定环境包](https://github.com/xueyuannnn/okww-dualpc/releases/tag/environment-win10-11-x64-67a1e8aae098)
+
+- 修复性能叠层遮挡小地图时，梦魇巢穴已退出却误报失败的问题。
+
+## 0.2.0-beta.90
+
+[首次安装：下载固定环境包](https://github.com/xueyuannnn/okww-dualpc/releases/tag/environment-win10-11-x64-67a1e8aae098)
+
+- UU 等远程窗口只提供黑帧时，自动等待画面恢复并按需重建采集。
+
+## 0.2.0-beta.89
+
+[首次安装：下载固定环境包](https://github.com/xueyuannnn/okww-dualpc/releases/tag/environment-win10-11-x64-67a1e8aae098)
+
+- 修复 DXGI 和 Win32 跟踪远程窗口时，切回 16:9 全屏后采集无法恢复的问题。
+
+## 0.2.0-beta.88
+
+[首次安装：下载固定环境包](https://github.com/xueyuannnn/okww-dualpc/releases/tag/environment-win10-11-x64-67a1e8aae098)
+
+- 战歌重奏刷声骸完成后自动退出。远程串流漏掉首次点击时，重新识别退出确认框后补点一次。
+
+## 0.2.0-beta.87
+
+[首次安装：下载固定环境包](https://github.com/xueyuannnn/okww-dualpc/releases/tag/environment-win10-11-x64-67a1e8aae098)
+
+- 战歌重奏刷声骸完成后，确认退出副本再结束任务。
+
+## 0.2.0-beta.86
+
+[首次安装：下载固定环境包](https://github.com/xueyuannnn/okww-dualpc/releases/tag/environment-win10-11-x64-67a1e8aae098)
+
+- 修复部分战歌重奏护盾阶段被误判为战斗结束的问题。
+- 刷取完成时处理已打开的副本退出确认。
+
+## 0.2.0-beta.85
+
+[首次安装：下载固定环境包](https://github.com/xueyuannnn/okww-dualpc/releases/tag/environment-win10-11-x64-67a1e8aae098)
+
+- 多账号日常达到运行上限时保留当前已保存账号的选择。
+
+## 0.2.0-beta.84
+
+[首次安装：下载固定环境包](https://github.com/xueyuannnn/okww-dualpc/releases/tag/environment-win10-11-x64-67a1e8aae098)
+
+- 修复飞讯表情回复的识别和点击位置，避免自动对话卡在“待发送”。
+
+## 0.2.0-beta.83
+
+[首次安装：下载固定环境包](https://github.com/xueyuannnn/okww-dualpc/releases/tag/environment-win10-11-x64-67a1e8aae098)
+
+- 缩短拉海洛方块关卡列表的拖动距离，避免跳过只露出一部分的关卡。
+- 接入单难度积分挑战，达到 9999 分后自动结算并确认首通奖励。
+- 修复鼠标指针与方块重叠时误判方块形状的问题。
+
+## 0.2.0-beta.82
+
+[首次安装：下载固定环境包](https://github.com/xueyuannnn/okww-dualpc/releases/tag/environment-win10-11-x64-67a1e8aae098)
+
+- 修复拉海洛方块翻页后关卡位置相同、名称不同却提前结束扫描的问题。
+- 支持从通关奖励画面继续检查剩余关卡。
+
+## 0.2.0-beta.81
+
+[首次安装：下载固定环境包](https://github.com/xueyuannnn/okww-dualpc/releases/tag/environment-win10-11-x64-67a1e8aae098)
+
+- 修复拉海洛方块消行高亮时误判灰色障碍块的问题，并接入棋盘空间不足时的本轮恢复。
+
+## 0.2.0-beta.80
+
+[首次安装：下载固定环境包](https://github.com/xueyuannnn/okww-dualpc/releases/tag/environment-win10-11-x64-67a1e8aae098)
+
+- 修复 4C 再次挑战时漏认金色护盾血条，导致进场后一直等待的问题。
+
+## 0.2.0-beta.79
+
+[首次安装：下载固定环境包](https://github.com/xueyuannnn/okww-dualpc/releases/tag/environment-win10-11-x64-67a1e8aae098)
+
+- 修复第二索拉地图上的事件标记与固定属性面板重叠时反复点击“人气”的问题。
+
+## 0.2.0-beta.78
+
+[首次安装：下载固定环境包](https://github.com/xueyuannnn/okww-dualpc/releases/tag/environment-win10-11-x64-67a1e8aae098)
+
+- 修复第二索拉在成人礼庆典反复进入同一地点的问题。
+
+## 0.2.0-beta.77
+
+[首次安装：下载固定环境包](https://github.com/xueyuannnn/okww-dualpc/releases/tag/environment-win10-11-x64-67a1e8aae098)
+
+- 修复第二索拉停在半透明旁白页，以及考试选项漏识别后无法继续的问题。
+
+## 0.2.0-beta.76
+
+[首次安装：下载固定环境包](https://github.com/xueyuannnn/okww-dualpc/releases/tag/environment-win10-11-x64-67a1e8aae098)
+
+- 修复部分 Windows 10/11 远程串流窗口长时间等不到 DXGI 首帧的问题。
+
+## 0.2.0-beta.75
+
+[首次安装：下载固定环境包](https://github.com/xueyuannnn/okww-dualpc/releases/tag/environment-win10-11-x64-67a1e8aae098)
+
+- 第二索拉点击特别委托后会核对页面是否打开，疲劳度过高时返回地图继续寻找可用活动。
+
+## 0.2.0-beta.74
+
+[首次安装：下载固定环境包](https://github.com/xueyuannnn/okww-dualpc/releases/tag/environment-win10-11-x64-67a1e8aae098)
+
+- 修复性能浮层遮挡时的第二索拉学院手册识别。
+
+## 0.2.0-beta.73
+
+[首次安装：下载固定环境包](https://github.com/xueyuannnn/okww-dualpc/releases/tag/environment-win10-11-x64-67a1e8aae098)
+
+- 第二索拉识别较长的剧情选项，保留当前高亮判断。
+
+## 0.2.0-beta.72
+
+[首次安装：下载固定环境包](https://github.com/xueyuannnn/okww-dualpc/releases/tag/environment-win10-11-x64-67a1e8aae098)
+
+- 第二索拉能识别委托日程的教学提示。
+- 拉海洛方块会根据拖动中的方块位置修正落点，确认预览后放下。
+
+## 0.2.0-beta.71
+
+[首次安装：下载固定环境包](https://github.com/xueyuannnn/okww-dualpc/releases/tag/environment-win10-11-x64-67a1e8aae098)
+
+- 第二索拉适配两种日程标签布局，修复特殊委托按钮漏识别。
+
+## 0.2.0-beta.70
+
+[首次安装：下载固定环境包](https://github.com/xueyuannnn/okww-dualpc/releases/tag/environment-win10-11-x64-67a1e8aae098)
+
+- 修复第二索拉首次打开学生证和存档引导后无法继续的问题。
+
+## 0.2.0-beta.69
+
+[首次安装：下载固定环境包](https://github.com/xueyuannnn/okww-dualpc/releases/tag/environment-win10-11-x64-67a1e8aae098)
+
+- 修复第二索拉在远程画面下读完信件后无法继续的问题。
+
+## 0.2.0-beta.68
+
+[首次安装：下载固定环境包](https://github.com/xueyuannnn/okww-dualpc/releases/tag/environment-win10-11-x64-67a1e8aae098)
+
+- 拉海洛方块会避开串流统计干扰，增加落点校验位置，并识别延迟出现的通关奖励。
+
+## 0.2.0-beta.67
+
+[首次安装：下载固定环境包](https://github.com/xueyuannnn/okww-dualpc/releases/tag/environment-win10-11-x64-67a1e8aae098)
+
+- 修复远程模式下拉海洛方块的棋盘和锁定关卡识别，支持从当前挑战继续。
+- 修复 Python 识别模板配置中的中文文件名读取。
+
+## 0.2.0-beta.66
+
+[首次安装：下载固定环境包](https://github.com/xueyuannnn/okww-dualpc/releases/tag/environment-win10-11-x64-67a1e8aae098)
+
+- 修复部分采集配置导致活动、通用脚本和角色工坊无法启动的问题。
+- 养成目标会跳过游戏页面已省略的材料项。
+
+## 0.2.0-beta.65
+
+[首次安装：下载固定环境包](https://github.com/xueyuannnn/okww-dualpc/releases/tag/environment-win10-11-x64-67a1e8aae098)
+
+- 修复远程模式下，串流统计遮住滚动条时模拟领域无法选中材料的问题。
+- 改进无音区和凝素领域选行、战歌重奏护盾识别，以及失败结算后的任务恢复。
+
+## 0.2.0-beta.61
+
+[首次安装：下载固定环境包](https://github.com/xueyuannnn/okww-dualpc/releases/tag/environment-win10-11-x64-67a1e8aae098)
+
+- 远程战歌重奏连续丢失目标时，确认 Boss 仍在就重接本轮战斗，挑战失败仍最多重开两次。
+
+## 0.2.0-beta.60
+
+[首次安装：下载固定环境包](https://github.com/xueyuannnn/okww-dualpc/releases/tag/environment-win10-11-x64-67a1e8aae098)
+
+- 战歌重奏识别到 Boss 残血时继续本轮，结算确认后再计数。
+
+## 0.2.0-beta.59
+
+[首次安装：下载固定环境包](https://github.com/xueyuannnn/okww-dualpc/releases/tag/environment-win10-11-x64-67a1e8aae098)
+
+- DXGI 远程模式连续两次未收到首帧时，改用 Win32 采集，设备状态会显示实际使用的方式。
+
+## 0.2.0-beta.58
+
+[首次安装：下载固定环境包](https://github.com/xueyuannnn/okww-dualpc/releases/tag/environment-win10-11-x64-67a1e8aae098)
+
+- 修复自动登录漏掉游戏标题页底部「点击连接」的问题。
+
+## 0.2.0-beta.57
+
+[首次安装：下载固定环境包](https://github.com/xueyuannnn/okww-dualpc/releases/tag/environment-win10-11-x64-67a1e8aae098)
+
+- 同步拉海洛方块·逆转的搜索优化。四托盘关卡限时算步，超时沿用已找到的合法落点。
+- 挑战中弹出玩法说明时，关闭后继续识别棋盘并接着打。
 
 已有配套环境的用户，退出软件并备份 `native-full-data` 后，直接覆盖累计增量包。
+
+## 0.2.0-beta.56
+
+[固定环境包](https://github.com/xueyuannnn/okww-dualpc/releases/tag/environment-win10-11-x64-67a1e8aae098)
+
+- KMBox 回到左上角时按配置分段移动。诊断报告会记录失败的输入操作和移动量。
+- 任务或设备报错时自动生成诊断 ZIP，弹窗可打开文件位置并联系开发者。
+- 4C 副本重开后若仍停留在上一轮的领奖画面，会重新尝试挑战，确认新一轮后再继续。
+
+- 远程模式降低数字键重试频率，等新画面确认切人，并限制莫宁因声骸图标误判持续后闪。
+- 改善远程 4C 的再次挑战识别。已设置自动传送时，重开失败会尝试从指南重新进入同一个副本。
+- 同步 OK-WW 网页云游戏的后台鼠标锁定、键鼠事件和视频中断回退行为，改善后台执行时点击被吞、误退出和识别失败。
+- 修复 4C 单副本快速重开后漏判转场的问题。再次挑战会结合新出现的敌人血条和挑战计时确认下一轮。
+- 修复索拉指南把等级筛选和奖励区域识别成副本行，造成翻页卡住或进入相邻副本的问题。
+- 战歌重奏、讨伐强敌、特异梦魇、无音区、凝素领域和模拟领域共用修正后的列表选本。按序号选本前会复核列表位置。
+- 养成目标的声骸列表从标题区域滚动，避免滚轮被奖励栏拦截。
+
+已安装配套环境的用户可直接覆盖累计更新包，保留 native-full-data。

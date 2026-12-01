@@ -188,8 +188,12 @@ QWidget *Window::buildClassicAbout() {
     names->addWidget(caption(product::versionLabel()));
     names->addWidget(caption("外部采集 · 硬件键鼠 · 任务自动化"));
     header->addLayout(names, 1);
+#ifdef OKWW_WINDOWS7
+    const auto documentation = root_ + "/Win7测试说明.txt";
+#else
     const auto documentation = QFile::exists(root_ + "/source/README.md") ? root_ + "/source/README.md"
                                                                         : root_ + "/README.md";
+#endif
     header->addWidget(link("项目说明", "Info", QUrl::fromLocalFile(documentation).toString(), this));
     auto github = link("GitHub", "GitHub", product::github, this);
     github->setObjectName("projectGithub");
@@ -230,7 +234,11 @@ QWidget *Window::buildClassicAbout() {
     featureGrid->setContentsMargins(16, 16, 16, 16);
     featureGrid->setSpacing(12);
     const QVector<QStringList> descriptions{
+#ifdef OKWW_WINDOWS7
+        {"双机设备", "Win7 作为脚本机，选择采集卡或 Win32 远程画面；使用 KMBox Net 或 SendInput 控制游戏机。"},
+#else
         {"双机设备", "选择采集卡、DXGI 单机模式或 DXGI 远程模式；使用 KMBox Net 或 SendInput 控制键鼠。"},
+#endif
         {"战斗与任务", "自动战斗、每日任务、4C 声骸循环、噩梦巢穴与周常乐园。"},
         {"角色代码工坊", "导入、编辑和导出 Python 队伍代码，可按队伍切换内置与工坊连招。"},
         {"预览与控制", "独立预览、置顶与帧率选择；一键连接、停止和设备测试。"}};
@@ -253,9 +261,18 @@ QWidget *Window::buildClassicAbout() {
     text->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Minimum);
     text->setOpenExternalLinks(true);
     text->setObjectName("aboutNotice");
+#ifdef OKWW_WINDOWS7
+    text->setText("<b>OK-WW-DualPC · Win7 x64 测试版</b><p>用于 Windows 7 SP1 64 位脚本控制机，游戏运行在另一台电脑。"
+                  "采集卡需要厂商的 Win7 驱动，远程客户端也需要支持 Win7。此包尚未在 Win7 实机验收。</p>"
+                  "<p>内置任务和角色逻辑使用 Rust，工坊代码运行在独立 Python 环境。"
+                  "支持任务、自动战斗与角色工坊；测试版不提供 DXGI、网页云游戏和在线升级。</p>"
+                  "<p>本项目基于 OK-WW、OK-WW Enhanced 和 ok-script 开发，感谢原作者与社区贡献者。"
+                  "应用代码遵循 AGPL-3.0，第三方组件保留各自许可，详见随包许可证与第三方说明。</p>");
+#else
     QFile html(root_ + "/native/resources/about.html");
     if (html.open(QIODevice::ReadOnly))
         text->setText(QString::fromUtf8(html.readAll()));
+#endif
     disclaimerLayout->addWidget(text);
     auto documents = new QHBoxLayout;
     documents->addWidget(link("软件许可证", "Info", QUrl::fromLocalFile(root_ + "/LICENSE.txt").toString(), this));

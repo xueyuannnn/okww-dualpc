@@ -6,7 +6,8 @@ struct ShopClock : Clock {
     double now() const override { return time; }
     void sleep(double seconds) override { time += seconds; }
 };
-template <class GardenType> QJsonObject trace(int scene) {
+enum class BalanceGlitch { None, OpeningOverread, AfterDebitOverread, FinalDigitDrop };
+template <class GardenType> QJsonObject trace(int scene, BalanceGlitch glitch = BalanceGlitch::None) {
     const QString root = OKWW_SOURCE_ROOT;
     const QSize size(1920, 1080);
     QTemporaryDir dir;
@@ -23,7 +24,14 @@ template <class GardenType> QJsonObject trace(int scene) {
     int balance = 65 + scene % 5 * 10, selected = -1, closes = 0;
     bool closed = false, receipt = false;
     int receipts = 0;
-    const QVector<int> prices{15, 40, 10, 5, 25, 80, 90, 90};
+    QVector<int> prices{15, 40, 10, 5, 25, 80, 90, 90};
+    if (glitch != BalanceGlitch::None) {
+        balance = 18;
+        prices = {1, 1, 10, 10, 10, 10, 10, 10};
+        if (glitch == BalanceGlitch::OpeningOverread)
+            prices[scene % 8] = 15;
+    }
+    int balanceReadsAfterDebit = 0;
     QSet<int> sold;
     QVector<int> bought;
     cv::Mat base(1080, 1920, CV_8UC3, cv::Scalar(17, 23, 31)), image;
@@ -77,6 +85,7 @@ template <class GardenType> QJsonObject trace(int scene) {
                     if (selected < 0 || sold.contains(selected))
                         throw std::runtime_error("fixture purchase without item");
                     bought.append(selected);
+                    balanceReadsAfterDebit = 0;
                     if (scene & 1) {
                         if (scene & 32) {
                             receipt = true;
@@ -125,7 +134,14 @@ template <class GardenType> QJsonObject trace(int scene) {
                 if (!bought.isEmpty() && scene % 7 == 0)
                     return {};
                 const auto b = gameBox(image, .70, .045, .73, .075);
-                lines.append({QString::number(balance), b, .99});
+                int visibleBalance = balance;
+                ++balanceReadsAfterDebit;
+                if ((glitch == BalanceGlitch::OpeningOverread && selected < 0) ||
+                    (glitch == BalanceGlitch::AfterDebitOverread && bought.size() == 2 && balanceReadsAfterDebit > 1))
+                    visibleBalance += 10;
+                if (glitch == BalanceGlitch::FinalDigitDrop && bought.size() == 2 && balanceReadsAfterDebit == 3)
+                    visibleBalance = 6;
+                lines.append({QString::number(visibleBalance), b, .99});
             }
             if (selected >= 0 && area.y() > 650 && area.y() < 800) {
                 const auto b = gameBox(image, .70, .68, .80, .71);

@@ -1,3 +1,5 @@
+import re
+
 from ok import TriggerTask, Logger
 from src.task.SkipBaseTask import SkipBaseTask
 
@@ -25,6 +27,16 @@ class AutoDialogTask(TriggerTask, SkipBaseTask):
         if self.find_one('message', horizontal_variance=0.15):
             if message_dialog := self.find_one('message_dialog', vertical_variance=0.4, horizontal_variance=0.2):
                 click = message_dialog.copy(y_offset=2.5 * message_dialog.height)
-                click.width = self.width_of_screen(0.63)
+                click.width = self.width_of_screen(0.47)
                 self.click(click, after_sleep=0.2)
                 self.log_info(f'click {click}')
+                return True
+
+        if not self.ocr(0.15, 0.033, 0.22, 0.085, match=re.compile(r'^(?:飞讯|飛訊)$')):
+            return False
+        pending = self.ocr(0.34, 0.26, 0.45, 0.83, match=re.compile(r'^(?:待发送|待發送)$'))
+        if not pending:
+            return False
+        label = pending[0]
+        self.click(label.x + self.width_of_screen(0.21), label.y + label.height * 2.25, after_sleep=0.35)
+        return True

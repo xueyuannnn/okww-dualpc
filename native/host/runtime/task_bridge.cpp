@@ -240,6 +240,12 @@ std::array<double, 3> TaskContext::rustRun(int method, std::initializer_list<dou
                     out[0] = values[int(a[2])];
                     break;
                 }
+                case rust::TaskOp::TextField: {
+                    const auto box = context.texts.at(size_t(a[0])).value().box;
+                    const int values[]{box.x(), box.y(), box.width(), box.height()};
+                    out[0] = values[int(a[1])];
+                    break;
+                }
                 case rust::TaskOp::ContinueMarker:
                     out[0] = hasContinueMarker(c.frame);
                     break;

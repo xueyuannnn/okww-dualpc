@@ -84,6 +84,15 @@ QWidget *Window::buildAppUpdates() {
     options->addStretch();
     layout->addLayout(options);
     auto hint = new QLabel("首次安装下载环境包和目标版本增量包；之后直接更新到所选版本，无需逐版安装。更新保留配置和工坊内容。");
+#ifdef OKWW_WINDOWS7
+    updateStatus_->setText("当前版本 " + product::releaseVersion + " · 独立 Win7 测试包");
+    checkUpdates_->setEnabled(false);
+    checkUpdates_->setText("测试版更新未开放");
+    automatic->setChecked(false);
+    automatic->hide();
+    preview->hide();
+    hint->setText("此包尚未通过 Win7 实机验收。测试版使用独立安装包，不能覆盖安装 Win10／11 环境包或增量包。");
+#endif
     hint->setObjectName("caption");
     hint->setWordWrap(true);
     layout->addWidget(hint);
@@ -121,6 +130,11 @@ QWidget *Window::buildAppUpdates() {
     return card;
 }
 void Window::checkAppUpdates(bool manual) {
+#ifdef OKWW_WINDOWS7
+    Q_UNUSED(manual);
+    if (updateStatus_) updateStatus_->setText("Win7 测试版使用独立测试包更新，尚未接入公开更新通道。");
+    return;
+#endif
     if (closing_ || updateClient_->busy() || updatePrepare_ || updateDialog_) return;
     if (!manual && !uiPreferences_["check_app_updates"].toBool(true)) return;
     manualUpdateCheck_=manual;
@@ -213,6 +227,11 @@ void Window::showAppUpdates() {
     dialog->show();
 }
 void Window::prepareAppUpdate(const update::Release &release, QDialog *dialog) {
+#ifdef OKWW_WINDOWS7
+    Q_UNUSED(release);
+    QMessageBox::information(dialog, "Win7 测试版", "请使用独立 Win7 测试包，不能安装 Win10／11 增量包。");
+    return;
+#endif
     const auto status=dialog->findChild<QLabel *>("appUpdateProgressText");
     const auto install=dialog->findChild<QPushButton *>("installAppUpdate");
     const auto failure=[status,install](const QString &message) { status->setText(message); install->setEnabled(true); };

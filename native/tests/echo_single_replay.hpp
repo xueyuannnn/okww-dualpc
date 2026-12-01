@@ -37,7 +37,7 @@ struct World {
     bool treasure();
     bool pick(bool claim = true, bool echo = false);
     bool followBossMinimap(double timeout = 15, double threshold = .5);
-    std::pair<bool, bool> findEcho(bool, bool, double, double);
+    std::pair<bool, bool> findEcho(bool, bool, double, double, bool);
     bool circleEcho(int);
     bool walkToInteract(QString, double, bool, double, QString, bool);
     void walkToTreasure();
@@ -50,7 +50,7 @@ struct Probe {
     double time = 0, started_ = 0, wait_ = 0;
     bool enhanced_, realm_ = false, treasure_ = false, entryAtHeal_ = false, justEntered_ = false,
                     bypassWait_ = false, failed = false;
-    bool remote = false, failNextRestart = false;
+    bool remote = false, failNextRestart = false, confirmDomainOutcome = false;
     int previousRewardReturns = 0;
     QList<int> weeklyOutcomes;
     QString walkResult_ = "combat";
@@ -227,8 +227,9 @@ inline bool World::followBossMinimap(double timeout, double threshold) {
     p.events.append(QJsonArray{"follow", timeout, threshold});
     return p.scene & 128;
 }
-inline std::pair<bool, bool> World::findEcho(bool color, bool turn, double timeout, double threshold) {
-    p.events.append(QJsonArray{"echo", color, turn, timeout, threshold});
+inline std::pair<bool, bool> World::findEcho(bool color, bool turn, double timeout, double threshold,
+                                            bool combat) {
+    p.events.append(QJsonArray{"echo", color, turn, timeout, threshold, combat});
     return {bool(p.scene & 256), false};
 }
 inline bool World::circleEcho(int circles) {

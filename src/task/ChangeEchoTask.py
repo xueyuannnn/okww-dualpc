@@ -10,8 +10,23 @@ from src.task.BaseWWTask import BaseWWTask
 
 logger = Logger.get_logger(__name__)
 
-number_pattern = re.compile(r"^[\d.%]+$")
-property_pattern = re.compile(r"^\D*$")
+MAIN_ATTRIBUTES = (
+    '攻击', '暴击伤害', '暴击', '生命', '防御', '共鸣效率', '冷凝伤害加成', '热熔伤害加成',
+    '导电伤害加成', '气动伤害加成', '衍射伤害加成', '湮灭伤害加成',
+)
+MAIN_ATTRIBUTE_PATTERN = re.compile(
+    r"^\s*(?:主(?:音)?属性\s*[:：]?\s*)?([\u3400-\u9fff]+)(?:\s*[+＋]?\s*\d+(?:[.．]\d+)?\s*[%％]?)?\s*$"
+)
+
+
+def current_main_attribute(boxes):
+    names = set()
+    for box in boxes:
+        if match := MAIN_ATTRIBUTE_PATTERN.fullmatch(box.name):
+            name = match[1].replace('行射伤害加成', '衍射伤害加成')
+            if name in MAIN_ATTRIBUTES:
+                names.add(name)
+    return names.pop() if len(names) == 1 else None
 
 
 class ChangeEchoTask(BaseWWTask, FindFeature):
@@ -28,12 +43,7 @@ class ChangeEchoTask(BaseWWTask, FindFeature):
         self.default_config.update({
             '目标属性': '攻击',
         })
-        self.config_type["目标属性"] = {'type': "drop_down",
-                                        'options': ['攻击', '暴击伤害', '暴击', '生命', '防御',
-                                                    '共鸣效率', "冷凝伤害加成",
-                                                    "热熔伤害加成",
-                                                    "导电伤害加成",
-                                                    "气动伤害加成", "衍射伤害加成", "湮灭伤害加成", ]}
+        self.config_type["目标属性"] = {'type': "drop_down", 'options': list(MAIN_ATTRIBUTES)}
 
     def find_echo_enhance(self):
         return self.ocr(0.82, 0.86, 0.97, 0.96, match='培养')
@@ -71,16 +81,18 @@ class ChangeEchoTask(BaseWWTask, FindFeature):
 
             self.wait_ocr(match='声骸强化', raise_if_not_found=True)
             self.sleep(0.5)
-            current_main = self.wait_ocr(0.09, 0.20, 0.15, 0.26)
+            current_main = current_main_attribute(self.wait_ocr(.1276, .23, .35, .275) or ())
             if not current_main:
                 raise Exception('找不到当前主属性!')
-            if target_main in current_main[0].name:
+            if target_main == current_main:
                 raise Exception('目标属性和当前属性相同, 请修改声骸过滤条件!')
             self.click(0.04, 0.41)
             self.wait_ocr(match='主音属性', raise_if_not_found=True)
             self.sleep(0.8)
             self.click(0.52, 0.71)
-            target = self.wait_ocr(match=re.compile(target_main), raise_if_not_found=True)
+            icon = r"(?:[Xx×]\s*)?" if target_main == '攻击' else ""
+            option = re.compile(r"^\s*(?:主(?:音)?属性\s*[:：]?\s*)?" + icon + re.escape(target_main) + r"\s*$")
+            target = self.wait_ocr(.12, .26, .86, .79, match=option, raise_if_not_found=True)
             self.sleep(0.1)
             self.click(target, after_sleep=0.5)
             self.wait_click_ocr(match='确认', after_sleep=2)

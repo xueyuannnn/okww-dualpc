@@ -52,7 +52,7 @@ struct Probe {
     void event(O op,double v=0){events.append(QJsonArray{int(op),v,time});}
     void invoke(O op,const double *a,double *out,const std::exception_ptr &error){
         switch(op){
-        case O::CloudMode:case O::StreamedImage:case O::DesktopCapture:case O::LocalDesktopGame:out[0]=false;break;
+        case O::CloudMode:case O::StreamedImage:case O::DesktopCapture:case O::LocalDesktopGame:case O::TargetDowned:out[0]=false;break;
         case O::GetBool:out[0]=booleans.at(int(a[0]));break;
         case O::SetBool:booleans.at(int(a[0]))=a[1]!=0;events.append(QJsonArray{int(op),a[0],a[1],time});break;
         case O::GetTime:out[0]=times.at(int(a[0]));break;
@@ -293,6 +293,83 @@ QJsonObject replay(int method,int scene,bool migrated){
 class SessionContractTests final:public QObject {
     Q_OBJECT
   private slots:
+    void workshopResetsOnlyAtConfirmedCombatEntry() {
+        using Method = rust::SessionMethod;
+        test::PartyProbe<Probe> probe(223, int(Method::LoadParty));
+        probe.booleans.fill(false);
+        probe.selected = "python:y";
+        probe.macro = true;
+        probe.members.clear();
+        for (int index = 0; index < 3; ++index)
+            probe.members.append(QJsonObject{{"name", QString("A%1").arg(index)}, {"class", "BaseChar"},
+                                             {"index", index}, {"current", index == 2}, {"resets", 0}});
+        probe.definitions.resize(probe.members.size());
+
+        int resets = 0;
+        int hudRestores = 0;
+        bool target = false;
+        bool partyVisible = true;
+        const auto loadParty = [&] {
+            probe.scanMatches = false; // Each poll sees a new capture frame.
+            probe.identities.clear();
+            return rust::sessionRun(Method::LoadParty, {}, [&](O op, const double *a, double *out,
+                                                                const std::exception_ptr &error) {
+                if (op == O::ReadIdentity) {
+                    probe.observed = probe.members.at(int(a[0]));
+                    (*probe.observed)["supported"] = true;
+                } else if (op == O::MacroReset) {
+                    ++resets;
+                } else {
+                    probe.invoke(op, a, out, error);
+                }
+            });
+        };
+        const auto active = [&] {
+            return rust::sessionRun(Method::CombatActive, {}, [&](O op, const double *a, double *out,
+                                                                   const std::exception_ptr &error) {
+                switch (op) {
+                case O::LoadParty: out[0] = loadParty(); break;
+                case O::TargetLocked: out[0] = target; break;
+                case O::InTeam: out[0] = partyVisible; break;
+                case O::WaitHudRestore:
+                    ++hudRestores;
+                    partyVisible = true;
+                    out[0] = true;
+                    break;
+                case O::MacroReset: ++resets; break;
+                case O::CheckedVersionMatches:
+                case O::BossFeatures:
+                case O::SessionHealthBar:
+                case O::PythonSkipCombatCheck:
+                case O::HasOnCombatCheck:
+                case O::HasEndCondition:
+                case O::TargetEnemy:
+                case O::MonthlyCard: out[0] = false; break;
+                default: probe.invoke(op, a, out, error); break;
+                }
+            }) != 0.;
+        };
+        for (int frame = 0; frame < 8; ++frame)
+            QVERIFY(!active());
+        QCOMPARE(resets, 0);
+
+        target = true;
+        QVERIFY(active());
+        QCOMPARE(resets, 1);
+        partyVisible = false;
+        QVERIFY(active());
+        QCOMPARE(hudRestores, 1);
+        QCOMPARE(resets, 1);
+
+        target = false;
+        for (int frame = 0; frame < 8; ++frame)
+            QVERIFY(!active());
+        QCOMPARE(resets, 1);
+        target = true;
+        QVERIFY(active());
+        QCOMPARE(resets, 2);
+    }
+
     void controlFlowMatchesFrozenCpp_data(){
         QTest::addColumn<int>("method");QTest::addColumn<int>("scene");
         for(int method=0;method<53;++method)for(int scene=0;scene<(method==30||method==37||method==38?512:method==33?1024:256);++scene)

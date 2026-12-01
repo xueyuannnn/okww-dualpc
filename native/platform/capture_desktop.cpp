@@ -8,6 +8,13 @@
 #include <dxgi1_2.h>
 #include <optional>
 #include <wrl/client.h>
+#ifndef OKWW_WINDOWS7
+#include <roapi.h>
+#include <windows.graphics.capture.h>
+#include <windows.graphics.capture.interop.h>
+#include <windows.graphics.directx.direct3d11.interop.h>
+#include <wrl/wrappers/corewrappers.h>
+#endif
 
 namespace okww {
 using Microsoft::WRL::ComPtr;
@@ -403,7 +410,97 @@ QImage Duplication::frame(QRect target, bool &changed) {
     return last;
 }
 
+#ifndef OKWW_WINDOWS7
+namespace wgc = ABI::Windows::Graphics::Capture;
+namespace directx = ABI::Windows::Graphics::DirectX;
+using Microsoft::WRL::Wrappers::HStringReference;
+
+// A window capture session can restart compositor updates when Desktop Duplication
+// opens successfully but receives no images. Its frames never enter the task pipeline.
+class DxgiCompositionAssist {
+    bool apartmentReady_ = false;
+    ComPtr<wgc::IDirect3D11CaptureFramePool> pool_;
+    ComPtr<wgc::IGraphicsCaptureSession> session_;
+
+  public:
+    DxgiCompositionAssist() = default;
+    DxgiCompositionAssist(const DxgiCompositionAssist &) = delete;
+    DxgiCompositionAssist &operator=(const DxgiCompositionAssist &) = delete;
+    ~DxgiCompositionAssist() {
+        ComPtr<ABI::Windows::Foundation::IClosable> closable;
+        if (session_ && SUCCEEDED(session_.As(&closable))) closable->Close();
+        closable.Reset();
+        session_.Reset();
+        if (pool_ && SUCCEEDED(pool_.As(&closable))) closable->Close();
+        closable.Reset();
+        pool_.Reset();
+        if (apartmentReady_) RoUninitialize();
+    }
+
+    bool start(HWND window, const ComPtr<ID3D11Device> &duplicationDevice) {
+        if (!duplicationDevice || !IsWindowVisible(window) || IsIconic(window)) return false;
+        apartmentReady_ = SUCCEEDED(RoInitialize(RO_INIT_MULTITHREADED));
+        if (!apartmentReady_) return false;
+
+        ComPtr<IGraphicsCaptureItemInterop> itemFactory;
+        ComPtr<wgc::IGraphicsCaptureItem> item;
+        ABI::Windows::Graphics::SizeInt32 size{};
+        if (FAILED(RoGetActivationFactory(
+                HStringReference(RuntimeClass_Windows_Graphics_Capture_GraphicsCaptureItem).Get(),
+                IID_PPV_ARGS(&itemFactory))) ||
+            FAILED(itemFactory->CreateForWindow(window, IID_PPV_ARGS(&item))) ||
+            FAILED(item->get_Size(&size)) || size.Width <= 0 || size.Height <= 0)
+            return false;
+
+        ComPtr<IDXGIDevice> duplicationDxgi, captureDxgi;
+        ComPtr<IDXGIAdapter> adapter;
+        ComPtr<ID3D11Device> captureDevice;
+        ComPtr<IInspectable> inspectable;
+        ComPtr<directx::Direct3D11::IDirect3DDevice> device;
+        if (FAILED(duplicationDevice.As(&duplicationDxgi)) || FAILED(duplicationDxgi->GetAdapter(&adapter)) ||
+            FAILED(D3D11CreateDevice(adapter.Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr,
+                                     D3D11_CREATE_DEVICE_BGRA_SUPPORT, nullptr, 0, D3D11_SDK_VERSION,
+                                     &captureDevice, nullptr, nullptr)) ||
+            FAILED(captureDevice.As(&captureDxgi)) ||
+            FAILED(CreateDirect3D11DeviceFromDXGIDevice(captureDxgi.Get(), &inspectable)) ||
+            FAILED(inspectable.As(&device)))
+            return false;
+
+        ComPtr<wgc::IDirect3D11CaptureFramePoolStatics2> poolFactory;
+        return SUCCEEDED(RoGetActivationFactory(
+                   HStringReference(RuntimeClass_Windows_Graphics_Capture_Direct3D11CaptureFramePool).Get(),
+                   IID_PPV_ARGS(&poolFactory))) &&
+               SUCCEEDED(poolFactory->CreateFreeThreaded(device.Get(),
+                   directx::DirectXPixelFormat_B8G8R8A8UIntNormalized, 2, size, &pool_)) &&
+               SUCCEEDED(pool_->CreateCaptureSession(item.Get(), &session_)) &&
+               SUCCEEDED(session_->StartCapture());
+    }
+
+    bool discardFrame() const {
+        ComPtr<wgc::IDirect3D11CaptureFrame> frame;
+        return SUCCEEDED(pool_->TryGetNextFrame(&frame));
+    }
+};
+#endif
+
 } // namespace
+
+bool isBlackDesktopFrame(const QImage &image) {
+    if (image.isNull() || image.format() != QImage::Format_RGB32)
+        return false;
+    const auto row = [&](int y) { return reinterpret_cast<const QRgb *>(image.constScanLine(y)); };
+    constexpr QRgb colorMask = 0x00ffffff;
+    for (int y = 1; y <= 7; ++y)
+        for (int x = 1; x <= 7; ++x)
+            if ((row(y * image.height() / 8)[x * image.width() / 8] & colorMask) != 0)
+                return false;
+    // A sparse sample can miss status text on a dark loading screen.
+    for (int y = 0; y < image.height(); ++y)
+        for (int x = 0; x < image.width(); ++x)
+            if ((row(y)[x] & colorMask) != 0)
+                return false;
+    return true;
+}
 
 struct CaptureDesktopRunSdk {
     Capture &c;
@@ -425,11 +522,45 @@ struct CaptureDesktopRunSdk {
     std::chrono::nanoseconds interval{};
     std::optional<FramePacer> pacer;
     std::chrono::steady_clock::time_point next{};
-    std::chrono::steady_clock::time_point duplicationOpened{};
+    std::optional<std::chrono::steady_clock::time_point> missingFrameSince;
+    int firstFrameTimeouts = 0;
     i64 recoveryBegan = 0;
     QRect rect;
-    bool changed = false;
+    bool changed = false, remoteWindow = false, cachedBlack = false;
     QImage image;
+#ifndef OKWW_WINDOWS7
+    std::unique_ptr<DxgiCompositionAssist> compositionAssist;
+    bool compositionAssistAttempted = false;
+#endif
+
+    ~CaptureDesktopRunSdk() { stopCompositionAssist(); }
+
+    void stopCompositionAssist() {
+#ifndef OKWW_WINDOWS7
+        if (!compositionAssist) return;
+        compositionAssist.reset();
+        std::lock_guard lock(c.mutex_);
+        c.usingDxgiCompositionAssist_ = false;
+#endif
+    }
+
+    void tryCompositionAssist() {
+#ifndef OKWW_WINDOWS7
+        if (compositionAssistAttempted || identity["kind"] != "window" || !target->window() ||
+            c.config_.s("capture.recognition_mode") != "remote")
+            return;
+        compositionAssistAttempted = true;
+        auto assist = std::make_unique<DxgiCompositionAssist>();
+        if (!assist->start(target->window(), duplication->device)) return;
+        compositionAssist = std::move(assist);
+        {
+            std::lock_guard lock(c.mutex_);
+            c.usingDxgiCompositionAssist_ = true;
+        }
+        c.desktopRecovery("DXGI 未收到画面，正在恢复远程窗口合成");
+#endif
+    }
+
     void operator()(rust::WorkflowOp op, const double *a, double *out, const std::exception_ptr &error) {
         switch (op) {
         case rust::WorkflowOp::DesktopRunSetDpi:
@@ -446,7 +577,8 @@ struct CaptureDesktopRunSdk {
             break;
         case rust::WorkflowOp::DesktopRunTarget:
             target.emplace(identity);
-            trackWindow = tracksLocalGameWindow(c.config_);
+            trackWindow = tracksDesktopCaptureWindow(c.config_);
+            remoteWindow = identity["kind"] == "window" && c.config_.s("capture.recognition_mode") == "remote";
             break;
         case rust::WorkflowOp::DesktopRunInitialRect:
             initial = target->rect();
@@ -484,10 +616,15 @@ struct CaptureDesktopRunSdk {
             out[0] = bool(c.stop_);
             break;
         case rust::WorkflowOp::DesktopRunReadRect:
-            rect = target->rect();
+            try {
+                rect = target->rect();
+            } catch (...) {
+                stopCompositionAssist();
+                throw;
+            }
             if (trackWindow && rect != lastWindowRect) {
                 c.desktopRecovery("正在更新游戏窗口采集范围");
-                resizeSupported = canResizeLocalGameWindow(c.config_, initial.size(), rect.size());
+                resizeSupported = canResizeDesktopCaptureWindow(c.config_, rect.size());
                 lastWindowRect = rect;
             }
             break;
@@ -507,22 +644,52 @@ struct CaptureDesktopRunSdk {
             break;
         case rust::WorkflowOp::DesktopRunCreateDuplication:
             duplication = std::make_unique<Duplication>(trackWindow ? rect : initial);
-            duplicationOpened = std::chrono::steady_clock::now();
+            missingFrameSince = std::chrono::steady_clock::now();
+            cachedBlack = false;
             break;
         case rust::WorkflowOp::DesktopRunClearChanged:
             changed = false;
             break;
         case rust::WorkflowOp::DesktopRunDuplicationFrame:
+#ifndef OKWW_WINDOWS7
+            if (compositionAssist && !compositionAssist->discardFrame()) stopCompositionAssist();
+#endif
             image = duplication->frame(rect, changed);
+            if (remoteWindow && changed) {
+                cachedBlack = isBlackDesktopFrame(image);
+                if (cachedBlack)
+                    c.desktopRecovery("DXGI 仅收到黑帧，正在等待远程窗口恢复");
+            }
+            if (cachedBlack)
+                image = {};
+            if (image.isNull() && !missingFrameSince)
+                missingFrameSince = std::chrono::steady_clock::now();
             break;
         case rust::WorkflowOp::DesktopRunImageNull:
             out[0] = image.isNull();
             break;
         case rust::WorkflowOp::DesktopRunFirstFrameTimedOut:
-            out[0] = std::chrono::steady_clock::now() - duplicationOpened >= std::chrono::milliseconds(1500);
+            out[0] = missingFrameSince &&
+                     std::chrono::steady_clock::now() - *missingFrameSince >= std::chrono::milliseconds(1500);
             break;
+        case rust::WorkflowOp::DesktopRunUseRemoteFallback:
+            ++firstFrameTimeouts;
+            out[0] = firstFrameTimeouts >= 2 && c.config_.s("capture.recognition_mode") == "remote";
+            break;
+        case rust::WorkflowOp::DesktopRunMarkRemoteFallback: {
+            stopCompositionAssist();
+            std::lock_guard lock(c.mutex_);
+            c.usingWin32Fallback_ = true;
+            c.negotiatedFps_ = std::min(c.negotiatedFps_, c.config_.d("capture.local_fps"));
+            interval = std::chrono::nanoseconds(i64(1e9 / c.negotiatedFps_));
+            c.desktopRecovery_ = "DXGI 未收到画面，正在尝试 Win32 采集";
+            break;
+        }
         case rust::WorkflowOp::DesktopRunReportFirstFrameRetry:
             c.desktopRecovery("DXGI 未收到画面，正在重新建立桌面复制");
+            break;
+        case rust::WorkflowOp::DesktopRunTryCompositionAssist:
+            tryCompositionAssist();
             break;
         case rust::WorkflowOp::DesktopRunImageChanged:
             out[0] = changed;
@@ -560,12 +727,18 @@ struct CaptureDesktopRunSdk {
             GdiFlush();
             break;
         case rust::WorkflowOp::DesktopRunPublishGdi:
+            if (remoteWindow && isBlackDesktopFrame(QImage(static_cast<const uchar *>(gdi->data),
+                                                           rect.width(), rect.height(), rect.width() * 4,
+                                                           QImage::Format_RGB32)))
+                fail("Win32 仅收到黑帧，正在等待远程窗口恢复");
             c.publish(static_cast<const uint8_t *>(gdi->data), size_t(rect.width()) * rect.height() * 4,
                       rect.width(), rect.height(), rect.width() * 4, PixelFormat::BGRA32, false, nowNs(),
                       true);
             break;
         case rust::WorkflowOp::DesktopRunResetRecovery:
             recoveryBegan = 0;
+            firstFrameTimeouts = 0;
+            missingFrameSince.reset();
             break;
         case rust::WorkflowOp::DesktopRunClearRecoveryStatus:
             c.desktopRecovery({});
@@ -607,7 +780,7 @@ struct CaptureDesktopRunSdk {
             else if (a[0] == 1)
                 fail("截图窗口超出桌面，请将窗口完整移回屏幕内再连接");
             else if (a[0] == 2)
-                fail(trackWindow ? "请将游戏窗口调整为至少 1280 × 720 的 16:9 画面"
+                fail(trackWindow ? "请将采集窗口恢复到至少 1280 × 720 的 16:9 画面"
                                  : "截图窗口尺寸已改变，请重新连接以更新识别与输入坐标");
             else
                 fail("Win32 截图失败，请检查窗口是否可见");

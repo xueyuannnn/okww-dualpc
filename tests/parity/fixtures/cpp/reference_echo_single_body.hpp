@@ -63,15 +63,20 @@
             options.useLiberation = config_["Use Liberation"].toBool(true);
             options.recover = [&] { heal(); };
             combat_.combatOnce(options);
+            const bool domainRound = confirmDomainOutcome ||
+                                     (realm_ && config_["Teleport to Boss"] == "Weekly Challenge");
             bool dropped = world_.pick(true, true);
             if (!dropped) {
                 const auto method = config_["Echo Pickup Method"].toString("Yolo");
                 if (method == "Yolo")
-                    dropped = world_.findEcho(false, realm_, realm_ ? 12 : 4, realm_ ? .25 : .65).first;
+                    dropped = world_.findEcho(false, realm_, realm_ ? 12 : 4, realm_ ? .25 : .65,
+                                              !domainRound).first;
                 else if (method == "Run in Circle")
                     dropped = world_.circleEcho(2);
                 else
-                    dropped = world_.walkToInteract("w", 3, false, 1, "吸收|Absorb", true) && world_.pick();
+                    // The walk can also stop for combat. Only count a confirmed absorb prompt.
+                    dropped = world_.walkToInteract("w", 3, false, 1, "吸收|Absorb", !domainRound)
+                              && world_.pick(true, true);
             }
             if (dropped)
                 ++drops_;
@@ -113,7 +118,7 @@
                 c_.info("本副本轮数", QString("%1/%2").arg(count).arg(total));
                 c_.info("声骸数量", QString::number(drops_));
             }
-            if (!bypassWait_)
+            if ((count < total || !domainRound) && !bypassWait_)
                 c_.wait([&] { return combat_.active(); }, dropped && !treasure_ ? 5 : 1);
         } catch (const Cancelled &) {
             throw;

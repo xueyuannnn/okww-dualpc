@@ -95,6 +95,7 @@ class CombatSession final : public CombatHost {
     std::function<bool()> onCombatCheck, combatEndCondition;
     double targetEnemyTimeout = 3;
     bool hasHealthBar() { return healthBar(); }
+    bool hasEchoBossHealth() { return healthBar() || vision_.lowBossHealth() || vision_.shieldedBossHealth(); }
     std::optional<bool> challengeResult() { return vision_.challengeResult(); }
     bool closeRevivalDialog();
     double now() const override { return context_.execution.now(); }

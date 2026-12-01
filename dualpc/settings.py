@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import json
 import math
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, fields
 from pathlib import Path
 
 
@@ -114,10 +114,10 @@ class Settings:
         return self
 
     @classmethod
-    def load(cls, path: str | Path):
+    def load(cls, path: str | Path, *, native_host: bool = False):
         data = json.loads(Path(path).read_text(encoding="utf-8-sig"))
         unknown = set(data) - {"capture", "kmbox", "game_language"}
-        if unknown:
+        if unknown and not native_host:
             raise ValueError(f"Unknown configuration fields: {sorted(unknown)}")
         box = dict(data.get("kmbox", {}))
         # Reuse retained KMBox network settings from a retired serial profile.
@@ -129,6 +129,16 @@ class Settings:
         capture.pop("auto_game_region", None)
         if capture.get('recognition_mode') in {None, '', 'auto'}:
             capture['recognition_mode'] = 'local'
+        if native_host:
+            # The host has already applied device settings. Only pass fields
+            # understood by the compatibility runtime to its device facades.
+            capture = {item.name: capture[item.name] for item in fields(CaptureSettings) if item.name in capture}
+            box = {item.name: box[item.name] for item in fields(BoxSettings) if item.name in box}
+            if capture.get("source") == "browser":
+                # Browser I/O is absolute and is routed through the native
+                # channel, so use the absolute-input facade with no HWND.
+                capture.update(source="desktop", local_backend="WIN32", local_target={})
+                box.update(protocol="sendinput", target_enabled=False, target={})
         return cls(CaptureSettings(**capture), BoxSettings(**box),
                    data.get("game_language", "zh_CN")).validate()
 

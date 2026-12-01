@@ -77,6 +77,12 @@ class Window final : public QMainWindow {
     };
     std::optional<StartRequest> pendingStart_;
     QTimer startupTimer_, closeRetryTimer_;
+#ifdef OKWW_NATIVE_ONLY
+    QString unattendedTask_;
+    QElapsedTimer unattendedClock_;
+    int unattendedExitCode_ = 0;
+    void finishUnattendedFailure(const QString &error, QJsonObject event);
+#endif
     void requestExit();
     std::function<void(Backend &, const Config &)> deviceConnector_;
     std::function<QJsonArray(const Config &)> captureScanner_;
@@ -283,6 +289,8 @@ class Window final : public QMainWindow {
     void smoke(const QString &report, bool integration);
 #ifdef OKWW_NATIVE_ONLY
     bool scheduledStart(QString task, bool exitAfter, double limitSeconds);
+    void startUnattendedTask(const QString &task, double limitSeconds);
+    int unattendedExitCode() const { return unattendedExitCode_; }
 #endif
   signals:
     void workshopActivityChanged(const QJsonObject &activity);

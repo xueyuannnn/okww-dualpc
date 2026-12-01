@@ -502,7 +502,7 @@ def read_from_json(coco_json, width=-1, height=-1, hcenter_features=None, vcente
     return feature_dict, box_dict, ok_compressed, load_success, loaded_image_keys
 
 def load_json(coco_json):
-    with open(coco_json, 'r') as file:
+    with open(coco_json, 'r', encoding='utf-8-sig') as file:
         data = json.load(file)
         for images in data['images']:
             images['file_name'] = un_fk_label_studio_path(images['file_name'])

@@ -3,7 +3,10 @@ import re
 from src.Labels import Labels
 from src.task.BaseWWTask import BaseWWTask
 
-FULL_BATCH_PATTERN = re.compile(r"100\s*/\s*100")
+FULL_BATCH_PATTERN = re.compile(r"(?<![\d.,/／])100\s*[/／]\s*100(?![\d.,/／])")
+DISCARDED_ECHO_DIALOG = re.compile(r"(?=.*(?:[声聲]骸|\becho(?:es)?\b))(?=.*(?:[弃棄]置|\bdiscarded\b))", re.I)
+MERGE_DIALOG_REMINDER = re.compile(r"(?:[数數][据據]|批量)\s*融合|\b(?:data|batch)\s+merge\b", re.I)
+SMART_DISCARD = re.compile(r"智能[弃棄]置|\bsmart\s+discard\b", re.I)
 
 
 class MergeEchoTask(BaseWWTask):
@@ -12,8 +15,7 @@ class MergeEchoTask(BaseWWTask):
         super().__init__(*args, **kwargs)
         self.name = "♻️ Merge Discarded Echoes"
         self.description = (
-            "Must have 1000 discarded Echo to Run, "
-            "Merge discarded Echoes in full batches of 100."
+            "Merge discarded Echoes in batches of 100 when the game shows the Data Merge reminder."
         )
         self.notify_if_not_enough = True
 
@@ -33,15 +35,15 @@ class MergeEchoTask(BaseWWTask):
             return
         self.sleep(3)
 
-        if self.has_discard_merge_dialog():
-            self.click_dialog_left_button()
+        if dismiss := self._discard_merge_reminder():
+            self.click(dismiss, after_sleep=2)
             self.sleep(2)
             self.click_relative(0.034, 0.293, after_sleep=1)
             self.click_relative(0.580, 0.911, after_sleep=4)
         else:
             if self.notify_if_not_enough:
                 self.log_error(
-                    "Must have 1000 discarded Echo to Run",
+                    "Could not confirm the Data Merge prompt for discarded Echoes",
                     notify=True,
                 )
             self.ensure_main()
@@ -50,10 +52,24 @@ class MergeEchoTask(BaseWWTask):
         self.merge_echoes()
 
     def has_discard_merge_dialog(self):
-        return bool(self.find_one([
+        return self._discard_merge_reminder() is not None
+
+    def _discard_merge_reminder(self):
+        button = self.find_one([
             Labels.cancel_button_hcenter_vcenter,
             Labels.cancel_button_highlight_hcenter_vcenter,
-        ]))
+        ])
+        if not button:
+            return None
+        x, y = button.center()
+        if x >= self.width * .5:
+            return None
+        body_bottom = min(.59, y / self.height - .035)
+        body = ' '.join(line.name for line in self.ocr(.25, .28, .75, body_bottom))
+        if (not SMART_DISCARD.search(body) and DISCARDED_ECHO_DIALOG.match(body)
+                and MERGE_DIALOG_REMINDER.search(body)):
+            return button
+        return None
 
     def merge_echoes(self):
         self.open_merge_page()

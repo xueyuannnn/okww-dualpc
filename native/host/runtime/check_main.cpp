@@ -9,6 +9,7 @@
 #include "daily.hpp"
 #include "stamina.hpp"
 #include <iostream>
+#include <optional>
 using namespace okww;
 using namespace okww::runtime;
 int main(int argc, char **argv) {
@@ -21,7 +22,8 @@ int main(int argc, char **argv) {
          {"image", "Saved image to recognize (no capture/input)", "path"},
          {"report", "JSON report", "path"},
          {"capture-config", "Read-only capture using this dualpc.json; never connect a box", "path"},
-         {"capture-seconds", "Capture diagnostic duration, 1 to 30 seconds", "seconds", "5"},
+         {"capture-seconds", "Capture diagnostic duration, 1 to 30 seconds (180 with sampling)", "seconds", "5"},
+         {"capture-sample-ms", "Save up to 360 timed JPEG samples while capturing, 250 to 5000 ms", "ms"},
          {"desktop-targets", "List local monitors and windows without capturing or sending input"},
          {"feature", "Template to match", "name"},
          {"garden-scan", "Profile saved Garden template scan without issuing input"},
@@ -39,6 +41,9 @@ int main(int argc, char **argv) {
     QJsonObject report{{"runtime", "Rust"}, {"frontend", "Qt / C++"}, {"hardware_input_sent", false}};
     try {
         const QString root = parser.value("root");
+        const bool sampling = parser.isSet("capture-sample-ms");
+        if (sampling && (!parser.isSet("capture-config") || parser.isSet("desktop-targets")))
+            fail("--capture-sample-ms 仅适用于采集诊断");
         if (parser.isSet("desktop-targets")) {
             report["targets"] = desktopTargets();
         } else if (parser.isSet("capture-config")) {
@@ -47,12 +52,29 @@ int main(int argc, char **argv) {
             const auto path = parser.value("capture-config");
             if (!QFile::exists(path))
                 fail("采集诊断配置文件不存在");
+            bool samplingIntervalValid = false;
+            const int sampleIntervalMs = sampling ? parser.value("capture-sample-ms").toInt(&samplingIntervalValid) : 0;
+            if (sampling && (!samplingIntervalValid || sampleIntervalMs < 250 || sampleIntervalMs > 5000))
+                fail("采集样本间隔须为 250 至 5000 毫秒的整数");
             bool valid = false;
             const auto seconds = parser.value("capture-seconds").toDouble(&valid);
-            if (!valid || !std::isfinite(seconds) || seconds < 1 || seconds > 30)
-                fail("采集诊断时间须为 1 至 30 秒");
+            const int maximumSeconds = sampling ? 180 : 30;
+            if (!valid || !std::isfinite(seconds) || seconds < 1 || seconds > maximumSeconds)
+                fail(QString("采集诊断时间须为 1 至 %1 秒").arg(maximumSeconds));
             const auto config = Config::load(path);
             config.validateCapture();
+            if (sampling && config.browserCloud())
+                fail("定时采集样本仅支持采集卡和本机桌面截图");
+            const auto folder = QFileInfo(parser.value("report")).absolutePath();
+            std::optional<QTemporaryDir> sampleFolder;
+            if (sampling) {
+                if (!QDir().mkpath(folder))
+                    fail("无法创建采集诊断目录");
+                sampleFolder.emplace(QDir(folder).filePath("capture-samples-XXXXXX"));
+                if (!sampleFolder->isValid())
+                    fail("无法创建采集样本目录");
+                sampleFolder->setAutoRemove(false);
+            }
             QJsonArray available;
             if (config.s("capture.source") == "card") for (const auto &mode : modes(config))
                 if (mode.width == config.n("capture.width") && mode.height == config.n("capture.height") &&
@@ -67,13 +89,48 @@ int main(int argc, char **argv) {
             timer.start();
             uint64_t last = 0, first = 0;
             int observed = 0;
-            while (timer.elapsed() < seconds * 1000)
+            constexpr int sampleLimit = 360;
+            const double durationMs = seconds * 1000;
+            qint64 nextSampleMs = 0;
+            QJsonArray samples;
+            QString sampleError;
+            while (timer.elapsed() < durationMs) {
                 if (auto frame = capture.next(last)) {
                     if (!observed)
                         first = frame->sequence;
                     last = frame->sequence;
                     ++observed;
+                    if (!sampling || samples.size() >= sampleLimit || !sampleError.isEmpty())
+                        continue;
+                    const qint64 elapsedMs = timer.elapsed();
+                    if (elapsedMs < nextSampleMs || elapsedMs >= durationMs)
+                        continue;
+
+                    const auto sequence = QString::number(frame->sequence);
+                    const auto name = QString("frame-%1ms-seq-%2.jpg").arg(elapsedMs, 6, 10, QChar('0')).arg(sequence);
+                    try {
+                        QSaveFile file(sampleFolder->filePath(name));
+                        if (file.open(QIODevice::WriteOnly) && frameImage(*frame).save(&file, "JPEG", 90) && file.commit())
+                            samples.append(QJsonObject{{"elapsed_ms", double(elapsedMs)}, {"file", name},
+                                                       {"frame_sequence", sequence}});
+                        else
+                            sampleError = QString("无法保存采集样本 %1").arg(name);
+                    } catch (const std::exception &error) {
+                        sampleError = QString("无法保存采集样本 %1：%2").arg(name, errorText(error));
+                    }
+                    nextSampleMs = elapsedMs + sampleIntervalMs;
                 }
+            }
+            if (sampleFolder) {
+                QJsonObject sampleReport{{"directory", QFileInfo(sampleFolder->path()).fileName()},
+                                         {"interval_ms", sampleIntervalMs},
+                                         {"count", int(samples.size())},
+                                         {"limit_reached", samples.size() == sampleLimit},
+                                         {"frames", samples}};
+                if (!sampleError.isEmpty())
+                    sampleReport["error"] = sampleError;
+                report["capture_samples"] = sampleReport;
+            }
             report["actual"] = capture.actual();
             report["measured_fps"] = capture.fps();
             report["frames_observed"] = observed;
@@ -84,7 +141,6 @@ int main(int argc, char **argv) {
             capture.stop();
             if (!error.isEmpty() || !sample || !observed)
                 fail(error.isEmpty() ? "未采集到有效画面" : error);
-            const auto folder = QFileInfo(parser.value("report")).absolutePath();
             if (!QDir().mkpath(folder))
                 fail("无法创建采集诊断目录");
             const auto samplePath = folder + "/capture-frame.png";
@@ -93,6 +149,8 @@ int main(int argc, char **argv) {
             report["preview_valid"] = !previewImage(*sample).isNull();
             if (!report["sample_saved"].toBool() || !report["preview_valid"].toBool())
                 fail("采集诊断画面转换或保存失败");
+            if (!sampleError.isEmpty())
+                fail(sampleError);
         } else {
             auto image = readImage(parser.value("image"));
             report["image_size"] = QJsonArray{image.cols, image.rows};
@@ -295,6 +353,7 @@ int main(int argc, char **argv) {
                 combat["health_in_combat"] = vision.healthBar(true);
                 combat["shifted_health"] = vision.shiftedHealthBar();
                 combat["low_boss_health"] = vision.lowBossHealth();
+                combat["shielded_boss_health"] = vision.shieldedBossHealth();
                 combat["death_dialog"] = vision.deathDialog();
                 combat["system_run_dialog"] = systemRunDialogConfirmed(context.text(0,.7,.35,1,.65));
                 const auto result = vision.challengeResult();

@@ -132,8 +132,21 @@ class GardenContracts : public QObject {
     }
     void shop() {
         QFETCH(int, scene);
-        const auto expected = garden_shop_test::trace<reference_garden::Garden>(scene),
-                   actual = garden_shop_test::trace<Garden>(scene);
+        auto expected = garden_shop_test::trace<reference_garden::Garden>(scene),
+             actual = garden_shop_test::trace<Garden>(scene);
+        // Checkout now reads the balance once more. All original reads and input events must still match.
+        const auto expectedReads = expected.take("reads").toArray();
+        qsizetype matched = 0, checkoutReads = 0;
+        for (const auto &read : actual.take("reads").toArray()) {
+            if (matched < expectedReads.size() && read == expectedReads.at(matched)) {
+                ++matched;
+            } else {
+                QCOMPARE(read.toObject()["area"].toArray(), QJsonArray({1306, 38, 211, 59}));
+                ++checkoutReads;
+            }
+        }
+        QCOMPARE(matched, expectedReads.size());
+        QCOMPARE(checkoutReads, actual["bought"].toArray().size());
         QVERIFY2(actual == expected,
                  qPrintable(
                      QString::fromUtf8(QJsonDocument(QJsonObject{{"expected", expected}, {"actual", actual}})
@@ -142,6 +155,24 @@ class GardenContracts : public QObject {
             QVERIFY(actual["count"].toInt() > 0);
         if (scene == 33)
             QVERIFY(actual["receipts"].toInt() > 0);
+    }
+    void shopReserveProtection() {
+        using garden_shop_test::BalanceGlitch;
+        for (auto glitch : {BalanceGlitch::OpeningOverread, BalanceGlitch::AfterDebitOverread}) {
+            const auto original = garden_shop_test::trace<reference_garden::Garden>(17, glitch);
+            QCOMPARE(original["error"].toString(), QString("fixture reserve exceeded"));
+            const auto current = garden_shop_test::trace<Garden>(17, glitch);
+            QCOMPARE(current["error"].toString(), QString());
+            QCOMPARE(current["balance"].toInt(), glitch == BalanceGlitch::OpeningOverread ? 18 : 16);
+            QVERIFY(current["closed"].toBool());
+        }
+        const auto summary = [](const QJsonObject &trace) {
+            return trace["events"].toArray().last().toObject()["value"].toString();
+        };
+        const auto original = garden_shop_test::trace<reference_garden::Garden>(17, BalanceGlitch::FinalDigitDrop);
+        const auto current = garden_shop_test::trace<Garden>(17, BalanceGlitch::FinalDigitDrop);
+        QCOMPARE(summary(original), QString("已购买 2 件；剩余 6；保留 10"));
+        QCOMPARE(summary(current), QString("已购买 2 件；剩余 16；保留 10"));
     }
     void text_data() {
         QTest::addColumn<int>("scene");

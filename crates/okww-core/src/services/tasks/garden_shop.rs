@@ -91,11 +91,22 @@ impl Host {
     }
     fn garden_shop(&self) -> Result<f64> {
         let mut purchased = 0;
+        let mut confirmed_balance = None;
         let reserve = self.scalar(Op::GardenShopReserve, &[])?.max(0.);
         self.action(Op::Sleep, &[0.4])?;
         for _attempt in 0..30 {
             self.action(Op::Refresh, &[])?;
-            let balance = self.call(Op::ReadGardenBalance, &[])?;
+            let mut balance = self.call(Op::ReadGardenBalance, &[])?;
+            if let Some(expected) = confirmed_balance {
+                if balance[0] != 0. && balance[1] != expected {
+                    self.action(Op::Sleep, &[0.15])?;
+                    self.action(Op::Refresh, &[])?;
+                    balance = self.call(Op::ReadGardenBalance, &[])?;
+                    if balance[0] == 0. || balance[1] != expected {
+                        break;
+                    }
+                }
+            }
             if balance[0] == 0. || balance[1] <= reserve {
                 break;
             }
@@ -142,18 +153,25 @@ impl Host {
                 self.action(Op::SkipSelectedGardenItem, &[])?;
                 continue;
             }
-            self.action(Op::ClickGardenDetailBuy, &[0.4])?;
+            // The item panel is a later frame. Its balance must support the same budget before checkout.
+            let detail_balance = self.call(Op::ReadGardenBalance, &[])?;
+            if detail_balance[0] == 0. || detail_balance[1] != balance[1] {
+                break;
+            }
             let price = self.scalar(Op::GardenDetailPriceValue, &[])?;
+            self.action(Op::ClickGardenDetailBuy, &[0.4])?;
             if !self.flag(Op::WaitGardenPurchase, &[balance[1], price])? {
+                confirmed_balance = None;
                 if self.flag(Op::HasInfo, &[])? {
                     self.action(Op::UnverifiedGardenPurchaseInfo, &[])?;
                 }
                 break;
             }
             purchased += 1;
+            confirmed_balance = Some(balance[1] - price);
             self.action(Op::SkipSelectedGardenItem, &[])?;
         }
-        self.action(Op::FinalGardenBalance, &[])?;
+        self.action(Op::FinalGardenBalance, &[confirmed_balance.unwrap_or(-1.)])?;
         if self.flag(Op::FindGardenShopClose, &[0.82])? {
             self.action(Op::ClickGardenShopClose, &[0.3])?;
         }

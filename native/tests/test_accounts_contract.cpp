@@ -4,6 +4,8 @@
 using namespace okww;
 using namespace okww::runtime;
 namespace {
+enum SelectorFault { CloseBlocked = 64, AccountChanged = 128, AccountListUnreadable = 256, SelectorReplay = 512 };
+
 template <class AccountTask> QJsonObject trace(int scene) {
     Scenes s({640, 360});
     s.profile.set("Monthly Card Config", "Check Monthly Card", false);
@@ -21,13 +23,28 @@ template <class AccountTask> QJsonObject trace(int scene) {
     int current = 0, completed = 0, scroll = 0;
     const auto loginWords = [&] {
         s.words["account-login"] = {s.word(names[current], .4, .42, .2),
-                                    s.word(scene & 8 ? "Log In" : "登录", .45, .68)};
+                                    s.word(scene & 8 ? "Log In" : "登录", .45, scene & 4 ? .56 : .68)};
+        if (scene & SelectorReplay) {
+            // OCR positions from the closed NV12 frame and the earlier DXGI
+            // dropdown capture. Use synthetic account text for both replays.
+            s.words["account-login"] = {s.word(names[current], .383, .434, .130, .037),
+                                        s.word(scene & 8 ? "Sign In" : "登录", .478, .546, .044, .043),
+                                        s.word("登入", .933, .450, .023, .029),
+                                        s.word("其他登录方式", .444, .645, .112, .043)};
+        }
     };
     loginWords();
     for (int i = count - 1; i >= 0; --i)
         s.words["account-list"].append(s.word(names[i], .4, .3 + i * .08, .2));
     if (scene & 16)
         s.words["account-list"].append(s.word("not an account", .2, .2));
+    if (scene & SelectorReplay) {
+        s.words["account-list"] = {s.word(names[0], .384, .436, .128, .032),
+                                   s.word("登入", .933, .450, .022, .031),
+                                   s.word("其他登录方式", .446, .655, .109, .031)};
+    }
+    if (scene & AccountListUnreadable)
+        s.words["account-list"].clear();
     QJsonArray reads, notes;
     s.c.info = [&](QString k, QString v) { notes.append(QJsonArray{k, v}); };
     s.textOverride = [&](QRect area, QVector<TextLine> values) {
@@ -38,7 +55,7 @@ template <class AccountTask> QJsonObject trace(int scene) {
         if (s.keyUp(event, Input::keyCode("esc"))) {
             if (s.scene == "world")
                 s.scene = "menu";
-            else if (s.scene == "account-list")
+            else if (s.scene == "account-list" && !(scene & CloseBlocked))
                 s.scene = "account-login";
         }
         if (event["op"] == "scroll")
@@ -53,9 +70,18 @@ template <class AccountTask> QJsonObject trace(int scene) {
         } else if (s.scene == "account-login")
             s.scene = s.pointer.y() < s.size.height() * .6 ? "account-list" : "world";
         else if (s.scene == "account-list") {
-            current = std::clamp(int(std::round((double(s.pointer.y()) / s.size.height() - .315) / .08)), 0,
-                                 count - 1);
-            loginWords();
+            if (s.words["account-login"].front().box.contains(s.pointer)) {
+                if (scene & CloseBlocked)
+                    return;
+                if (scene & AccountChanged) {
+                    current = 1;
+                    loginWords();
+                }
+            } else {
+                current = std::clamp(int(std::round((double(s.pointer.y()) / s.size.height() - .315) / .08)),
+                                     0, count - 1);
+                loginWords();
+            }
             s.scene = "account-login";
         }
     };
@@ -138,14 +164,55 @@ class AccountContracts : public QObject {
     void lifecycle() {
         QFETCH(int, scene);
         try {
-            const auto expected = trace<reference_accounts::MultiAccountDaily>(scene),
-                       actual = trace<MultiAccountDaily>(scene);
+            const auto actual = trace<MultiAccountDaily>(scene);
+            if (scene & 4) {
+                // The configured maximum is a successful boundary. The old workflow
+                // tried to select the next account before reporting a limit error.
+                QVERIFY(actual["error"].toString().isEmpty());
+                QCOMPARE(actual["completed"].toInt(), 1);
+                QCOMPARE(actual["current"].toInt(), 0);
+                QCOMPARE(actual["scene"].toString(), QStringLiteral("account-login"));
+                QCOMPARE(actual["scroll"].toInt(), 0);
+                QVERIFY(actual["idle"].toBool());
+                return;
+            }
+            const auto expected = trace<reference_accounts::MultiAccountDaily>(scene);
             QVERIFY2(actual == expected,
                      qPrintable(QString::fromUtf8(
                          QJsonDocument(QJsonObject{{"actual", actual}, {"expected", expected}})
                              .toJson(QJsonDocument::Compact))));
         } catch (const std::exception &e) {
             QFAIL(qPrintable(errorText(e)));
+        }
+    }
+    void limitSelectorFailure_data() {
+        QTest::addColumn<int>("scene");
+        QTest::addColumn<QString>("error");
+        QTest::newRow("still-open") << (5 | CloseBlocked)
+                                    << QStringLiteral("已达到账号数量上限，但无法确认账号列表已收起并保留原账号");
+        QTest::newRow("wrong-account") << (5 | AccountChanged)
+                                       << QStringLiteral("已达到账号数量上限，但无法确认账号列表已收起并保留原账号");
+        QTest::newRow("list-unreadable") << (5 | AccountListUnreadable)
+                                         << QStringLiteral("账号列表不可读，停止切换账号");
+        QTest::newRow("single-visible-row-but-open") << (4 | CloseBlocked | SelectorReplay)
+            << QStringLiteral("已达到账号数量上限，但无法确认账号列表已收起并保留原账号");
+    }
+    void limitSelectorFailure() {
+        QFETCH(int, scene);
+        QFETCH(QString, error);
+        const auto actual = trace<MultiAccountDaily>(scene);
+        QCOMPARE(actual["error"].toString(), error);
+        QCOMPARE(actual["completed"].toInt(), 1);
+        QVERIFY(actual["idle"].toBool());
+    }
+    void limitSelectorReplay() {
+        for (const int scene : {4, 12}) {
+            const auto actual = trace<MultiAccountDaily>(scene | SelectorReplay);
+            QVERIFY(actual["error"].toString().isEmpty());
+            QCOMPARE(actual["completed"].toInt(), 1);
+            QCOMPARE(actual["current"].toInt(), 0);
+            QCOMPARE(actual["scene"].toString(), QStringLiteral("account-login"));
+            QVERIFY(actual["idle"].toBool());
         }
     }
 };

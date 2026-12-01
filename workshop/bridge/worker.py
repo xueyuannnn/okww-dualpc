@@ -45,7 +45,7 @@ def main():
     from dualpc.compat import apply_game_patch
     apply_game_patch(root)
     from dualpc.settings import Settings
-    settings = Settings.load(data / "dualpc.json")
+    settings = Settings.load(data / "dualpc.json", native_host=True)
     import dualpc.bootstrap as bootstrap
     original_config = bootstrap.make_config
 

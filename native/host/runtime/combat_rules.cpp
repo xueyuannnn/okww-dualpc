@@ -1,3 +1,4 @@
+#include "opencv_geometry.hpp"
 #include "combat_rules.hpp"
 #include "workflow_abi.hpp"
 #include <opencv2/imgproc.hpp>

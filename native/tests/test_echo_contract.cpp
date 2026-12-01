@@ -141,6 +141,14 @@ template <class Farm> QJsonObject trace(int operation, int scene) {
 class EchoContracts : public QObject {
     Q_OBJECT
   private slots:
+    void checksForAnExitDialogAfterFinishingInsideTheDungeon() {
+        echo_run_test::Probe inside(36), outside(8);
+        const QJsonObject settings{{"Repeat Farm Count", 1}, {"Farm Mode", "Single Boss"}};
+        QCOMPARE(inside.candidate(false, settings), 1);
+        QCOMPARE(inside.exitDialogChecks, 1);
+        QCOMPARE(outside.candidate(false, settings), 1);
+        QCOMPARE(outside.exitDialogChecks, 0);
+    }
     void run_data() {
         QTest::addColumn<int>("scene");
         for (int i = 0; i < 2048; ++i)
@@ -188,10 +196,113 @@ class EchoContracts : public QObject {
         p.config_["Teleport to Boss"] = "Weekly Challenge";
         p.config_["Repeat Farm Count"] = 1;
         p.justEntered_ = true;
+        p.remote = true;
         p.weeklyOutcomes = {-1, -1, -1};
         QVERIFY_EXCEPTION_THROWN(p.candidate(), std::runtime_error);
         QCOMPARE(p.totalCompleted_, 0);
         QCOMPARE(std::count(p.events.begin(), p.events.end(), QJsonValue("restart-domain")), 2);
+    }
+    void repeatedTargetLossContinuesTheSameWeeklyRound_data() {
+        QTest::addColumn<bool>("remote");
+        QTest::newRow("capture-card") << false;
+        QTest::newRow("remote") << true;
+    }
+    void repeatedTargetLossContinuesTheSameWeeklyRound() {
+        QFETCH(bool, remote);
+        echo_single_test::Probe p(8232);
+        p.config_["Teleport to Boss"] = "Weekly Challenge";
+        p.config_["Repeat Farm Count"] = 1;
+        p.justEntered_ = true;
+        p.remote = remote;
+        p.weeklyOutcomes = {2, 2, 2, 1};
+        QCOMPARE(p.candidate(), 1);
+        QCOMPARE(p.totalCompleted_, 1);
+        QCOMPARE(p.attempts, 4);
+        QCOMPARE(std::count(p.events.begin(), p.events.end(), QJsonValue("restart-domain")), 0);
+    }
+    void bossChallengeWaitsForVictoryBeforeCounting() {
+        echo_single_test::Probe p(8232);
+        p.config_["Teleport to Boss"] = "Boss Challenge";
+        p.config_["Repeat Farm Count"] = 1;
+        p.justEntered_ = true;
+        p.confirmDomainOutcome = true;
+        p.weeklyOutcomes = {2, 0, 1};
+        QCOMPARE(p.candidate(), 1);
+        QCOMPARE(p.attempts, 2);
+        QCOMPARE(p.totalCompleted_, 1);
+        QVERIFY(p.events.contains(QJsonArray{"weekly-recovery", 2, 1, 0}));
+        QCOMPARE(std::count(p.events.begin(), p.events.end(), QJsonValue("restart-domain")), 0);
+    }
+    void bossChallengeWithoutVictoryLeavesTheRoundUncounted() {
+        echo_single_test::Probe p(8232);
+        p.config_["Teleport to Boss"] = "Boss Challenge";
+        p.config_["Repeat Farm Count"] = 1;
+        p.justEntered_ = true;
+        p.confirmDomainOutcome = true;
+        p.weeklyOutcomes = QList<int>(60, 0);
+        QVERIFY_THROWS_EXCEPTION(std::runtime_error, p.candidate());
+        QCOMPARE(p.totalCompleted_, 0);
+    }
+    void completedRoundCombatProbe_data() {
+        QTest::addColumn<bool>("domain");
+        QTest::addColumn<int>("rounds");
+        QTest::newRow("final-instance-round") << true << 1;
+        QTest::newRow("consecutive-instance-rounds") << true << 2;
+        QTest::newRow("final-open-world-round") << false << 1;
+    }
+    void completedRoundCombatProbe() {
+        QFETCH(bool, domain);
+        QFETCH(int, rounds);
+        echo_single_test::Probe p(domain ? 8202 : 9);
+        p.config_["Advanced Skill Material Mode"] = false;
+        p.config_["Repeat Farm Count"] = rounds;
+        p.justEntered_ = true;
+        p.confirmDomainOutcome = domain;
+        p.weeklyOutcomes = QList<int>(rounds, 1);
+
+        p.candidate();
+        QCOMPARE(p.totalCompleted_, rounds);
+        QVERIFY(!p.bypassWait_);
+        const auto &events = p.events;
+        const QJsonValue combatProbe("active");
+        const auto finalCount = std::find(events.begin(), events.end(), QJsonValue(QJsonArray{
+            "info", "本副本轮数", QString("%1/%1").arg(rounds)}));
+        QVERIFY(finalCount != events.end());
+        QCOMPARE(std::find(finalCount, events.end(), combatProbe) != events.end(), !domain);
+        if (rounds > 1) {
+            const auto firstCount = std::find(events.begin(), finalCount, QJsonValue(QJsonArray{
+                "info", "本副本轮数", QString("1/%1").arg(rounds)}));
+            QVERIFY(firstCount != finalCount);
+            const auto nextRound = std::find(firstCount, finalCount,
+                                             QJsonValue(QJsonArray{"realm-check", 60.}));
+            QVERIFY(nextRound != finalCount);
+            QVERIFY(std::find(firstCount, nextRound, combatProbe) != nextRound);
+        }
+    }
+    void echoPickupCombatProbe_data() {
+        QTest::addColumn<bool>("domain");
+        QTest::addColumn<QString>("method");
+        QTest::newRow("instance-walk") << true << QString("Walk");
+        QTest::newRow("instance-yolo") << true << QString("Yolo");
+        QTest::newRow("open-world-walk") << false << QString("Walk");
+        QTest::newRow("open-world-yolo") << false << QString("Yolo");
+    }
+    void echoPickupCombatProbe() {
+        QFETCH(bool, domain);
+        QFETCH(QString, method);
+        echo_single_test::Probe p(domain ? 8202 : 9);
+        p.config_["Advanced Skill Material Mode"] = false;
+        p.config_["Echo Pickup Method"] = method;
+        p.config_["Repeat Farm Count"] = 1;
+        p.justEntered_ = true;
+        p.confirmDomainOutcome = domain;
+        p.weeklyOutcomes = {1};
+
+        QCOMPARE(p.candidate(), 1);
+        const QJsonArray expected = method == "Walk"
+            ? QJsonArray{"walk", "w", 3, false, 1, "吸收|Absorb", !domain}
+            : QJsonArray{"echo", false, domain, domain ? 12 : 4, domain ? .25 : .65, !domain};
+        QVERIFY(p.events.contains(QJsonValue(expected)));
     }
     void previousRewardScreenRestartsUncountedRound() {
         echo_single_test::Probe p(8232);

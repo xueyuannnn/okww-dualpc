@@ -1,6 +1,8 @@
 import unittest
 from unittest.mock import Mock, call
 
+from ok import Box
+
 from config import key_config_option
 from src.Labels import Labels
 from src.task.DailyTask import (
@@ -42,8 +44,8 @@ class TestMergeEchoTask(unittest.TestCase):
         self.task.wait_until = Mock(
             side_effect=lambda predicate, **kwargs: predicate()
         )
-        self.task.click_dialog_left_button = Mock(return_value=True)
-        self.task.has_discard_merge_dialog = Mock(return_value=True)
+        self.task.click = Mock()
+        self.task._discard_merge_reminder = Mock(return_value=object())
         self.task.sleep = Mock()
         self.task.wait_click_skip_dialog_confirm = Mock(return_value=True)
         self.task.wait_click_feature = Mock(return_value=True)
@@ -52,6 +54,14 @@ class TestMergeEchoTask(unittest.TestCase):
         self.task.log_info = Mock()
         self.task.log_error = Mock()
         self.task.notify_if_not_enough = True
+
+    def test_full_batch_counter_matches_a_complete_fraction(self):
+        for text in ("100/100", "已选数量：100 / 100", "100／100"):
+            with self.subTest(text=text):
+                self.assertIsNotNone(FULL_BATCH_PATTERN.search(text))
+        for text in ("", "99/100", "1100/100", "100/1000", "100/100.5", "1,100/100"):
+            with self.subTest(text=text):
+                self.assertIsNone(FULL_BATCH_PATTERN.search(text))
 
     def test_stops_when_selected_echoes_do_not_fill_a_batch(self):
         self.task.run()
@@ -142,20 +152,21 @@ class TestMergeEchoTask(unittest.TestCase):
         self.assertEqual(self.task.ensure_main.call_count, 1)
 
     def test_alerts_and_returns_to_main_when_1000_echo_dialog_is_absent(self):
-        self.task.has_discard_merge_dialog.return_value = False
+        self.task._discard_merge_reminder.return_value = None
 
         self.task.run()
 
         self.task.log_error.assert_called_once_with(
-            "Must have 1000 discarded Echo to Run",
+            "Could not confirm the Data Merge prompt for discarded Echoes",
             notify=True,
         )
         self.assertEqual(self.task.ensure_main.call_count, 2)
         self.task.click_relative.assert_not_called()
+        self.task.click.assert_not_called()
         self.task.ocr.assert_not_called()
 
     def test_quietly_returns_when_not_enough_notification_is_disabled(self):
-        self.task.has_discard_merge_dialog.return_value = False
+        self.task._discard_merge_reminder.return_value = None
         self.task.notify_if_not_enough = False
 
         self.task.run()
@@ -164,6 +175,28 @@ class TestMergeEchoTask(unittest.TestCase):
         self.assertEqual(self.task.ensure_main.call_count, 2)
         self.task.click_relative.assert_not_called()
         self.task.ocr.assert_not_called()
+
+    def test_requires_discarded_echo_merge_reminder_to_use_original_dismiss_button(self):
+        class PromptTask(MergeEchoTask):
+            width, height = 1920, 1080
+
+        task = object.__new__(PromptTask)
+        dismiss = Box(455, 644, 41, 70)
+        task.find_one = Mock(return_value=dismiss)
+        for body, expected in (
+                (["有较多已弃置的", "声骸需要处理，可前往数据融合"], True),
+                (["已棄置的聲骸過多，請前往數據融合"], True),
+                (["Manage your discarded", "Echoes in Data Merge"], True),
+                (["You have many discarded Echoes. Use Smart Discard or Data Merge."], False),
+                (["Discarded Echoes can be managed"], False),
+                (["Do you want to leave the challenge?"], False),
+                (["You can use Data Merge"], False),
+        ):
+            with self.subTest(body=body):
+                task.ocr = Mock(return_value=[
+                    Box(720, 400, 480, 32, name=line) for line in body
+                ])
+                self.assertIs(task._discard_merge_reminder(), dismiss if expected else None)
 
 
 class TestDailyMergeEchoTask(unittest.TestCase):

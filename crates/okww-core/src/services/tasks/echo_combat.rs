@@ -9,35 +9,41 @@ impl Host {
         }
         Ok(())
     }
-    fn verify_weekly_echo_round(&self) -> Result {
-        for retry in 0..=2 {
-            let outcome = Cell::new(self.scalar(Op::EchoWeeklyRoundOutcome, &[])?);
-            if outcome.get() == 0.
-                && !self.wait_for_interval(
-                    || {
-                        let value = self.scalar(Op::EchoWeeklyRoundOutcome, &[])?;
-                        outcome.set(value);
-                        Ok(value != 0.)
-                    },
-                    12.,
-                    0.35,
-                )?
-            {
+    fn verify_echo_domain_round(&self) -> Result {
+        // Target loss is possible with a clean capture card feed too. Rejoin
+        // only while the boss is confirmed alive; actual restarts stay capped.
+        let max_recoveries = 6;
+        let mut restarts = 0;
+        for retry in 0..=max_recoveries {
+            let outcome = Cell::new(self.scalar(Op::EchoDomainRoundOutcome, &[])?);
+            if outcome.get() == 0. && !self.wait_for_interval(
+                || {
+                    let value = self.scalar(Op::EchoDomainRoundOutcome, &[])?;
+                    outcome.set(value);
+                    Ok(value != 0.)
+                },
+                12.,
+                0.35,
+            )? {
                 return self.action(Op::EchoCombatFailure, &[2.]);
             }
             if outcome.get() == 1. {
                 return Ok(());
             }
-            if retry == 2 {
+            let failed = outcome.get() == -1.;
+            if retry == max_recoveries || (failed && restarts == 2) {
                 return self.action(Op::EchoCombatFailure, &[2.]);
+            }
+            if failed {
+                restarts += 1;
             }
             if self.flag(Op::HasInfo, &[])? {
                 self.action(
-                    Op::EchoWeeklyRoundRecoveryInfo,
-                    &[outcome.get(), retry as f64 + 1.],
+                    Op::EchoDomainRoundRecoveryInfo,
+                    &[outcome.get(), retry as f64 + 1., max_recoveries as f64],
                 )?;
             }
-            if outcome.get() == -1. {
+            if failed {
                 self.action(Op::RestartEchoDomain, &[])?;
             }
             self.run_echo_round_combat()?;
@@ -140,12 +146,17 @@ impl Host {
                 let liberation = self.flag(Op::EchoUseLiberation, &[])?;
                 self.action(Op::SetEchoCombatLiberation, &[liberation as u8 as f64])?;
                 self.action(Op::SetEchoCombatRecovery, &[])?;
+                let expect_domain_result = self.flag(Op::ExpectEchoDomainOutcome, &[])?;
                 self.run_echo_round_combat()?;
-                if self.flag(Op::EchoRealm, &[])? && self.flag(Op::EchoWeeklyCategory, &[])? {
-                    self.verify_weekly_echo_round()?;
+                let domain_round = expect_domain_result || self.flag(Op::ExpectEchoDomainOutcome, &[])?;
+                if domain_round {
+                    self.verify_echo_domain_round()?;
                 }
                 let mut dropped = self.flag(Op::EchoPickEchoOnly, &[])?;
                 if !dropped {
+                    // Victory is already confirmed. Searching for the drop
+                    // must not start a new combat session inside this round.
+                    let check_combat = (!domain_round) as u8 as f64;
                     match self.scalar(Op::EchoPickupMethod, &[])? as i32 {
                         0 => {
                             let turn = self.flag(Op::EchoRealm, &[])?;
@@ -159,18 +170,23 @@ impl Host {
                             } else {
                                 0.65
                             };
-                            dropped = self
-                                .flag(Op::FindEchoDrop, &[turn as u8 as f64, timeout, threshold])?;
+                            dropped = self.flag(
+                                Op::FindEchoDrop,
+                                &[turn as u8 as f64, timeout, threshold, check_combat],
+                            )?;
                         }
                         1 => dropped = self.flag(Op::CircleEchoDrop, &[2.])?,
                         _ => {
-                            dropped = self.flag(Op::WalkEchoDrop, &[])?
-                                && self.flag(Op::EchoPickDefault, &[])?
+                            dropped = self.flag(Op::WalkEchoDrop, &[check_combat])?
+                                && self.flag(Op::EchoPickEchoOnly, &[])?
                         }
                     }
                 }
                 if dropped {
                     self.action(Op::IncrementEchoDrops, &[])?;
+                }
+                if self.flag(Op::HasInfo, &[])? {
+                    self.action(Op::EchoRoundPickupResult, &[dropped as u8 as f64])?;
                 }
                 if material {
                     let mut confirmed = false;
@@ -232,7 +248,9 @@ impl Host {
                 if self.flag(Op::HasInfo, &[])? {
                     self.action(Op::EchoSingleCountsInfo, &[count as f64, total as f64])?;
                 }
-                if !self.flag(Op::EchoBypassWait, &[])? {
+                // A confirmed final domain round goes straight to cleanup.
+                // Another combat scan can rearm the workshop on the reward screen.
+                if (count < total || !domain_round) && !self.flag(Op::EchoBypassWait, &[])? {
                     let timeout = if dropped && !self.flag(Op::EchoTreasure, &[])? {
                         5.
                     } else {

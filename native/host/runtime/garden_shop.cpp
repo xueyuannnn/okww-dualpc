@@ -245,6 +245,15 @@ int Garden::shop() {
             }
             case rust::WorkflowOp::FinalGardenBalance: {
                 balance = money();
+                if (a[0] >= 0 && balance && *balance != int(a[0])) {
+                    c_.sleep(.15);
+                    c_.refresh();
+                    const auto confirmed = money();
+                    if (confirmed == int(a[0]))
+                        balance = confirmed;
+                    else
+                        balance.reset();
+                }
                 break;
             }
             case rust::WorkflowOp::FindGardenShopClose: {

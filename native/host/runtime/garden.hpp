@@ -40,6 +40,7 @@ class Garden {
     bool remoteImage() const;
     std::optional<Match> findControl(const QString &name, MatchOptions options = {});
     std::optional<Match> matchRemoteControl(const QString &name);
+    std::optional<Match> stageObjectiveConfirm();
     std::optional<Match> finishedRoundBack();
     QVector<Match> eventOptions();
     std::optional<QPair<int, int>> turn();

@@ -59,6 +59,15 @@ impl Host {
                 self.action(Op::Watchdog, &[])?;
             }
             let hud = self.values(Op::ReadHud, &[])?;
+            if self.flag(Op::TargetDowned, &[])? {
+                if !self.choose_next(intro, low_con)? {
+                    return self.action(Op::PreviousNormalAttack, &[0.2]);
+                }
+                first_target_frame = None;
+                self.action(Op::ApplyIntro, &[intro as u8 as f64])?;
+                self.action(Op::NextFrame, &[])?;
+                continue;
+            }
             let mut target_confirmed = false;
             if remote {
                 let target = self.call(Op::TargetIndex, &[])?;

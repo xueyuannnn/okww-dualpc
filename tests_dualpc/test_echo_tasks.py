@@ -2,7 +2,7 @@ from importlib import import_module
 from types import SimpleNamespace
 
 from dualpc.echo_tasks import install_echo_task_hooks, install_boss_combat_hook, install_main_stat_region_hook
-from src.task.ChangeEchoTask import ChangeEchoTask
+from src.task.ChangeEchoTask import ChangeEchoTask, current_main_attribute
 
 
 def test_live_health_bar_prevents_echo_model_false_end_and_restores_condition(monkeypatch):
@@ -42,6 +42,17 @@ def test_main_stat_crop_includes_complete_label_without_changing_other_ocr_or_lo
     task.executor.interaction.is_remote = False
     installed(task, 0.09, 0.20, 0.15, 0.26)
     observed.assert_called_with(task, 0.09, 0.20, 0.15, 0.26)
+
+
+def test_main_stat_reader_requires_one_complete_property():
+    def read(*words):
+        return current_main_attribute(SimpleNamespace(name=word) for word in words)
+
+    assert read("主属性：暴击伤害 44.0%", "44.0%") == "暴击伤害"
+    assert read("暴击", "暴击") == "暴击"
+    assert read("生命", "33.0%", "100") == "生命"
+    assert read("生命", "暴击") is None
+    assert read("100", "22.0%") is None
 
 
 def test_enhancement_start_preserves_existing_diagnostic_images(monkeypatch, tmp_path):

@@ -73,13 +73,17 @@ impl Host {
             return Err(HOST_ERROR);
         }
         self.restore_echo_callbacks()?;
-        Ok(self.scalar(Op::EchoTotalCompleted, &[])? as i32)
+        let completed = self.scalar(Op::EchoTotalCompleted, &[])? as i32;
+        if completed > 0 && self.flag(Op::EchoRealm, &[])? {
+            self.action(Op::SettleEchoExitDialog, &[])?;
+        }
+        Ok(completed)
     }
     pub(in crate::services) fn run_echo_root(&self, method: Method, a: &[f64]) -> Result<[f64; 3]> {
         let value = match method {
             Method::EchoRun => self.echo_run(a[0] != 0.)? as f64,
             Method::EchoCombatCheck => {
-                if !self.flag(Op::EchoRealm, &[])? && self.flag(Op::EchoPickDefault, &[])? {
+                if !self.flag(Op::EchoRealm, &[])? && self.flag(Op::EchoPickEchoOnly, &[])? {
                     self.action(Op::IncrementEchoDrops, &[])?;
                 }
                 self.action(Op::CheckEchoRealm, &[20.])?;

@@ -46,6 +46,17 @@ bool Window::scheduledStart(QString task, bool exitAfter, double limitSeconds) {
     startTask(task, exitAfter, limitSeconds);
     return pendingStart_.has_value() || automation_;
 }
+void Window::startUnattendedTask(const QString &task, double limitSeconds) {
+    unattendedTask_ = task;
+    unattendedClock_.start();
+    try {
+        if (scheduledStart(task, true, limitSeconds) || unattendedExitCode_ != 0)
+            return;
+        failStartup("计划任务未能启动，请检查任务名称和设备状态。");
+    } catch (const std::exception &exception) {
+        failStartup(errorText(exception));
+    }
+}
 void Window::editSchedules(const QString &task, const QString &label, const QJsonObject existing) {
     if (!engineReady_) {
         log("任务引擎正在加载，请稍候再设置计划。");

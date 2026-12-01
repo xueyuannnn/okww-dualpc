@@ -6,6 +6,33 @@
 namespace okww::runtime {
 namespace {
 constexpr double lastActionCenterX = .95;
+bool thumbContinuesToBottom(const cv::Mat &frame, const QRect &thumb, int bottom) {
+    const auto scale = frame.cols / 1920.;
+    const int center = thumb.center().x();
+    const int flank = std::max(2, qRound(6 * scale));
+    const int resume = thumb.bottom() + 1;
+    const int length = bottom - resume + 1;
+    if (center - flank < 0 || center + flank >= frame.cols || bottom >= frame.rows ||
+        length <= 0 || length > frame.rows * .085 ||
+        thumb.height() < frame.rows * .07 || thumb.width() > qRound(9 * scale))
+        return false;
+    const auto lightness = [](const cv::Vec3b &pixel) {
+        return (int(pixel[0]) + pixel[1] + pixel[2]) / 3;
+    };
+    int matches = 0;
+    for (int y = resume; y <= bottom; ++y) {
+        const auto *row = frame.ptr<cv::Vec3b>(y);
+        const auto &pixel = row[center];
+        const auto [low, high] = std::minmax({pixel[0], pixel[1], pixel[2]});
+        const bool continues = low >= 115 && high - low <= 28 &&
+            lightness(pixel) >= std::min(lightness(row[center - flank]), lightness(row[center + flank])) + 13;
+        if (continues)
+            ++matches;
+        else if (y == bottom)
+            return false;
+    }
+    return matches >= length * .90;
+}
 bool hasBookButtonBackground(const cv::Mat &gray, double y) {
     const auto button = gameBox(gray, .875, y - .006, .935, y + .006);
     cv::Mat dark;
@@ -119,12 +146,27 @@ int bookListBoundary(TaskContext &c, bool bottom) {
     const auto thumb = std::max_element(bars.begin(), bars.end(), [](const auto &a, const auto &b) {
         return a.box.height() < b.box.height();
     });
-    if (bottom) return thumb->box.bottom() >= c.frame.rows * .864;
+    if (bottom) {
+        const auto end = int(std::ceil(c.frame.rows * .864));
+        // A streaming statistics overlay can dim the end of the thumb without
+        // hiding its continuous narrow outline.
+        return thumb->box.bottom() >= end ||
+            (c.streamedImage() && thumbContinuesToBottom(c.frame, thumb->box, end));
+    }
     // Some categories start below the World Level selector, near 25% of the
     // screen. Accept that top only when the fixed selector is visible.
     const bool loweredList = thumb->box.height() >= c.frame.rows * .12 &&
         matchingText(c.text(.37, .185, .96, .248, .65),
                      "索拉等[级級]|各等[级級][奖獎][励勵]|SOL3\\s*Phase|preview\\s*rewards").has_value();
-    return thumb->box.y() <= c.frame.rows * (loweredList ? .261 : .211);
+    const auto thumbTop = thumb->box.y();
+    if (thumbTop <= c.frame.rows * (loweredList ? .261 : .211)) return 1;
+    if (thumbTop > c.frame.rows * .29) return 0;
+    // Filters occupy different heights in the guide. The thumb starts below
+    // the fixed label and moves away from it as the list scrolls.
+    const auto filter = matchingText(c.text(.365, .135, .61, .28, .65),
+        "^(?:合[鸣鳴]套[装裝]|武器[类類]型)[筛篩][选選]$");
+    if (!filter) return 0;
+    const auto gap = thumbTop - filter->box.bottom();
+    return gap >= 0 && gap <= c.frame.rows * .036;
 }
 } // namespace okww::runtime

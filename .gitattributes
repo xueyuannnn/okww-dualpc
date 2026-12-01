@@ -15,6 +15,7 @@
 *.jpg binary
 *.ico binary
 *.onnx binary
+assets/ocr/**/*.txt text eol=lf
 *.mo binary
 
 vendor/** linguist-vendored

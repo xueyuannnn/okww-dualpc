@@ -1,3 +1,4 @@
+#include "opencv_geometry.hpp"
 #include "vision.hpp"
 #include "image_geometry_abi.hpp"
 #include "image_pixels_abi.hpp"

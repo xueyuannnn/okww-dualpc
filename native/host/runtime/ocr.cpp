@@ -1,3 +1,4 @@
+#include "opencv_geometry.hpp"
 // PP-OCR preprocessing and DB/CTC postprocessing follow the project's OnnxOCR
 // implementation (PaddlePaddle Authors, Apache-2.0). Inference is native OpenVINO.
 #include "ocr.hpp"
@@ -7,7 +8,7 @@
 #include "ocr_numeric_abi.hpp"
 #include <numeric>
 #include <opencv2/imgproc.hpp>
-#include <openvino/openvino.hpp>
+#include "inference_backend.hpp"
 
 namespace okww::runtime {
 using Quad = std::array<cv::Point2f, 4>;
@@ -163,13 +164,13 @@ cv::Mat textCrop(const cv::Mat &image, const Quad &p) {
     return crop;
 }
 struct Ocr::Impl {
-    ov::Core core;
-    ov::CompiledModel det, rec, cls;
-    ov::InferRequest detRequest, recRequest, clsRequest;
+    inference::Core core;
+    inference::CompiledModel det, rec, cls;
+    inference::InferRequest detRequest, recRequest, clsRequest;
     QStringList alphabet;
     QString models;
     std::mutex mutex;
-    static void infer(ov::InferRequest &request, const std::function<void()> &checkpoint) {
+    static void infer(inference::InferRequest &request, const std::function<void()> &checkpoint) {
         inferWithCheckpoint(request, checkpoint, "OCR ");
     }
     explicit Impl(const QString &path) : models(path) {
@@ -237,9 +238,9 @@ struct Ocr::Impl {
                               }
                           });
     }
-    ov::CompiledModel compile(const QString &path) {
+    inference::CompiledModel compile(const QString &path) {
 
-        ov::CompiledModel model;
+        inference::CompiledModel model;
         rust::workflowRun(
             rust::WorkflowMethod::OcrCompile, {}, [&](rust::WorkflowOp op, const double *, double *out) {
                 switch (op) {
@@ -250,7 +251,7 @@ struct Ocr::Impl {
                     fail("OCR 模型不存在：" + path);
                     break;
                 case rust::WorkflowOp::OcrCompileModel:
-                    model = core.compile_model(path.toStdString(), "CPU", ov::inference_num_threads(2));
+                    model = core.compile_model(path.toStdString(), "CPU", inference::inference_num_threads(2));
                     break;
                 default:
                     fail("Rust OCR 模型宿主无效");
@@ -258,16 +259,16 @@ struct Ocr::Impl {
             });
         return model;
     }
-    static ov::Tensor normalized(const cv::Mat &image, int height, int width, bool detector) {
+    static inference::Tensor normalized(const cv::Mat &image, int height, int width, bool detector) {
 
-        ov::Tensor tensor;
+        inference::Tensor tensor;
         cv::Mat resized;
         const std::array args{double(height), double(width), double(detector)};
         rust::workflowRun(
             rust::WorkflowMethod::OcrNormalize, args, [&](rust::WorkflowOp op, const double *a, double *out) {
                 switch (op) {
                 case rust::WorkflowOp::OcrAllocateNormalized:
-                    tensor = ov::Tensor(ov::element::f32, {1, 3, size_t(a[0]), size_t(a[1])});
+                    tensor = inference::Tensor(inference::element::f32, {1, 3, size_t(a[0]), size_t(a[1])});
                     break;
                 case rust::WorkflowOp::OcrZeroNormalized:
                     std::memset(tensor.data(), 0, tensor.get_byte_size());
@@ -293,8 +294,8 @@ struct Ocr::Impl {
     }
     std::vector<Quad> detect(const cv::Mat &image, const std::function<void()> &checkpoint) {
 
-        ov::Tensor tensor;
-        ov::Shape shape;
+        inference::Tensor tensor;
+        inference::Shape shape;
         cv::Mat scores, mask;
         std::vector<std::vector<cv::Point>> contours;
         std::vector<Quad> boxes;
@@ -333,7 +334,7 @@ struct Ocr::Impl {
                     out[2] = shape.size() < 2 ? 0 : double(shape[1]);
                     break;
                 case rust::WorkflowOp::OcrDetectionFloat:
-                    out[0] = tensor.get_element_type() == ov::element::f32;
+                    out[0] = tensor.get_element_type() == inference::element::f32;
                     break;
                 case rust::WorkflowOp::OcrFailure:
                     fail("OCR 检测输出格式不支持");
@@ -414,7 +415,7 @@ struct Ocr::Impl {
     }
     void orient(cv::Mat &image, const std::function<void()> &checkpoint) {
 
-        ov::Tensor tensor;
+        inference::Tensor tensor;
         rust::workflowRun(rust::WorkflowMethod::OcrOrient, {},
                           [&](rust::WorkflowOp op, const double *, double *out) {
                               switch (op) {
@@ -440,7 +441,7 @@ struct Ocr::Impl {
                                   out[0] = double(tensor.get_size());
                                   break;
                               case rust::WorkflowOp::OcrClassifierFloat:
-                                  out[0] = tensor.get_element_type() == ov::element::f32;
+                                  out[0] = tensor.get_element_type() == inference::element::f32;
                                   break;
                               case rust::WorkflowOp::OcrFailure:
                                   fail("OCR 方向输出无效");
@@ -464,8 +465,8 @@ struct Ocr::Impl {
 
         std::vector<size_t> indices;
         std::vector<std::pair<QString, double>> results;
-        ov::Tensor batch, output;
-        ov::Shape shape;
+        inference::Tensor batch, output;
+        inference::Shape shape;
         QString text;
         rust::workflowRun(
             rust::WorkflowMethod::OcrRecognize, {}, [&](rust::WorkflowOp op, const double *a, double *out) {
@@ -501,7 +502,7 @@ struct Ocr::Impl {
                     throw std::bad_alloc();
                     break;
                 case rust::WorkflowOp::OcrAllocateBatch:
-                    batch = ov::Tensor(ov::element::f32, {size_t(a[0]), 3, 48, size_t(a[1])});
+                    batch = inference::Tensor(inference::element::f32, {size_t(a[0]), 3, 48, size_t(a[1])});
                     break;
                 case rust::WorkflowOp::OcrNormalizeBatchItem: {
                     auto item = normalized(images.at(indices.at(size_t(a[0]))), 48, int(a[2]), false);
@@ -528,7 +529,7 @@ struct Ocr::Impl {
                     out[0] = double(alphabet.size());
                     break;
                 case rust::WorkflowOp::OcrRecognitionFloat:
-                    out[0] = output.get_element_type() == ov::element::f32;
+                    out[0] = output.get_element_type() == inference::element::f32;
                     break;
                 case rust::WorkflowOp::OcrRecognitionSteps:
                     out[0] = double(shape[1]);

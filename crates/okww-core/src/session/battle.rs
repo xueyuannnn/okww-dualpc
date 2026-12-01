@@ -156,6 +156,11 @@ impl Host {
             self.action(Op::SetLastHealthSeen, &[self.now()?])?;
         }
         self.set_bool(Bool::HasLevitator, self.flag(Op::LevitatorFeature, &[])?)?;
+        // Observing a party is not a combat entry. A Python reset arms the
+        // worker for a new fight, so perform it only after confirming a target.
+        if self.flag(Op::PythonMacro, &[])? {
+            self.action(Op::MacroReset, &[])?;
+        }
         self.set_bool(Bool::Engaged, true)?;
         self.set_bool(Bool::ContextCombat, true)?;
         Ok(true)

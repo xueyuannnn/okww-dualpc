@@ -349,6 +349,55 @@ class DailyContracts : public QObject {
         QCOMPARE(farmed,180);
         QCOMPARE(farmed/60+4,7); // Four daily claims plus three affordable claims, below the cap of 20.
     }
+    void echoObjectiveCounterAssociation_data() {
+        QTest::addColumn<QString>("title");
+        QTest::addColumn<QRect>("titleBox");
+        QTest::addColumn<QString>("counter");
+        QTest::addColumn<QRect>("counterBox");
+        QTest::addColumn<bool>("needed");
+
+        const QString echoTitle = "获得任意1个声骸";
+        const QRect cardTitle(447, 654, 205, 30);
+        const QRect cardCounter(448, 699, 44, 28);
+        const QRect dxgiTitle(447, 652, 209, 36);
+        const QRect dxgiCounter(445, 699, 54, 31);
+        QTest::newRow("live-nv12-completed")
+            << echoTitle << cardTitle << QString("1/1") << cardCounter << false;
+        QTest::newRow("live-dxgi-completed")
+            << echoTitle << dxgiTitle << QString("1/1") << dxgiCounter << false;
+        QTest::newRow("aligned-counter-incomplete")
+            << echoTitle << dxgiTitle << QString("0/1") << dxgiCounter << true;
+        QTest::newRow("right-shifted-counter-ignored")
+            << echoTitle << dxgiTitle << QString("1/1") << dxgiCounter.translated(180, 0) << true;
+        QTest::newRow("adjacent-rows-do-not-complete-missing-counter")
+            << echoTitle << cardTitle << QString() << QRect() << true;
+        QTest::newRow("legacy-inline-counter-wins-over-subtitle")
+            << QString("Obtain Echo 1/1") << dxgiTitle << QString("0/1") << dxgiCounter << false;
+        QTest::newRow("legacy-same-line-separate-counter")
+            << QString("Absorb an Echo") << dxgiTitle << QString("1/1")
+            << QRect(680, 654, 54, 31) << false;
+    }
+    void echoObjectiveCounterAssociation() {
+        QFETCH(QString, title);
+        QFETCH(QRect, titleBox);
+        QFETCH(QString, counter);
+        QFETCH(QRect, counterBox);
+        QFETCH(bool, needed);
+
+        QVector<TextLine> objectives{
+            {"击败1次海啸级敌人", {445, 510, 233, 35}, .99},
+            {"1/1", {448, 560, 43, 26}, .99},
+            {title, titleBox, .99},
+            {"领取", {1664, 673, 56, 33}, .99},
+            {"累计触发3次变奏技能", {447, 795, 260, 35}, .99},
+            {"3/3", {448, 838, 47, 28}, .99},
+        };
+        if (!counter.isEmpty())
+            objectives.append({counter, counterBox, .99});
+        const auto result = dailyProgress(objectives, {});
+        QVERIFY(result.echoNeeded.has_value());
+        QCOMPARE(*result.echoNeeded, needed);
+    }
     void progress_data() {
         QTest::addColumn<int>("scene");
         for (int i = 0; i < 4096; ++i)
@@ -413,6 +462,21 @@ class DailyContracts : public QObject {
         try {
             auto expected = daily_actions_test::trace<reference_daily::Daily>(operation, scene);
             auto actual = daily_actions_test::trace<Daily>(operation, scene);
+            if ((operation == 0 && scene % 13 == 0) || operation == 7) {
+                // Opening the guide now checks whether it restored the materials page.
+                // Assert the added read, then keep the input and remaining OCR traces exact.
+                const QJsonArray materialHeading{"book", 10, 10, 118, 24};
+                QJsonArray reads;
+                int probes = 0;
+                for (const auto &read : actual["reads"].toArray()) {
+                    if (read.toArray() == materialHeading)
+                        ++probes;
+                    else
+                        reads.append(read);
+                }
+                QCOMPARE(probes, operation == 0 ? 2 : 1);
+                actual["reads"] = reads;
+            }
             if (operation == 0 && (scene & 1) && (scene & 16) && !(scene & 64) && !(scene & 32) &&
                 scene % 6 == 5 && scene % 13 != 0) {
                 // At 100 points, a successful claim cannot raise activity.
