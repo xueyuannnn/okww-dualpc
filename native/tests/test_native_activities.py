@@ -107,6 +107,74 @@ def test_rahai_locked_rows_remain_visible_during_list_scrolling():
     assert len(rows) == 1 and rows[0][0].name == '赫利俄斯之炽'
 
 
+def test_rahai_moves_clipped_card_into_view_and_rechecks_the_target():
+    from ok import Box
+    from src.task.RahaiBlocksTask import ChallengeFailed
+
+    class Task(RahaiBlocksTask):
+        width = 1280
+        height = 720
+
+    # OCR boxes from the Moonlight failure, with the fourth card cut off on the right.
+    def card(offset, name='虚诞之地'):
+        return Box(1080 + offset, 385, 86, 29, name=name), Box(1097 + offset, 532, 124, 30, name='进行中...(1/2)')
+
+    task = object.__new__(Task)
+    task.wait_until = lambda condition, **_: condition()
+    task._stage_list = Mock(side_effect=[[card(0)], [card(-250)], [card(-250)]])
+    task._stage_details = Mock(side_effect=[False, False, False, False, True])
+    task._detail_heading = Mock(return_value='虚诞之地')
+    task._swipe_stage_list = Mock()
+    task.log_info = Mock()
+    task.click = Mock()
+    interaction = Mock()
+    task._open_stage(interaction, '虚诞之地', 1, 2)
+    task._swipe_stage_list.assert_called_once_with(interaction, 1, .17)
+    first, second = task.click.call_args_list
+    assert .7 < first.args[0] < .83
+    assert .6 < first.args[1] < .7
+    assert second.args[0].x == 847
+
+    task._stage_details = Mock(return_value=False)
+    task._stage_list = Mock(side_effect=[[card(0)], [card(-250, '与你的黄昏')]])
+    task.click.reset_mock()
+    with pytest.raises(ChallengeFailed, match='虚诞之地'):
+        task._open_stage(interaction, '虚诞之地', 1, 2)
+    task.click.assert_not_called()
+
+    task._stage_list = Mock(return_value=[card(-1020)])
+    task._stage_details = Mock(side_effect=[False, True])
+    task._swipe_stage_list.reset_mock()
+    task._open_stage(interaction, '虚诞之地', 1, 2)
+    task._swipe_stage_list.assert_not_called()
+    assert .15 < task.click.call_args.args[0] < .17
+
+
+def test_rahai_starts_the_confirmed_difficulty_at_the_recognized_button():
+    from ok import Box
+
+    task = object.__new__(RahaiBlocksTask)
+    interaction = Mock()
+    title = Box(0, 0, 0, 0, name='虚诞之地')
+    button = Box(1470, 975, 180, 42, name='开始挑战')
+    task._open_stage = Mock()
+    task._detail_heading = Mock(return_value=title.name)
+    task.ocr = Mock(side_effect=[[], [title], [title], [title]])
+    task.wait_until = lambda condition, **_: condition()
+    task._challenge_button = Mock(return_value=button)
+    task._stage_details = Mock(return_value=False)
+    task._ready_board = Mock(return_value=True)
+    task._play_and_claim = Mock()
+    task.next_frame = Mock()
+    task.log_info = Mock()
+    task.click = Mock()
+    task._challenge(interaction, title, 1, 2)
+    task._open_stage.assert_called_once_with(interaction, '虚诞之地', 1, 2)
+    assert task.click.call_args_list[0].args == (.085, .276)
+    assert task.click.call_args_list[1].args == (button,)
+    task._play_and_claim.assert_called_once_with(interaction, score_mode=False, stage_name='虚诞之地')
+
+
 def test_rahai_streamed_board_distinguishes_blue_background_from_tiles():
     frame = np.full((rahai_blocks.HEIGHT, rahai_blocks.WIDTH, 3), 221, np.uint8)
     frame[90:1064, 520:1520] = (168, 51, 32)

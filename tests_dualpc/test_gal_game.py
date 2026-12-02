@@ -220,8 +220,10 @@ def test_recorded_black_shores_world_recovery_stops_at_the_confirmed_beacon(tmp_
     task.wait_until = lambda predicate, **_: predicate()
     with pytest.raises(RuntimeError, match="31 米.*与守岸人交谈"):
         task.run()
-    task.send_key.assert_called_once_with("j", after_sleep=.6)
+    task.send_key.assert_called_once_with("j", down_time=.12, after_sleep=.6)
     assert [call.args[0].name for call in task.click.call_args_list] == ["前往", "前往", "确认"]
+    assert all(call.kwargs == {"down_time": .12, "after_sleep": .65}
+               for call in task.click.call_args_list)
     assert not task._story_ending
     assert not task._claim_log
 
@@ -275,8 +277,46 @@ def test_black_shores_stops_when_journal_options_or_playtime_confirmation_are_mi
     task.wait_until = lambda predicate, **_: predicate()
     with pytest.raises(RuntimeError, match="游戏时长" if guard == "playtime" else "任务日志"):
         task.run()
-    task.send_key.assert_called_once_with("j", after_sleep=.6)
+    task.send_key.assert_called_once_with("j", down_time=.12, after_sleep=.6)
     task.click.assert_not_called()
+
+
+@pytest.mark.parametrize("next_state, expected_clicks", [
+    ("same journal", 2), ("still stuck", 2), ("late map", 1), ("changed journal", 1), ("moved button", 1),
+])
+def test_recorded_uu_journal_retry_requires_two_fresh_matching_pages(tmp_path, next_state, expected_clicks):
+    task, ocr = _recorded_sola_frame(
+        "profile-dec02-beta125-uu-sola-from-xinzhi/screenshots/errors/20261202-195124-353.png",
+        tmp_path,
+    )
+    journal = ocr((0, 0, 1, .987))
+    button = task._shores_journal_go(journal)
+    assert button is not None
+    _, ocr_map = _recorded_sola_frame("dec02-beta124-sola-quest-map/capture-frame.png", tmp_path)
+    map_page = ocr_map((0, 0, 1, .987))
+    changed = [b for b in journal if "第二索拉学院" not in b.name]
+    shifted = [b for b in journal if b is not button] + [Box(button.x + 75, button.y, 45, 30, name="前往")]
+    last_frames = {
+        "same journal": [journal, journal, map_page],
+        "still stuck": [journal, journal, journal],
+        "late map": [journal, map_page],
+        "changed journal": [journal, changed],
+        "moved button": [journal, shifted],
+    }
+    task._read = Mock(side_effect=[journal, *last_frames[next_state]])
+    task.log_info = Mock()
+    task.sleep = Mock()
+    task.wait_until = lambda predicate, **_: predicate()
+
+    result = task._open_shores_map_from_journal(button)
+
+    if next_state in {"same journal", "late map"}:
+        assert result is task._shores_map_go(map_page)
+    else:
+        assert result is None
+    assert task.click.call_count == expected_clicks
+    assert all(call.args[0] is button and call.kwargs == {"down_time": .12, "after_sleep": .65}
+               for call in task.click.call_args_list)
 
 
 def test_right_dialogue_choice_survives_missing_key_ocr(tmp_path):

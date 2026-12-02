@@ -193,18 +193,44 @@ class GalGameTask(NativeActivity, BaseTask):
             return self._label(boxes, "确认", (.60, .57, .71, .68))
         return None
 
+    def _open_shores_map_from_journal(self, journal_go):
+        self.click(journal_go, down_time=.12, after_sleep=.65)
+        map_go = self.wait_until(lambda: self._shores_map_go(self._read()), time_out=5)
+        if map_go:
+            return map_go
+
+        # Only retry when the tracked quest and the original journal button are still visible.
+        x, y = journal_go.center()
+        for attempt in range(2):
+            boxes = self._read()
+            if map_go := self._shores_map_go(boxes):
+                return map_go
+            still_here = self._shores_journal_go(boxes)
+            if not still_here:
+                return None
+            new_x, new_y = still_here.center()
+            if abs(x - new_x) > .015 * self.width or abs(y - new_y) > .012 * self.height:
+                return None
+            if attempt == 0:
+                self.sleep(.3)
+        self.log_info("仍在同一第二索拉任务日志，重新点击一次「前往」。")
+        self.click(still_here, down_time=.12, after_sleep=.65)
+        return self.wait_until(lambda: self._shores_map_go(self._read()), time_out=8)
+
     def _travel_to_shores_quest(self, distance):
         if distance > SHORES_NEAR_DISTANCE:
-            self.send_key("j", after_sleep=.6)
-            for read_button, failure in (
-                    (self._shores_journal_go, "未确认第二索拉任务日志的前往选项。"),
-                    (self._shores_map_go, "未确认地图上的第二索拉前往选项。"),
-                    (self._shores_travel_confirm, "未确认前往附近信标的传送提示。")):
-                button = self.wait_until(lambda: read_button(self._read()), time_out=8,
-                                         raise_if_not_found=False)
-                if not button:
-                    raise RuntimeError(failure)
-                self.click(button, after_sleep=.65)
+            self.send_key("j", down_time=.12, after_sleep=.6)
+            journal_go = self.wait_until(lambda: self._shores_journal_go(self._read()), time_out=8)
+            if not journal_go:
+                raise RuntimeError("未确认第二索拉任务日志的前往选项。")
+            map_go = self._open_shores_map_from_journal(journal_go)
+            if not map_go:
+                raise RuntimeError("未确认地图上的第二索拉前往选项。")
+            self.click(map_go, down_time=.12, after_sleep=.65)
+            confirm = self.wait_until(lambda: self._shores_travel_confirm(self._read()), time_out=8)
+            if not confirm:
+                raise RuntimeError("未确认前往附近信标的传送提示。")
+            self.click(confirm, down_time=.12, after_sleep=.65)
 
             def nearby_distance():
                 observed = self._shores_world_distance(self._read())

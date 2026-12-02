@@ -1,4 +1,16 @@
-# 0.2.0-beta.125
+# 0.2.0-beta.127
+
+[首次安装：下载固定环境包](https://github.com/xueyuannnn/okww-dualpc/releases/tag/environment-win10-11-x64-67a1e8aae098)
+
+- 拉海洛方块会先把列表边缘的关卡移入可点击区域，核对关卡与难度后再开始挑战。
+
+## 0.2.0-beta.126
+
+[首次安装：下载固定环境包](https://github.com/xueyuannnn/okww-dualpc/releases/tag/environment-win10-11-x64-67a1e8aae098)
+
+- 修复第二索拉「漂泊的终点」在远程画面上点不到传送确认的问题。抵达附近后会显示与守岸人的距离，提示继续交谈。
+
+## 0.2.0-beta.125
 
 [首次安装：下载固定环境包](https://github.com/xueyuannnn/okww-dualpc/releases/tag/environment-win10-11-x64-67a1e8aae098)
 

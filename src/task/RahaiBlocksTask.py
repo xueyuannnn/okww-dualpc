@@ -78,16 +78,19 @@ class RahaiBlocksTask(NativeActivity, BaseTask):
         close = frame[44:94, 1900:1958].min(axis=2) > 200
         return np.count_nonzero(info) > 370 and np.count_nonzero(close) > 145
 
-    def _scroll_stages(self, interaction, direction, stages):
+    def _swipe_stage_list(self, interaction, direction, distance):
         if not interaction.clickable():
             raise RuntimeError("请将鸣潮窗口保持在前台。")
         # List inertia can carry a long swipe past an entire card. Keep adjacent views overlapping.
-        left = round(self.width * .40)
-        right = round(self.width * .69)
+        left = round(self.width * (.545 - distance / 2))
+        right = round(self.width * (.545 + distance / 2))
         y = round(self.height * .49)
         start, end = (right, left) if direction > 0 else (left, right)
         interaction.swipe(start, y, end, y, .650)
         self.sleep(.55)
+
+    def _scroll_stages(self, interaction, direction, stages):
+        self._swipe_stage_list(interaction, direction, .29)
         stages_after = self.wait_until(self._stage_list, time_out=5)
         if not stages_after:
             raise RuntimeError("滑动后无法识别拉海洛方块关卡列表。")
@@ -139,15 +142,52 @@ class RahaiBlocksTask(NativeActivity, BaseTask):
         if not self.wait_until(self._stage_details, time_out=5):
             raise RuntimeError("退出挑战后无法返回关卡详情。")
 
-    def _challenge(self, interaction, title, status, completed, total):
-        self.click(status, after_sleep=.45)
-        if not self.wait_until(self._stage_details, time_out=5):
-            raise RuntimeError(f"无法打开关卡「{title.name}」。")
+    def _open_stage(self, interaction, stage_name, completed, total):
+        def target_card():
+            for title, status in self._stage_list():
+                progress = STAGE_PROGRESS.search(status.name)
+                if ("".join(title.name.split()) == stage_name and progress
+                        and tuple(map(int, progress.groups())) == (completed, total)):
+                    return title, status
+            return None
+
+        def target_details():
+            return self._stage_details() and self._detail_heading() == stage_name
+
+        clicks = 0
+        for _ in range(4):
+            if target_details():
+                return
+            card = self.wait_until(target_card, time_out=3)
+            if not card or clicks == 2:
+                break
+            title, status = card
+            # The card spans about a quarter of the viewport, starting at the title.
+            # A status label can remain readable while the card is clipped at an edge.
+            x = title.x / self.width + .12
+            if not .15 <= x <= .83:
+                self._swipe_stage_list(interaction, 1 if x > .83 else -1, .17)
+                continue
+            y = (title.center()[1] + status.center()[1]) / (2 * self.height)
+            self.log_info(f"打开关卡：{title.name}（{completed}/{total}），第 {clicks + 1} 次点击")
+            if clicks == 0:
+                self.click(x, y, down_time=.14, after_sleep=.45)
+            else:
+                self.click(status, down_time=.14, after_sleep=.45)
+            clicks += 1
+            if self.wait_until(target_details, time_out=3):
+                return
+        raise ChallengeFailed(f"无法确认「{stage_name}」已打开；请查看关卡卡片和详情页。")
+
+    def _challenge(self, interaction, title, completed, total):
+        stage_name = "".join(title.name.split())
+        self._open_stage(interaction, stage_name, completed, total)
 
         difficulty = ("简单", "困难")[completed] if total == 2 else "积分挑战"
 
         def selected():
-            return self.ocr(.68, .125, .96, .181, match=re.compile(difficulty + r"$"))
+            return self._detail_heading() == stage_name and self.ocr(
+                .68, .125, .96, .181, match=re.compile(difficulty + r"$"))
 
         if total == 2 and not selected():
             self.click(.085, (.189, .276)[completed], after_sleep=.35)
@@ -155,14 +195,12 @@ class RahaiBlocksTask(NativeActivity, BaseTask):
                 raise ChallengeFailed(f"无法选择{difficulty}难度。")
         if not self.ocr(.68, .48, .88, .55, match=re.compile(r"积分|奖章")):
             raise ChallengeFailed("无法识别关卡目标。")
-        start = self._challenge_button()
-        if not start:
-            raise ChallengeFailed("无法识别开始挑战按钮。")
-
         self.log_info(f"开始挑战：{title.name} · {difficulty}")
         for _ in range(2):
-            # Center of the confirmed button; avoid clicking the OCR box edge.
-            self.click(.825, .917, down_time=.14, after_sleep=1.3)
+            start = self._challenge_button() if selected() else None
+            if not start:
+                raise ChallengeFailed("未确认当前关卡难度或开始挑战按钮。")
+            self.click(start, down_time=.14, after_sleep=1.3)
             self.next_frame()
             if not self._stage_details():
                 break
@@ -173,8 +211,7 @@ class RahaiBlocksTask(NativeActivity, BaseTask):
                 self.next_frame()
                 self.screenshot("rahai_board_unrecognized")
                 raise ChallengeFailed("无法识别棋盘。")
-            self._play_and_claim(interaction, score_mode=total == 1,
-                                 stage_name="".join(title.name.split()))
+            self._play_and_claim(interaction, score_mode=total == 1, stage_name=stage_name)
         except ChallengeFailed:
             self._leave_challenge()
             raise
@@ -244,7 +281,7 @@ class RahaiBlocksTask(NativeActivity, BaseTask):
                     continue
                 attempted.add(attempt)
                 try:
-                    self._challenge(interaction, title, status, completed, total)
+                    self._challenge(interaction, title, completed, total)
                     cleared += 1
                 except ChallengeFailed as exc:
                     failures.append(title.name)
