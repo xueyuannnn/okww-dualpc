@@ -237,7 +237,7 @@ QWidget *Window::buildClassicAbout() {
 #ifdef OKWW_WINDOWS7
         {"双机设备", "Win7 作为脚本机，选择采集卡或 Win32 远程画面；使用 KMBox Net 或 SendInput 控制游戏机。"},
 #else
-        {"双机设备", "选择采集卡、DXGI 单机模式或 DXGI 远程模式；使用 KMBox Net 或 SendInput 控制键鼠。"},
+        {"双机设备", "设置原版单机、采集卡、DXGI 远程或网页云游戏。原版单机使用独立的截图和键鼠设置。"},
 #endif
         {"战斗与任务", "自动战斗、每日任务、4C 声骸循环、噩梦巢穴与周常乐园。"},
         {"角色代码工坊", "导入、编辑和导出 Python 队伍代码，可按队伍切换内置与工坊连招。"},

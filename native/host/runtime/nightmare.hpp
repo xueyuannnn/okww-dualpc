@@ -35,5 +35,6 @@ class NightmareFarm {
                   return detector.detect(frame, threshold, 0, [&] { context.execution.checkpoint(); });
               }) {}
     bool run(bool captureOnly = false, const QJsonObject &config = {});
+    void fightSelected(QPointF point, const QString &name);
 };
 } // namespace okww::runtime

@@ -16,6 +16,11 @@ REWARD_PROGRESS = re.compile(r"(\d+)\s*[/／]\s*(14|15)")
 LETTER_PAGE = re.compile(r"[1-9]/[1-9]")
 COURSE_UNLOCK = re.compile(r"可以进行[「『]([^」』]+)[」』]了[！!]")
 MILESTONE_UNLOCK = re.compile(r"[「『]历程节点[」』][：:][^。！？!?]{1,42}[。.]现已开放[！!]")
+COURSE_TRANSITION = re.compile(r"正在学习[^。！？!?]{1,18}课程[.。．…]*")
+COURSE_TRANSITION_TIMEOUT = 125
+SHORES_QUEST = "潮声、海岸与水蓝色的夜晚"
+SHORES_OBJECTIVE = re.compile(r"与守岸人交谈[，,]前往[「『]漂泊的终点[」』]?")
+SHORES_NEAR_DISTANCE = 40
 STORY_CHOICES = (
     "之前在列车", "在列车上", "昨天在列车", "昨天在火车", "昨天在电车", "回到原本的世界", "我想回去",
     "是的",
@@ -59,7 +64,11 @@ class GalGameTask(NativeActivity, BaseTask):
 
     def _read(self):
         self.next_frame()
-        return self.ocr(0, 0, 1, .987)
+        boxes = self.ocr(0, 0, 1, .987)
+        if any(re.search(r"游玩时长|防沉迷|健康游戏提醒", re.sub(r"\s+", "", box.name))
+               for box in boxes):
+            raise RuntimeError("检测到游戏时长或健康游戏提醒，本次任务已停止。")
+        return boxes
 
     def _label(self, boxes, label, region=(0, 0, 1, 1), *, contains=False):
         x1, y1, x2, y2 = region
@@ -86,8 +95,9 @@ class GalGameTask(NativeActivity, BaseTask):
             return self._unlock_button(boxes, notice)
         return (
             self._lobby(boxes) or self._settings(boxes) or self._student_card(boxes)
-            or self._date(boxes) or self._dialogue_panel(boxes)
-            or self._confirm_event(boxes) or self._study_focus(boxes) or self._full_choice(boxes)
+            or self._date(boxes) or self._course_transition(boxes) or self._dialogue_panel(boxes)
+            or self._confirm_event(boxes) or self._ending_save_prompt(boxes) or self._black_shores_prompt(boxes)
+            or self._study_focus(boxes) or self._full_choice(boxes)
             or self._label(boxes, "是否快速跳过剧情", (.23, .3, .8, .58), contains=True)
             or self._label(boxes, "好感度提升", (.25, .24, .55, .36), contains=True)
             or self._label(boxes, "新增物品", (.06, .2, .33, .4), contains=True)
@@ -102,6 +112,7 @@ class GalGameTask(NativeActivity, BaseTask):
             or self._label(boxes, "「理科课程」", (.2, .34, .8, .59), contains=True)
             or self._forum(boxes)
             or self._paper_choice(boxes)
+            or self._right_dialogue_choice(boxes)
             or self._label(boxes, "课题清单", (0, 0, .2, .12), contains=True)
             or self._label(boxes, "档案管理", (0, 0, .2, .12), contains=True)
             or self._reward_title(boxes)
@@ -122,6 +133,96 @@ class GalGameTask(NativeActivity, BaseTask):
             prompts += ("是否开始新学期", "是否开启新学期")
         if any(self._label(boxes, label, (.2, .34, .8, .59), contains=True) for label in prompts):
             return self._label(boxes, "确认", (.61, .75, .8, .9))
+        return None
+
+    def _black_shores_prompt(self, boxes):
+        message = (.30, .35, .70, .55)
+        if (self._label(boxes, "前往黑海岸", message, contains=True)
+                and self._label(boxes, "守岸人聊聊", message, contains=True)):
+            return self._label(boxes, "确认", (.43, .77, .57, .92))
+        return None
+
+    def _shores_text(self, boxes, region):
+        x1, y1, x2, y2 = region
+        lines = [box for box in boxes if x1 <= box.center()[0] / self.width <= x2
+                 and y1 <= box.center()[1] / self.height <= y2]
+        # The HUD title may split into adjacent OCR boxes.
+        lines.sort(key=lambda box: (round(box.center()[1] / (.025 * self.height)), box.x))
+        return "".join(re.sub(r"\s+", "", box.name) for box in lines)
+
+    def _shores_world_distance(self, boxes):
+        title = self._shores_text(boxes, (.015, .23, .24, .282))
+        if SHORES_QUEST not in title:
+            return None
+        objective = self._shores_text(boxes, (.02, .28, .26, .321))
+        if not SHORES_OBJECTIVE.fullmatch(objective):
+            return None
+        distance = self._shores_text(boxes, (.02, .322, .11, .363))
+        if match := re.fullmatch(r"(\d{1,5})米[▲▼△▽]?", distance):
+            return int(match[1])
+        return None
+
+    def _shores_journal_go(self, boxes):
+        if not (self._label(boxes, "任务", (.035, .025, .13, .095))
+                and self._label(boxes, SHORES_QUEST, (.43, .10, .75, .18))
+                and SHORES_OBJECTIVE.fullmatch(self._shores_text(boxes, (.44, .18, .78, .23)))
+                and self._label(boxes, "取消追踪", (.60, .88, .78, .96))):
+            return None
+        return self._shores_page_go(boxes, (.44, .27, .97, .41), (.81, .88, .94, .96))
+
+    def _shores_map_go(self, boxes):
+        title = self._shores_text(boxes, (.70, .01, .93, .10))
+        # The last character wraps and the performance overlay can add unrelated OCR text.
+        if (SHORES_QUEST not in title and not (
+                self._label(boxes, SHORES_QUEST[:-1], (.70, .01, .93, .063))
+                and self._label(boxes, SHORES_QUEST[-1], (.71, .05, .76, .10)))):
+            return None
+        if not self._label(boxes, "取消追踪", (.70, .89, .83, .96)):
+            return None
+        return self._shores_page_go(boxes, (.68, .13, .97, .282), (.85, .89, .96, .96))
+
+    def _shores_page_go(self, boxes, body, button):
+        text = self._shores_text(boxes, body)
+        if "第二索拉学院" in text and "守岸人" in text:
+            return self._label(boxes, "前往", button)
+        return None
+
+    def _shores_travel_confirm(self, boxes):
+        if (self._label(boxes, "是否快速旅行至附近信标并追踪目标", (.30, .40, .70, .51))
+                and self._label(boxes, "取消", (.29, .57, .40, .68))):
+            return self._label(boxes, "确认", (.60, .57, .71, .68))
+        return None
+
+    def _travel_to_shores_quest(self, distance):
+        if distance > SHORES_NEAR_DISTANCE:
+            self.send_key("j", after_sleep=.6)
+            for read_button, failure in (
+                    (self._shores_journal_go, "未确认第二索拉任务日志的前往选项。"),
+                    (self._shores_map_go, "未确认地图上的第二索拉前往选项。"),
+                    (self._shores_travel_confirm, "未确认前往附近信标的传送提示。")):
+                button = self.wait_until(lambda: read_button(self._read()), time_out=8,
+                                         raise_if_not_found=False)
+                if not button:
+                    raise RuntimeError(failure)
+                self.click(button, after_sleep=.65)
+
+            def nearby_distance():
+                observed = self._shores_world_distance(self._read())
+                return (observed,) if observed is not None and observed <= SHORES_NEAR_DISTANCE else None
+
+            arrived = self.wait_until(nearby_distance, time_out=35, settle_time=.4, raise_if_not_found=False)
+            if not arrived:
+                raise RuntimeError("传送后未确认到达「漂泊的终点」附近，未再次发起传送。")
+            distance, = arrived
+            self.log_info(f"已到达「漂泊的终点」附近，距离守岸人 {distance} 米。")
+        self.info_set("第二索拉进度", f"距守岸人 {distance} 米，等待交谈")
+        raise RuntimeError(f"已在「漂泊的终点」附近（{distance} 米），请与守岸人交谈以继续。")
+
+    def _ending_save_prompt(self, boxes):
+        message = (.30, .35, .70, .55)
+        if (self._label(boxes, "即将进入结局阶段", message, contains=True)
+                and self._label(boxes, "保存当前游戏进度", message, contains=True)):
+            return self._label(boxes, "确认", (.43, .77, .57, .92))
         return None
 
     def _unlock_notice(self, boxes):
@@ -148,6 +249,24 @@ class GalGameTask(NativeActivity, BaseTask):
             return exact
         # Only this identified unlock dialog may use the compressed OCR alias.
         return self._label([box for box in focused if box.confidence >= .8], "确人", button)
+
+    def _course_transition(self, boxes):
+        for box in boxes:
+            x, y = box.center()
+            if (.35 <= x / self.width <= .66 and .865 <= y / self.height <= .946
+                    and COURSE_TRANSITION.fullmatch(re.sub(r"\s+", "", box.name))):
+                return box
+        return None
+
+    def _course_speed_hint(self, boxes):
+        region = (.854, .882, .947, .955)
+
+        def confirmed(lines):
+            return (self._label(lines, "Ctrl", region)
+                    and self._label(lines, "倍速播放", region))
+
+        # A right-side network overlay can hide both hints from wide-frame OCR.
+        return confirmed(boxes) or confirmed(self.ocr(*region))
 
     def _study_focus(self, boxes):
         if not self._label(boxes, "学业的追求与逻辑的锻炼", (.46, .28, .92, .44), contains=True):
@@ -345,6 +464,30 @@ class GalGameTask(NativeActivity, BaseTask):
                 and any(.24 < b.x / self.width < .76 and .85 < b.center()[1] / self.height < .94
                         and re.search(r"[\u4e00-\u9fff]", b.name) for b in boxes))
 
+    def _right_dialogue_choice(self, boxes):
+        if (self._label(boxes, "个人背包", (.48, .02, .66, .13), contains=True)
+                or self._label(boxes, "阶段目标", (.72, .11, .91, .22), contains=True)):
+            return None
+        width, height = self.width, self.height
+        for option in sorted(boxes, key=lambda box: box.y):
+            if not (.72 < option.x / width < .79 and .27 < option.y / height < .73
+                    and len(re.findall(r"[\u4e00-\u9fff]", option.name)) >= 4):
+                continue
+            top = option.y
+            marker = self.frame[top:top + round(.058 * height),
+                                option.x - round(.058 * width):option.x - round(.038 * width)]
+            key = self.frame[top:top + round(.058 * height),
+                             option.x - round(.077 * width):option.x - round(.059 * width)]
+            if marker.size == 0 or key.size == 0:
+                continue
+            hsv = cv2.cvtColor(marker, cv2.COLOR_BGR2HSV)
+            arrow_edge = cv2.inRange(hsv, (35, 34, 190), (85, 255, 255))
+            if cv2.countNonZero(arrow_edge) / arrow_edge.size < .055:
+                continue
+            if np.mean(np.min(key, axis=2) > 235) >= .22:
+                return option
+        return None
+
     def reset_to_start(self):
         # The activity's current journey is the baseline, including in-progress saves.
         self._claim_log = {}
@@ -354,6 +497,8 @@ class GalGameTask(NativeActivity, BaseTask):
         self._friend_levels = {}
         self._reward_checkpoints = set()
         self._story_ending = False
+        self._black_shores_prompt_confirmed = False
+        self._shores_start_distance = None
         self._schedule_tabs = {}
         self._active_date = None
         self._starting_semester = False
@@ -365,7 +510,15 @@ class GalGameTask(NativeActivity, BaseTask):
         self._current_room = None
 
     def verify_start_state(self):
-        return bool(self.wait_until(lambda: self._resume_state(self._read()), time_out=8))
+        def start_state():
+            boxes = self._read()
+            distance = self._shores_world_distance(boxes)
+            if distance is not None:
+                self._shores_start_distance = distance
+                return True
+            return self._resume_state(boxes)
+
+        return bool(self.wait_until(start_state, time_out=8, raise_if_not_found=False))
 
     def _reward_title(self, boxes):
         for title in REWARD_PAGES:
@@ -599,6 +752,9 @@ class GalGameTask(NativeActivity, BaseTask):
                     self.click(option, after_sleep=.65)
                     return True
             self.click(options[0], after_sleep=.65)
+            return True
+        if option := self._right_dialogue_choice(options):
+            self.click(option, after_sleep=.65)
             return True
         if self._label(boxes, "长按加速", (.83, .88, 1, .98), contains=True):
             self.click(.954, .068, after_sleep=.55)
@@ -995,6 +1151,13 @@ class GalGameTask(NativeActivity, BaseTask):
                     self._story_ending = True
                     self.click(button, after_sleep=1)
                     return True
+        if confirm := self._black_shores_prompt(boxes):
+            self.click(confirm, after_sleep=.55)
+            self._black_shores_prompt_confirmed = True
+            return True
+        if confirm := self._ending_save_prompt(boxes):
+            self.click(confirm, after_sleep=.55)
+            return True
         if next_month := self._label(boxes, "进入下个月", (.75, .85, .96, .95)):
             self.click(next_month, after_sleep=.8)
             return True
@@ -1184,7 +1347,12 @@ class GalGameTask(NativeActivity, BaseTask):
         recent = deque(maxlen=40)
         entered = False
         idle_since = monotonic()
+        course_started = None
+        course_speed_due = 0
+        course_speed_sent = False
         try:
+            if self._shores_start_distance is not None:
+                self._travel_to_shores_quest(self._shores_start_distance)
             for _ in range(10000):
                 boxes = self._read()
                 date = self._date(boxes)
@@ -1201,6 +1369,8 @@ class GalGameTask(NativeActivity, BaseTask):
                     boxes = self._collect_rewards(boxes, self._lobby)
                     if self._all_rewards_earned():
                         return dict(self._claim_log)
+                    if self._black_shores_prompt_confirmed:
+                        raise RuntimeError(f"已返回活动大厅，游戏提示前往黑海岸找守岸人。奖励进度 {self._claim_log}")
                     resume = self._label(boxes, "继续旅程", (.65, .6, 1, .95), contains=True)
                     if not resume:
                         candidates = self.ocr(.64, .59, .97, .96, match="继续旅程")
@@ -1226,9 +1396,32 @@ class GalGameTask(NativeActivity, BaseTask):
                     self._starting_semester = not resume
                     self.click(start, after_sleep=2)
                     entered = True
+                    if course_started is not None:
+                        self.log_info(f"课程过场已结束，用时 {monotonic() - course_started:.1f} 秒")
                     idle_since = monotonic()
+                    course_started = None
                     continue
                 entered = entered or date is not None
+                course_status = self._course_transition(boxes)
+                if course_status or (
+                        course_started is not None and self._label(boxes, "倍速播放", (.86, .89, .99, .99))):
+                    now = monotonic()
+                    if course_started is None:
+                        course_started = now
+                        course_speed_due = now
+                        course_speed_sent = False
+                        self.log_info(f"等待课程过场：{course_status.name}")
+                    if now - course_started >= COURSE_TRANSITION_TIMEOUT:
+                        raise RuntimeError("课程过场长时间未结束。")
+                    if now >= course_speed_due:
+                        course_speed_due = now + 3
+                        if (self._course_speed_hint(boxes)
+                                and self.send_key("ctrl", down_time=1.4, after_sleep=.25)
+                                and not course_speed_sent):
+                            course_speed_sent = True
+                            self.log_info("课程过场已发送 Ctrl 加速")
+                    self.sleep(.35)
+                    continue
                 signature = tuple(re.sub(r"\s+", "", b.name) for b in boxes
                                   if re.search(r"[\u4e00-\u9fff]|\d/\d", b.name))
                 transition = not date and (len(signature) < 3 or self._letter(boxes))
@@ -1239,10 +1432,17 @@ class GalGameTask(NativeActivity, BaseTask):
                 if stuck:
                     raise RuntimeError(f"活动界面重复出现：{'，'.join(signature[:12])}")
                 if self._play_step(boxes, date):
+                    if course_started is not None:
+                        self.log_info(f"课程过场已结束，用时 {monotonic() - course_started:.1f} 秒")
+                        course_started = None
                     if self._all_rewards_earned():
                         return dict(self._claim_log)
                     recent.append(signature)
                     idle_since = monotonic()
+                elif course_started is not None:
+                    if monotonic() - course_started >= COURSE_TRANSITION_TIMEOUT:
+                        raise RuntimeError("课程过场长时间未结束。")
+                    self.sleep(.35)
                 elif monotonic() - idle_since > (125 if transition else 25):
                     raise RuntimeError(f"无法识别下一步：{'，'.join(signature[:16])}")
                 else:

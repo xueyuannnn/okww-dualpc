@@ -14,6 +14,75 @@ struct BookClock final : Clock {
 class BookNavigationTests final : public QObject {
     Q_OBJECT
   private slots:
+    void streamedDomainMapAllowsBackToWorld() {
+        const auto path = qEnvironmentVariable("OKWW_DOMAIN_MAP_ESCAPE_REPLAY");
+        if (path.isEmpty()) QSKIP("Set OKWW_DOMAIN_MAP_ESCAPE_REPLAY to a captured Tacet map panel");
+        Scenes s;
+        const auto map = readImage(path);
+        QCOMPARE(map.size(), cv::Size(s.size.width(), s.size.height()));
+        Ocr ocr(s.root + "/assets/ocr/ppocrv6-small");
+        s.frames["domain-map"] = map;
+        s.c.streamedCapture = true;
+        s.show("domain-map");
+        QVERIFY(!s.c.canBackToWorld());
+        s.words["domain-map"] = ocr.read(map, gameBox(map, .675, .370, .90, .445), .72);
+        s.show("domain-map");
+        QVERIFY(s.c.canBackToWorld());
+
+        int escapes = 0;
+        s.action = [&](const QJsonObject &event) {
+            if (s.keyUp(event, Input::keyCode("esc"))) {
+                ++escapes;
+                s.show("world");
+            }
+        };
+        s.c.state->loggedIn = true;
+        Navigation(s.c).ensureMain(5.);
+        QCOMPARE(escapes, 1);
+        QVERIFY(s.c.inTeam());
+    }
+
+    void soloDomainClickWaitsForTeam_data() {
+        QTest::addColumn<int>("misses");
+        QTest::addColumn<bool>("cloud");
+        QTest::newRow("first click accepted") << 0 << false;
+        QTest::newRow("first click lost in remote stream") << 1 << false;
+        QTest::newRow("co-op only and no solo button") << 3 << false;
+        QTest::newRow("cloud-first-click-lost") << 1 << true;
+        QTest::newRow("cloud-co-op-only") << 3 << true;
+    }
+    void soloDomainClickWaitsForTeam() {
+        QFETCH(int, misses);
+        QFETCH(bool, cloud);
+        Scenes s;
+        s.frame("difficulty", {"team_start_challenge", "team_close"});
+        s.frame("party", {"team_start_challenge", "team_close"});
+        s.c.streamedCapture = !cloud;
+        s.c.browserCapture = cloud;
+        const auto solo = s.word("单人挑战", .854, .89, .068, .039);
+        s.words["difficulty"] = {s.word("多人匹配", .679, .89, .068, .039)};
+        if (misses < 3) s.words["difficulty"] << solo;
+        s.words["party"] = {s.word("队伍3", .049, .043, .05, .035)};
+        int attempts = 0;
+        s.action = [&](const QJsonObject &event) {
+            if (!s.leftUp(event)) return;
+            QCOMPARE(s.pointer, solo.center().toPoint());
+            if (++attempts > misses) s.show("party");
+        };
+        s.show("difficulty");
+        Navigation nav(s.c);
+        if (misses < 3) {
+            nav.selectSoloDomain();
+            QCOMPARE(s.clicks(), misses + 1);
+            QCOMPARE(s.scene, "party");
+            nav.selectSoloDomain();
+            QCOMPARE(s.clicks(), misses + 1);
+        } else {
+            QVERIFY_EXCEPTION_THROWN(nav.selectSoloDomain(), NavigationFailure);
+            QCOMPARE(s.clicks(), 0);
+        }
+    }
+
     void colonyCategoryAcceptsObservedSpellings_data() {
         QTest::addColumn<QString>("label");
         QTest::newRow("simplified-observed") << QString("残象聚落");
@@ -146,6 +215,63 @@ class BookNavigationTests final : public QObject {
             QVERIFY(std::abs(selected.y() / double(size.height()) - .526) < .015);
         }
     }
+    void recoverMissedWeeklyButton_data() {
+        QTest::addColumn<bool>("sameList");
+        QTest::newRow("same visible list") << true;
+        QTest::newRow("different screen") << false;
+    }
+    void recoverMissedWeeklyButton() {
+        QFETCH(bool, sameList);
+        const auto path = qEnvironmentVariable("OKWW_WEEKLY_MISSED_BUTTON_REPLAY");
+        if (path.isEmpty()) QSKIP("Set OKWW_WEEKLY_MISSED_BUTTON_REPLAY to the captured guide image");
+        const auto guide = readImage(path);
+        QVERIFY(!guide.empty());
+        const QString root = OKWW_SOURCE_ROOT;
+        const QSize size(guide.cols, guide.rows);
+        cv::Mat other(guide.size(), CV_8UC3, cv::Scalar(35, 43, 52));
+        cv::Mat team = other.clone();
+        Templates templates(root + "/assets/coco_annotations.json");
+        const auto teamBox = templates.box("team_start_challenge", size);
+        templates.pattern("team_start_challenge", size).copyTo(
+            team(cv::Rect(teamBox.x(), teamBox.y(), teamBox.width(), teamBox.height())));
+        Ocr ocr(root + "/assets/ocr/ppocrv6-small");
+        QTemporaryDir data;
+        Profile profile(data.path(), root + "/native/resources/catalog.json");
+        BookClock clock;
+        ExecutionGate gate;
+        Execution execution(gate, gate.start(), clock);
+        auto config = Config::defaults();
+        config.set("kmbox.desktop_width", size.width());
+        config.set("kmbox.desktop_height", size.height());
+        QVector<QPoint> clicks;
+        QPoint cursor;
+        Input input(config, size, true, [&](const QJsonObject &packet) {
+            if (packet["op"] == "absolute") cursor = {packet["x"].toInt(), packet["y"].toInt()};
+            if (packet["op"] == "button" && !packet["down"].toBool()) clicks.append(cursor);
+            return QJsonObject{};
+        }, execution);
+        TaskContext context(execution, input, templates, profile, [&] {
+            if (clicks.size() >= 2) return team;
+            return clicks.isEmpty() || sameList ? guide : other;
+        }, [&](const auto &frame, QRect box, double threshold) {
+            return ocr.read(frame, box, threshold);
+        });
+        context.task = "FarmEchoTask";
+        context.refresh();
+        if (sameList) {
+            try {
+                QVERIFY(Navigation(context).selectBookEntry(2, 9));
+            } catch (const std::exception &error) {
+                QFAIL(error.what());
+            }
+            QCOMPARE(clicks.size(), 2);
+            QCOMPARE(clicks.at(0), clicks.at(1));
+            QVERIFY(std::abs(clicks.front().y() / double(size.height()) - .526) < .015);
+        } else {
+            QVERIFY_THROWS_EXCEPTION(NavigationFailure, Navigation(context).selectBookEntry(2, 9));
+            QCOMPARE(clicks.size(), 1);
+        }
+    }
     void observedGuideScreenshot_data() {
         QTest::addColumn<QString>("path");
         QTest::addColumn<int>("target");
@@ -259,6 +385,86 @@ class BookNavigationTests final : public QObject {
         QVERIFY(navigation.selectBookEntry(1, 3, {}, true));
         QVERIFY(std::abs(selected.y() / double(size.height()) - .813) < .015);
     }
+    void lastTacetWaitsForConfirmedBottom_data() {
+        QTest::addColumn<bool>("streamed");
+        QTest::addColumn<bool>("reachesBottom");
+        QTest::newRow("NV12 slow scroll") << false << true;
+        QTest::newRow("DXGI slow scroll") << true << true;
+        QTest::newRow("list stops before bottom") << true << false;
+    }
+    void lastTacetWaitsForConfirmedBottom() {
+        QFETCH(bool, streamed);
+        QFETCH(bool, reachesBottom);
+        const auto folder = qEnvironmentVariable("OKWW_TACET_LAST_REPLAY");
+        if (folder.isEmpty()) QSKIP("Set OKWW_TACET_LAST_REPLAY to the captured Tacet list");
+        const auto upper = readImage(folder + "/tacet-list-top.png");
+        const auto remoteBottom = qEnvironmentVariable("OKWW_TACET_LAST_REMOTE_REPLAY");
+        const auto bottom = readImage(streamed && !remoteBottom.isEmpty() ? remoteBottom
+                                                                         : folder + "/tacet-scroll-4.png");
+        QVERIFY(!upper.empty() && !bottom.empty());
+        const QString root = OKWW_SOURCE_ROOT;
+        const QSize size(bottom.cols, bottom.rows);
+        Templates templates(root + "/assets/coco_annotations.json");
+        Ocr ocr(root + "/assets/ocr/ppocrv6-small");
+        QTemporaryDir data;
+        Profile profile(data.path(), root + "/native/resources/catalog.json");
+        BookClock clock;
+        ExecutionGate gate;
+        Execution execution(gate, gate.start(), clock);
+        auto config = Config::defaults();
+        config.set("kmbox.desktop_width", size.width());
+        config.set("kmbox.desktop_height", size.height());
+        QPoint cursor;
+        QVector<QPoint> clicks;
+        double scrollAt = -1;
+        double clickAt = -1;
+        Input input(config, size, true, [&](const QJsonObject &packet) {
+            if (packet["op"] == "absolute") cursor = {packet["x"].toInt(), packet["y"].toInt()};
+            if (packet["op"] == "wheel" && packet["steps"].toInt() < 0 && scrollAt < 0)
+                scrollAt = clock.now();
+            if (packet["op"] == "button" && !packet["down"].toBool()) {
+                clicks.append(cursor);
+                clickAt = clock.now();
+            }
+            return QJsonObject{};
+        }, execution);
+        cv::Mat team(bottom.size(), CV_8UC3, cv::Scalar(35, 43, 52));
+        const auto area = templates.box("team_start_challenge", size);
+        templates.pattern("team_start_challenge", size).copyTo(
+            team(cv::Rect(area.x(), area.y(), area.width(), area.height())));
+        TaskContext context(execution, input, templates, profile, [&] {
+            if (!clicks.isEmpty()) return team;
+            if (reachesBottom && scrollAt >= 0 && clock.now() - scrollAt >= 1.25)
+                return bottom;
+            return upper;
+        }, [&](const cv::Mat &image, QRect box, double threshold) {
+            return ocr.read(image, box, threshold);
+        });
+        context.task = "DailyTask2";
+        context.streamedCapture = streamed;
+        context.refresh();
+        QCOMPARE(bookListBoundary(context, true, true), 0);
+        if (reachesBottom) {
+            try {
+                QVERIFY(Navigation(context).selectBookEntry(21, 21, {4, 5, 5, 7}, false, "wuyin"));
+            } catch (const std::exception &error) {
+                QFAIL(error.what());
+            }
+            QCOMPARE(clicks.size(), 1);
+            QVERIFY(scrollAt >= 0);
+            QVERIFY(clickAt - scrollAt >= 1.55);
+            QVERIFY(std::abs(clicks.front().y() / double(size.height()) - .813) < .015);
+        } else {
+            QString reason;
+            context.diagnostic = [&](QString, QJsonObject fields) {
+                reason = fields["reason_text"].toString();
+            };
+            QVERIFY_THROWS_EXCEPTION(NavigationFailure,
+                Navigation(context).selectBookEntry(21, 21, {4, 5, 5, 7}, false, "wuyin"));
+            QCOMPARE(reason, "未确认无音区列表已滚动到底");
+            QVERIFY(clicks.isEmpty());
+        }
+    }
     void rowIdentitySeparatesStationaryOcrNoiseFromDifferentDestinations() {
         cv::Mat identity(48,192,CV_8UC1);cv::RNG(42).fill(identity,cv::RNG::UNIFORM,0,255);
         BookRow left{{},identity,"山麓回音|声骸奖励"},right{{},identity.clone(),"山麓回音"};
@@ -277,8 +483,11 @@ class BookNavigationTests final : public QObject {
         for(int h:{360,720,1080,1440})for(int n:{1,4,5,9,17,21})
             QTest::newRow(qPrintable(QString("%1-%2").arg(h).arg(n)))<<h<<n<<(n%2!=0)<<false<<0;
         for(int n:{1,2,3})QTest::newRow(qPrintable(QString("tail-%1").arg(n)))<<720<<n<<true<<true<<0;
-        for(int noise:{1,2,3,4})for(int n:{1,9,21})
+        for(int noise:{1,2,3})for(int n:{1,9,21})
             QTest::newRow(qPrintable(QString("remote-ocr-%1-%2").arg(noise).arg(n)))<<1080<<n<<true<<false<<noise;
+        for (int ordinal = 1; ordinal <= 21; ++ordinal)
+            QTest::newRow(qPrintable(QString("remote-scroll-rebound-%1").arg(ordinal)))
+                << 1080 << ordinal << true << false << 4;
         QTest::newRow("remote-small-wheel-sixth") << 720 << 6 << true << false << 5;
     }
     void destination() {

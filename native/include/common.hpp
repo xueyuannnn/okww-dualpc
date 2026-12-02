@@ -47,6 +47,15 @@ struct Config {
     int n(const QString &p) const { return int(d(p)); }
     bool b(const QString &p) const { return get(p).toBool(); }
     bool browserCloud() const { return s("capture.source") == "browser"; }
+    bool originalLocal() const {
+#ifdef OKWW_WINDOWS7
+        return false;
+#else
+        return s("capture.source") == "desktop" && s("capture.local_backend") == "DXGI" &&
+               s("capture.recognition_mode") != "remote";
+#endif
+    }
+    bool localInput() const { return originalLocal() || s("kmbox.protocol") == "sendinput" || browserCloud(); }
     void set(const QString &path, const QJsonValue &value);
     void normalizeBox();
     void validateCapture() const;

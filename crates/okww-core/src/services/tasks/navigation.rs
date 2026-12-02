@@ -675,19 +675,50 @@ impl Host {
         };
         Ok(index)
     }
-    fn select_entry(&self, serial: f64, total: f64, from_end: bool) -> Result<bool> {
+    fn locate_last_book_entry(&self, serial: f64, total: f64) -> Result<usize> {
+        let [wheel_x, wheel_y] = BOOK_WHEEL_POINT;
+        for attempt in 0..=4 {
+            if attempt > 0 {
+                self.action(Op::Scroll, &[-100., wheel_x, wheel_y])?;
+                self.action(Op::Sleep, &[0.45])?;
+            }
+            for _ in 0..if attempt == 0 { 1 } else { 8 } {
+                let count = self.scalar(Op::ReadProceedRows, &[])? as usize;
+                if count >= 2 && self.scalar(Op::BookAtTop, &[2.])? == 1. {
+                    self.action(Op::StoreBookRows, &[])?;
+                    self.action(Op::Sleep, &[0.3])?;
+                    let observed = self.scalar(Op::ReadProceedRows, &[])? as usize;
+                    if observed == count
+                        && self.scalar(Op::BookAtTop, &[2.])? == 1.
+                        && self.book_page_same(count)?
+                    {
+                        return Ok(count - 1);
+                    }
+                } else if attempt != 0 {
+                    self.action(Op::Sleep, &[0.25])?;
+                }
+            }
+        }
+        self.action(Op::BookSelectionFailure, &[serial, total, 3.])?;
+        Err(HOST_ERROR)
+    }
+    fn select_entry(&self, serial: f64, total: f64, mode: f64) -> Result<bool> {
+        let from_end = mode == 1.;
         let selected = Cell::new(0);
         self.retry(2., || {
-            selected.set(self.locate_book_entry(serial, total, from_end)?);
+            let index = if mode == 2. {
+                self.locate_last_book_entry(serial, total)?
+            } else {
+                self.locate_book_entry(serial, total, from_end)?
+            };
+            selected.set(index);
             Ok(())
         })?;
         let index = selected.get();
-        self.action(
-            Op::ClickProceedRow,
-            &[index as f64, 0.6, if from_end { -serial } else { serial }],
-        )?;
+        self.action(Op::StoreBookRows, &[])?;
+        let click = [index as f64, 0.6, if from_end { -serial } else { serial }];
         let confirmed = Cell::new(false);
-        if !self.observe(
+        let wait_for_entry = || self.observe(
             || {
                 if self.flag(Op::FindNextInterface, &[])? {
                     return Ok(true);
@@ -703,7 +734,21 @@ impl Host {
             },
             10.,
             0.5,
-        )? {
+        );
+        self.action(Op::ClickProceedRow, &click)?;
+        if !wait_for_entry()? {
+            // A missed click leaves the same list visible. Never retry across
+            // a changed list, an intervening dialog, or a confirmed warning.
+            if !confirmed.get() && self.flag(Op::BookEntryStillVisible, &[index as f64])? {
+                self.action(Op::Sleep, &[0.25])?;
+                if self.flag(Op::BookEntryStillVisible, &[index as f64])? {
+                    self.action(Op::ClickProceedRow, &click)?;
+                    if wait_for_entry()? {
+                        return self.flag(Op::NextIsTeamClose, &[]);
+                    }
+                }
+            }
+            self.action(Op::BookEntryTransitionFailure, &[index as f64])?;
             self.fail(20.)?;
         }
         self.flag(Op::NextIsTeamClose, &[])
@@ -741,10 +786,7 @@ impl Host {
             Method::Heal => self.heal()?,
             Method::Travel => self.wait_travel()?,
             Method::StartChallenge => self.start_challenge()?,
-            Method::SelectEntry => {
-                value =
-                    self.select_entry(a[0], a[1], a.get(2).is_some_and(|v| *v != 0.))? as u8 as f64
-            }
+            Method::SelectEntry => value = self.select_entry(a[0], a[1], a[2])? as u8 as f64,
             _ => return Err(INVALID_ACTION),
         }
         Ok([value, 0., 0.])

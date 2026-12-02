@@ -160,18 +160,21 @@ impl Host {
                 if need_find && !dropped {
                     dropped = self.flag(Op::NestFindEcho, &[30.])?;
                     if !dropped && !team {
-                        self.action(Op::NavPrepareBook, &[30.])?;
-                        self.action(Op::OpenBossBook, &[])?;
-                        self.nest_tab(self.scalar(Op::NestTargetTab, &[])?)?;
-                        self.action(Op::Sleep, &[1.])?;
-                        self.action(Op::ClickNestTarget, &[2.])?;
-                        if self.wait_for(|| self.flag(Op::FindNestTravelProbe, &[]), 5.)?
-                            && self.nest_travel()?
-                        {
-                            self.action(Op::Sleep, &[2.])?;
-                            self.action(Op::NestRunForward, &[2.])?;
-                            dropped =
-                                self.nest_walk_echo()? || self.flag(Op::NestFindEcho, &[30.])?;
+                        let tab = self.scalar(Op::NestTargetTab, &[])?;
+                        if tab >= 0. {
+                            self.action(Op::NavPrepareBook, &[30.])?;
+                            self.action(Op::OpenBossBook, &[])?;
+                            self.nest_tab(tab)?;
+                            self.action(Op::Sleep, &[1.])?;
+                            self.action(Op::ClickNestTarget, &[2.])?;
+                            if self.wait_for(|| self.flag(Op::FindNestTravelProbe, &[]), 5.)?
+                                && self.nest_travel()?
+                            {
+                                self.action(Op::Sleep, &[2.])?;
+                                self.action(Op::NestRunForward, &[2.])?;
+                                dropped =
+                                    self.nest_walk_echo()? || self.flag(Op::NestFindEcho, &[30.])?;
+                            }
                         }
                     }
                 }

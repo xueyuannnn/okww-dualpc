@@ -9,7 +9,8 @@ class ScriptDisabled final : public std::runtime_error {
 QJsonObject scriptManage(const QString &root, const QString &data, QJsonObject request);
 QJsonArray scriptCatalog(const QString &data);
 class CombatSession;
-int runCultivationActivity(TaskContext &context, CombatSession &combat, const QString &root,
+class EchoDetector;
+int runCultivationActivity(TaskContext &context, CombatSession &combat, EchoDetector &detector, const QString &root,
                            const QString &data, std::optional<int> dailyBudget = {});
 QString recordedScript(const QJsonArray &events, QString name = "RecordedTask");
 class ScriptRuntime {
@@ -31,6 +32,7 @@ class ScriptRuntime {
 
   public:
     std::function<bool(const QString &)> builtin;
+    std::function<bool(const QJsonObject &)> activityBuiltin;
     ScriptRuntime(TaskContext &context, QString root, QString data, bool activityOnly = false)
         : c_(context), root_(std::move(root)), data_(std::move(data)), activityOnly_(activityOnly) {}
     ~ScriptRuntime() { stop(); }

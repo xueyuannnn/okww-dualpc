@@ -40,15 +40,14 @@ void DomainFarm::enter(DomainKind kind, const QJsonObject &config) {
     } else if (kind == DomainKind::Forgery) {
         navigation_.bookCategory("ningsu");
         navigation_.selectBookEntry(config["Which Forgery Challenge to Farm"].toInt(1), 20, {5, 5, 5, 5});
-        c_.clickRelative(.891, .910, 1);
     } else {
         navigation_.bookCategory("moni");
         const auto selection = config["Material Selection"].toString("Shell Credit");
         const int index = selection == "Resonator EXP" ? 0 : selection == "Weapon EXP" ? 1 : 2;
         c_.clickRelative(.973, .8806, 1);
         c_.clickRelative(.898, .533 + index * .14, 1);
-        c_.clickRelative(.93, .90, 1);
     }
+    // The host handles the single-player prompt before starting the challenge.
     navigation_.startChallenge();
     navigation_.waitTeam(kind == DomainKind::Tacet ? 120 : 100);
     c_.sleep(1);

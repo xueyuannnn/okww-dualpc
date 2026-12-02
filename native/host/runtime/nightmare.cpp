@@ -409,6 +409,11 @@ bool NightmareFarm::walkEcho() { return rustRun(int(rust::WorkflowMethod::NestWa
 void NightmareFarm::fight(const NestTarget &target) {
     rustRun(int(rust::WorkflowMethod::NestFight), {}, {}, &target);
 }
+void NightmareFarm::fightSelected(QPointF point, const QString &name) {
+    TaskScope scope(c_, "NightmareNestTask");
+    // This row belongs to the cultivation page, not a standard F2 nest tab.
+    fight({point, name, -1});
+}
 bool NightmareFarm::run(bool captureOnly, const QJsonObject &supplied) {
     return rustRun(int(rust::WorkflowMethod::NestRun), {double(captureOnly)}, supplied)[0] != 0;
 }

@@ -46,9 +46,14 @@ bool TaskContext::canBackToWorld() {
         return true;
     if (inTeam())
         return false;
-    return findAny({"gray_book_quest", "gray_book_all_monsters", "gray_book_boss",
+    if (findAny({"gray_book_quest", "gray_book_all_monsters", "gray_book_boss",
         "gray_book_weekly", "esc_setting", "team_close", "btn_dialog_close", "map_my_location"},
-        {.threshold = .82, .grayscale = true, .blurSigma = .6}).has_value();
+        {.threshold = .82, .grayscale = true, .blurSigma = .6}))
+        return true;
+    // A full-height domain marker panel can cover the normal map controls.
+    return find("gray_teleport", {.threshold = .89}).has_value() &&
+        matchingText(text(.675, .370, .90, .445, .72),
+            "^(?:[结結]晶波片消耗|(?:Waveplates?\\s+Cost|Waveplates?\\s+Required))$").has_value();
 }
 PartyHud TaskContext::party() {
     const bool local = streamedCapture && localDesktopGame;

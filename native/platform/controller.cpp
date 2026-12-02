@@ -3,6 +3,7 @@
 #include "controller_math_abi.hpp"
 #include "platform_workflow.hpp"
 #include "rust_core.hpp"
+#include "windows_compat.hpp"
 #include <ws2tcpip.h>
 namespace okww {
 static constexpr uint32_t CONNECT = 0xAF3C2828, MOVE = 0xAEDE7345, LEFT = 0x9823AE8D, RIGHT = 0x238D8212,
@@ -11,6 +12,127 @@ static constexpr uint32_t CONNECT = 0xAF3C2828, MOVE = 0xAEDE7345, LEFT = 0x9823
 static bool localDxgi(const Config &config) {
     return config.s("capture.source") == "desktop" && config.s("capture.local_backend") == "DXGI" &&
            config.s("capture.recognition_mode") == "local";
+}
+
+static HWND exactWindow(const QJsonObject &identity) {
+    const auto window = reinterpret_cast<HWND>(identity["hwnd"].toString().toULongLong());
+    DWORD process = 0;
+    if (!window || !GetWindowThreadProcessId(window, &process) ||
+        process != DWORD(identity["pid"].toInt()))
+        return nullptr;
+    return window;
+}
+
+QJsonObject Controller::originalTarget(const QString &launcher) const {
+    const auto identity = originalWindow_ ? originalWindow_() : originalGameWindow();
+    if (!exactWindow(identity) ||
+        (isGameLauncher(identity) && (launcher.isEmpty() || launcher != identity["hwnd"].toString())) ||
+        (!launcher.isEmpty() && launcher != identity["hwnd"].toString()))
+        throw LocalInputBlocked("等待已识别的鸣潮游戏窗口");
+    return identity;
+}
+
+void Controller::windowInput(const INPUT &input, bool releasing, const QString &launcher,
+                             std::optional<QPoint> point) {
+    constexpr DWORD mouseDown = MOUSEEVENTF_LEFTDOWN | MOUSEEVENTF_RIGHTDOWN | MOUSEEVENTF_MIDDLEDOWN | MOUSEEVENTF_XDOWN;
+    constexpr DWORD mouseUp = MOUSEEVENTF_LEFTUP | MOUSEEVENTF_RIGHTUP | MOUSEEVENTF_MIDDLEUP | MOUSEEVENTF_XUP;
+    if (!connected_) fail("PostMessage 未连接");
+    const bool keyboard = input.type == INPUT_KEYBOARD;
+    const DWORD flags = keyboard ? input.ki.dwFlags : input.mi.dwFlags;
+    const bool button = !keyboard && (flags & (mouseDown | mouseUp));
+    const bool pressed = keyboard ? !(flags & KEYEVENTF_KEYUP) : bool(flags & mouseDown);
+    UINT virtualKey = 0;
+    int index = 0;
+    if (keyboard) {
+        virtualKey = input.ki.wVk;
+        if (!virtualKey) {
+            const UINT scan = input.ki.wScan | ((flags & KEYEVENTF_EXTENDEDKEY) ? 0xe000 : 0);
+            virtualKey = MapVirtualKeyW(scan, MAPVK_VSC_TO_VK_EX);
+        }
+        if (!virtualKey) fail("PostMessage 无法转换键码");
+        index = int(virtualKey);
+    } else if (button) {
+        if (flags & (MOUSEEVENTF_RIGHTDOWN | MOUSEEVENTF_RIGHTUP)) index = 1;
+        if (flags & (MOUSEEVENTF_MIDDLEDOWN | MOUSEEVENTF_MIDDLEUP)) index = 2;
+        if (flags & (MOUSEEVENTF_XDOWN | MOUSEEVENTF_XUP)) index = input.mi.mouseData == XBUTTON1 ? 3 : 4;
+    }
+    const auto code = std::pair(keyboard, index);
+    const auto held = messageDown_.find(code);
+    if (releasing && held == messageDown_.end()) return;
+    const auto identity = releasing ? held->second.first : originalTarget(launcher);
+    if (!releasing && held != messageDown_.end() && held->second.first != identity)
+        throw LocalInputBlocked("鸣潮窗口已切换，请等待输入释放");
+    const HWND window = exactWindow(identity);
+    if (!window) {
+        if (releasing) {
+            messageDown_.erase(held);
+            return;
+        }
+        throw LocalInputBlocked("等待鸣潮窗口恢复");
+    }
+    if (!releasing && button && !absoluteWindow_.isEmpty() && absoluteWindow_ != identity)
+        throw LocalInputBlocked("鸣潮窗口已切换，请等待重新定位");
+    const HWND foreground = GetForegroundWindow();
+    if (!releasing && (messageWindow_ != identity || messageForeground_ != foreground)) {
+        if (!PostMessageW(window, WM_ACTIVATE, WA_ACTIVE, 0))
+            fail("无法激活鸣潮窗口，请检查程序权限");
+        if (messageWindow_ != identity) messagePoint_ = {};
+        messageWindow_ = identity;
+        messageForeground_ = foreground;
+    }
+    if (!keyboard && !button && !point && !(flags & MOUSEEVENTF_WHEEL))
+        point = messagePoint_ + QPoint(input.mi.dx, input.mi.dy);
+    QPoint position = point.value_or(releasing && messageWindow_ != identity ? held->second.second : messagePoint_);
+    if (!keyboard && !releasing) {
+        RECT area{};
+        if (!GetClientRect(window, &area) || area.right <= 0 || area.bottom <= 0)
+            throw LocalInputBlocked("鸣潮窗口客户区暂不可用");
+        position.setX(std::clamp(position.x(), 0, int(area.right) - 1));
+        position.setY(std::clamp(position.y(), 0, int(area.bottom) - 1));
+        messagePoint_ = position;
+    }
+    UINT message;
+    WPARAM wparam;
+    LPARAM lparam;
+    if (keyboard) {
+        // Use a virtual-key message and retain the scan/extended flags.
+        message = pressed ? WM_KEYDOWN : WM_KEYUP;
+        wparam = virtualKey;
+        const UINT scan = input.ki.wScan ? input.ki.wScan : MapVirtualKeyW(virtualKey, MAPVK_VK_TO_VSC);
+        lparam = LPARAM(1u | ((scan & 255u) << 16) | ((flags & KEYEVENTF_EXTENDEDKEY) ? 1u << 24 : 0u) |
+                       (!pressed ? 3u << 30 : held != messageDown_.end() ? 1u << 30 : 0u));
+    } else {
+        static constexpr WORD masks[]{MK_LBUTTON, MK_RBUTTON, MK_MBUTTON, MK_XBUTTON1, MK_XBUTTON2};
+        WORD state = 0;
+        for (int i = 0; i < 5; ++i)
+            if ((buttons_ & (1 << i)) && !(button && releasing && i == index)) state |= masks[i];
+        if (modifiers_ & 0x11) state |= MK_CONTROL;
+        if (modifiers_ & 0x22) state |= MK_SHIFT;
+        wparam = state;
+        if (button) {
+            static constexpr UINT downs[]{WM_LBUTTONDOWN, WM_RBUTTONDOWN, WM_MBUTTONDOWN, WM_XBUTTONDOWN, WM_XBUTTONDOWN};
+            static constexpr UINT ups[]{WM_LBUTTONUP, WM_RBUTTONUP, WM_MBUTTONUP, WM_XBUTTONUP, WM_XBUTTONUP};
+            message = pressed ? downs[index] : ups[index];
+            if (index >= 3) wparam = MAKEWPARAM(state, input.mi.mouseData);
+        } else if (flags & MOUSEEVENTF_WHEEL) {
+            message = WM_MOUSEWHEEL;
+            wparam = MAKEWPARAM(state, input.mi.mouseData);
+            POINT screen{position.x(), position.y()};
+            if (!ClientToScreen(window, &screen)) throw LocalInputBlocked("无法转换鸣潮窗口坐标");
+            position = {screen.x, screen.y};
+        } else {
+            message = WM_MOUSEMOVE;
+        }
+        lparam = MAKELPARAM(position.x(), position.y());
+    }
+    const i64 began = nowNs();
+    if (!PostMessageW(window, message, wparam, lparam))
+        fail("PostMessage 投递失败，请检查窗口与程序权限");
+    noteLatency(began);
+    if (keyboard || button) {
+        if (pressed) messageDown_[code] = {identity, position};
+        else messageDown_.erase(code);
+    }
 }
 
 static void controllerProtocolFailure(int kind) {
@@ -167,7 +289,7 @@ struct ControllerProtocolSdk {
             value = {{"connected", c.connected_},
                      {"keyboard", true},
                      {"absolute", c.local()},
-                     {"protocol", c.cfg_.s("kmbox.protocol")},
+                     {"protocol", c.protocol()},
                      {"capability", c.capability_},
                      {"buttons", c.buttons_},
                      {"modifiers", c.modifiers_},
@@ -178,6 +300,7 @@ struct ControllerProtocolSdk {
                      {"transport_p50_ms", c.latencyMs_.empty() ? QJsonValue() : QJsonValue(c.latencyP50_)},
                      {"transport_p95_ms", c.latencyMs_.empty() ? QJsonValue() : QJsonValue(c.latencyP95_)},
                      {"transport_scope",
+                      c.backgroundInput() ? "Windows PostMessage queue; excludes application consumption" :
                       c.local() ? "Windows SendInput call; excludes application consumption"
                                 : "host send to matching protocol reply; excludes game/USB consumption"}};
             break;
@@ -236,19 +359,20 @@ struct ControllerLifecycleSdk {
             out[0] = c.cfg_.b("kmbox.dry_run");
             break;
         case rust::WorkflowOp::ControllerConnectTargetEnabled:
-            out[0] = c.cfg_.b("kmbox.target_enabled");
+            out[0] = !c.cfg_.originalLocal() && c.cfg_.b("kmbox.target_enabled");
             break;
         case rust::WorkflowOp::ControllerConnectCreateTarget:
             c.target_ = std::make_unique<DesktopTarget>(c.cfg_.get("kmbox.target").toObject());
             break;
         case rust::WorkflowOp::ControllerConnectDesktopSource:
-            out[0] = c.cfg_.s("capture.source") == "desktop";
+            out[0] = !c.cfg_.originalLocal() && c.cfg_.s("capture.source") == "desktop";
             break;
         case rust::WorkflowOp::ControllerConnectCreateCaptureTarget:
             c.captureTarget_ = std::make_unique<DesktopTarget>(desktopCaptureTarget(c.cfg_));
             break;
         case rust::WorkflowOp::ControllerConnectLocalCapability:
-            c.capability_ = "SendInput · 本机键盘与鼠标";
+            c.capability_ = c.backgroundInput() ? "PostMessage · 窗口键盘与鼠标" :
+                c.cfg_.originalLocal() ? "Pynput · 前台键盘与鼠标" : "SendInput · 本机键盘与鼠标";
             break;
         case rust::WorkflowOp::ControllerConnectMarkConnected:
             c.connected_ = true;
@@ -323,6 +447,10 @@ struct ControllerLifecycleSdk {
             break;
         case rust::WorkflowOp::ControllerLifecycleClearKeys:
             c.keys_.clear();
+            c.messageDown_.clear();
+            c.messageWindow_ = {};
+            c.absoluteWindow_ = {};
+            c.messageForeground_ = nullptr;
             break;
         case rust::WorkflowOp::ControllerReleaseMouse:
             c.mouse(MOVE);
@@ -440,10 +568,13 @@ struct ControllerInputSdk {
             c.mouse(MOVE, x, y);
             break;
         case rust::WorkflowOp::ControllerInputHasCaptureTarget:
-            out[0] = bool(c.captureTarget_);
+            out[0] = bool(c.captureTarget_) || (c.cfg_.originalLocal() && !c.cfg_.b("kmbox.dry_run"));
             break;
         case rust::WorkflowOp::ControllerInputCaptureRect:
-            rect = c.captureTarget_->rect();
+            if (c.cfg_.originalLocal())
+                rect = DesktopTarget(c.originalTarget(gameEntryWindow)).rect();
+            else
+                rect = c.captureTarget_->rect();
             break;
         case rust::WorkflowOp::ControllerInputHasTarget:
             out[0] = bool(c.target_);
@@ -537,7 +668,7 @@ struct ControllerInputSdk {
             break;
         case rust::WorkflowOp::ControllerInputHid:
             input = hidInput(code, down);
-            if (code >= 58 && code <= 69 && localDxgi(c.cfg_)) {
+            if (code >= 58 && code <= 69 && localDxgi(c.cfg_) && !c.backgroundInput()) {
                 input.ki.wVk = WORD(VK_F1 + code - 58);
                 input.ki.wScan = 0;
                 input.ki.dwFlags &= ~KEYEVENTF_SCANCODE;
@@ -591,6 +722,20 @@ void Controller::move(int x, int y) {
 void Controller::absolute(int x, int y, int width, int height, const QString &gameEntryWindow) {
     std::lock_guard lock(mutex_);
     if (browser_) { if (!cfg_.b("kmbox.dry_run")) browser_->move(x, y, width, height); return; }
+    if (backgroundInput() && !cfg_.b("kmbox.dry_run")) {
+        const auto identity = originalTarget(gameEntryWindow);
+        const auto area = DesktopTarget(identity).rect().size();
+        std::array<int32_t, 2> point{};
+        if (x < 0 || y < 0 || x >= width || y >= height ||
+            !rust::okww_rs_controller_map_point(x, y, width, height, 0, 0, area.width(), area.height(), point.data()))
+            fail("鼠标位置超出鸣潮窗口");
+        INPUT input{};
+        input.type = INPUT_MOUSE;
+        input.mi.dwFlags = MOUSEEVENTF_MOVE;
+        absoluteWindow_ = identity;
+        windowInput(input, false, gameEntryWindow, QPoint(point[0], point[1]));
+        return;
+    }
     ControllerInputSdk sdk{*this};
     sdk.x = x;
     sdk.y = y;
@@ -767,6 +912,11 @@ struct ControllerLocalSdk {
                 c.target_->rect();
             break;
         case rust::WorkflowOp::ControllerLocalTargetForeground:
+            if (c.cfg_.originalLocal() && !c.localEnvironment_) {
+                const auto identity = c.originalTarget(gameEntryWindow);
+                out[0] = exactWindow(identity) == GetAncestor(GetForegroundWindow(), GA_ROOT);
+                break;
+            }
             if (requiresGameForeground() && !gameEntryWindow.isEmpty()) {
                 out[0] = isGameLauncher(c.lastLocalEnvironment_) &&
                          gameEntryWindow == c.lastLocalEnvironment_["hwnd"].toString() &&
@@ -776,6 +926,8 @@ struct ControllerLocalSdk {
             out[0] = c.target_ ? c.target_->foreground() : gameForeground();
             break;
         case rust::WorkflowOp::ControllerLocalTargetError:
+            if (c.cfg_.originalLocal())
+                throw LocalInputBlocked("Pynput 需要鸣潮窗口处于前台");
             if (requiresGameForeground() && !gameEntryWindow.isEmpty())
                 throw LocalInputBlocked("等待识别到「进入游戏」的鸣潮启动器回到前台");
             if (!c.target_)
@@ -819,6 +971,10 @@ struct ControllerLocalSdk {
     }
 };
 void Controller::localSend(std::vector<INPUT> inputs, bool releasing, const QString &gameEntryWindow) {
+    if (backgroundInput() && !cfg_.b("kmbox.dry_run")) {
+        for (const auto &input : inputs) windowInput(input, releasing, gameEntryWindow);
+        return;
+    }
     ControllerLocalSdk sdk{*this, inputs, releasing, gameEntryWindow};
     rust::platformWorkflowRun(rust::WorkflowMethod::ControllerLocalSend, {}, sdk);
 }

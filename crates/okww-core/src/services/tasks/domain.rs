@@ -25,14 +25,12 @@ impl Host {
             self.action(Op::NavCategory, &[1.])?;
             let serial = self.scalar(Op::FarmEntrySerial, &[1.])?;
             self.action(Op::NavFarmEntry, &[1., serial])?;
-            self.action(Op::ClickRelative, &[0.891, 0.910, 1.])?;
         } else {
             self.action(Op::NavCategory, &[2.])?;
             let index = self.scalar(Op::MaterialKind, &[])?;
             self.action(Op::NavFarmEntry, &[2., 3. - index])?;
-            self.action(Op::ClickRelative, &[0.93, 0.90, 1.])?;
         }
-        self.action(Op::NavStartChallenge, &[])?;
+        self.action(Op::NavStartChallenge, &[kind])?;
         self.action(Op::NavWaitTeam, &[if kind == 0. { 120. } else { 100. }])?;
         self.action(Op::Sleep, &[1.])
     }

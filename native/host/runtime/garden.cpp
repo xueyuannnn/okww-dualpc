@@ -276,7 +276,7 @@ bool Garden::maximizeSpeed() {
                })[0] != 0;
 }
 bool Garden::remoteImage() const {
-    return c_.streamedCapture && !c_.localDesktopGame && c_.streamedImage();
+    return c_.streamedImage();
 }
 std::optional<Match> Garden::matchRemoteControl(const QString &name) {
     const auto box = c_.templates.box(name, {c_.frame.cols, c_.frame.rows});

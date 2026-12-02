@@ -18,42 +18,49 @@
     if (teleportEnabled())
         teleport();
     int count = 0, recoveries = 0, travelRetries = 0;
+    bool restartRequired = false;
     while (count < total) {
         try {
             checkRealm(60);
-            interactions();
-            if (justEntered_)
-                justEntered_ = false;
-            else if (!combat_.active()) {
-                if (realm_ && !navigation_.inWorld()) {
-                    restartBossDomain(c_);
-                    c_.sleep(.1);
-                } else {
-                    if (treasure_)
-                        c_.wait(
-                            [&] {
-                                return bool(world_.treasure()) || combat_.active() || bool(findInteract(c_));
-                            },
-                            5);
-                    if (!combat_.active()) {
-                        if (treasureRestart()) {
-                            treasure_ = true;
-                            if (teleportEnabled() && realm_)
-                                enterFromF();
-                            else
+            if (restartRequired) {
+                restartBossDomain(c_);
+                restartRequired = false;
+            } else {
+                interactions();
+                if (justEntered_)
+                    justEntered_ = false;
+                else if (!combat_.active()) {
+                    if (realm_ && !navigation_.inWorld()) {
+                        restartBossDomain(c_);
+                        c_.sleep(.1);
+                    } else {
+                        if (treasure_)
+                            c_.wait(
+                                [&] {
+                                    return bool(world_.treasure()) || combat_.active() || bool(findInteract(c_));
+                                },
+                                5);
+                        if (!combat_.active()) {
+                            if (treasureRestart()) {
+                                treasure_ = true;
+                                if (teleportEnabled() && realm_)
+                                    enterFromF();
+                                else
+                                    scrollInteract();
+                            } else {
                                 scrollInteract();
-                        } else
-                            scrollInteract();
+                            }
+                        }
                     }
                 }
-            }
-            if (!realm_ && !treasure_ && !combat_.active()) {
-                if (!world_.followBossMinimap()) {
-                    nearestBoss();
-                    c_.sleep(.5);
-                    seekCombat(12, true, true);
+                if (!realm_ && !treasure_ && !combat_.active()) {
+                    if (!world_.followBossMinimap()) {
+                        nearestBoss();
+                        c_.sleep(.5);
+                        seekCombat(12, true, true);
+                    }
+                    treasureHunt();
                 }
-                treasureHunt();
             }
             c_.sleep(wait_);
             recognizeBoss();
@@ -111,6 +118,7 @@
             }
             ++count;
             ++totalCompleted_;
+            restartRequired = domainRound && !material && count < total;
             if (enhanced_)
                 recoveries = 0;
             travelRetries = 0;
@@ -118,7 +126,7 @@
                 c_.info("本副本轮数", QString("%1/%2").arg(count).arg(total));
                 c_.info("声骸数量", QString::number(drops_));
             }
-            if ((count < total || !domainRound) && !bypassWait_)
+            if ((!domainRound || (material && count < total)) && !bypassWait_)
                 c_.wait([&] { return combat_.active(); }, dropped && !treasure_ ? 5 : 1);
         } catch (const Cancelled &) {
             throw;
@@ -127,10 +135,12 @@
                 throw;
             entryAtHeal_ = true;
             teleport();
+            restartRequired = false;
         } catch (const NavigationFailure &) {
             if (!teleportEnabled() || walkResult_ != "combat" || ++travelRetries > 3)
                 throw;
             teleport();
+            restartRequired = false;
         }
     }
     if (material)

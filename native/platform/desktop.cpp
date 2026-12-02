@@ -855,6 +855,29 @@ bool isGameLauncher(const QJsonObject &environment) {
            (title == "鸣潮" || title == "鳴潮" || title.compare("Wuthering Waves", Qt::CaseInsensitive) == 0);
 }
 
+QJsonObject originalGameWindow() {
+    QJsonObject launcher;
+    QJsonObject game;
+    const auto foreground = GetAncestor(GetForegroundWindow(), GA_ROOT);
+    for (const auto value : desktopTargets(true)) {
+        const auto candidate = value.toObject();
+        const auto name = QFileInfo(candidate["exe"].toString()).fileName();
+        const auto window = reinterpret_cast<HWND>(candidate["hwnd"].toString().toULongLong());
+        if (IsIconic(window))
+            continue;
+        if (candidate["class"] == "UnrealWindow" &&
+            name.compare("Client-Win64-Shipping.exe", Qt::CaseInsensitive) == 0) {
+            if (window == foreground)
+                return candidate;
+            if (game.isEmpty())
+                game = candidate;
+        } else if (isGameLauncher(candidate) && (launcher.isEmpty() || window == foreground)) {
+            launcher = candidate;
+        }
+    }
+    return game.isEmpty() ? launcher : game;
+}
+
 struct PhysicalKeysSdk {
     PhysicalKeys &p;
     MSG message{};

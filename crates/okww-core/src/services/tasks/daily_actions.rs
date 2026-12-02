@@ -124,9 +124,65 @@ impl DailyPage<'_> {
         let value = self.read()?;
         self.collect(value)
     }
-    fn scan(&mut self, steps: f64, value: &mut Progress) -> Result {
-        self.host.action(Op::ScrollDailyPage, &[steps])?;
-        self.host.action(Op::Sleep, &[0.5])?;
+    fn scan_earned_objectives(&mut self, value: &mut Progress) -> Result {
+        if self.host.scalar(Op::DailyListCheckedAtPoints, &[])? == f64::from(value.points) {
+            return Ok(());
+        }
+        let [start, size, _] = self.host.call(Op::DailyListThumb, &[])?;
+        if start < 0. || size <= 0. || size >= 0.99 {
+            return Ok(());
+        }
+        let mut position = start;
+        let mut height = size;
+        let mut moved = false;
+        let mut reached_bottom = false;
+        for stop in 0..24 {
+            // Start at the first row even when the guide remembers a middle page.
+            // Keep overlapping rows so a clipped button is fully visible at least once.
+            let target = if stop == 0 && position > 0.008 {
+                0.
+            } else {
+                (position + height * 0.70).min(1. - height)
+            };
+            if (target - position).abs() <= 0.008 {
+                reached_bottom = position + height >= 0.985;
+                break;
+            }
+            if self.host.scalar(Op::MoveDailyListThumb, &[target])? < 0. {
+                break;
+            }
+            moved = true;
+            self.host.action(Op::Sleep, &[0.5])?;
+            self.collect_page(value)?;
+            let [next, next_height, _] = self.host.call(Op::DailyListThumb, &[])?;
+            if next < 0. || next_height <= 0. || (next - target).abs() > 0.055 {
+                break;
+            }
+            position = next;
+            height = next_height;
+            if position + height >= 0.985 {
+                reached_bottom = true;
+                break;
+            }
+        }
+        if moved {
+            // A fresh frame is required before touching the narrow rail again.
+            let [last, _, _] = self.host.call(Op::DailyListThumb, &[])?;
+            if last >= 0. && (last - start).abs() > 0.008 {
+                self.host.scalar(Op::MoveDailyListThumb, &[start])?;
+                self.host.action(Op::Sleep, &[0.5])?;
+                let restored = self.read()?;
+                value.points = restored.points;
+                let [actual, _, _] = self.host.call(Op::DailyListThumb, &[])?;
+                reached_bottom &= actual >= 0. && (actual - start).abs() <= 0.008;
+            }
+        }
+        if reached_bottom {
+            self.host.action(Op::StoreDailyListCheckedAtPoints, &[f64::from(value.points)])?;
+        }
+        Ok(())
+    }
+    fn collect_page(&mut self, value: &mut Progress) -> Result {
         let next = self.read_collect()?;
         self.host.action(Op::AppendDailyObjectivePage, &[])?;
         if next.stamina.is_some() {
@@ -137,6 +193,11 @@ impl DailyPage<'_> {
         }
         value.points = next.points;
         Ok(())
+    }
+    fn scan(&mut self, steps: f64, value: &mut Progress) -> Result {
+        self.host.action(Op::ScrollDailyPage, &[steps])?;
+        self.host.action(Op::Sleep, &[0.5])?;
+        self.collect_page(value)
     }
 }
 impl Host {
@@ -170,6 +231,9 @@ impl Host {
         }
         let mut value = page.read_collect()?;
         self.action(Op::BeginDailyObjectivePages, &[])?;
+        if collect && value.ready() {
+            page.scan_earned_objectives(&mut value)?;
+        }
         if !value.ready() && value.stamina.is_none() {
             page.scan(24., &mut value)?;
         }

@@ -6,15 +6,19 @@
 namespace okww::runtime {
 namespace {
 constexpr double lastActionCenterX = .95;
-bool thumbContinuesToBottom(const cv::Mat &frame, const QRect &thumb, int bottom) {
+bool thumbContinuesToBottom(const cv::Mat &frame, const QRect &thumb, int bottom, bool tacetTail) {
     const auto scale = frame.cols / 1920.;
     const int center = thumb.center().x();
     const int flank = std::max(2, qRound(6 * scale));
     const int resume = thumb.bottom() + 1;
     const int length = bottom - resume + 1;
+    // On the Tacet list the overlay can cover more than half of the thumb.
+    // A shorter bright segment is useful only if the full outline is still visible.
+    const double minimumBrightHeight = tacetTail ? .05 : .07;
     if (center - flank < 0 || center + flank >= frame.cols || bottom >= frame.rows ||
         length <= 0 || length > frame.rows * .085 ||
-        thumb.height() < frame.rows * .07 || thumb.width() > qRound(9 * scale))
+        thumb.height() < frame.rows * minimumBrightHeight || thumb.width() > qRound(9 * scale) ||
+        (tacetTail && bottom - thumb.top() + 1 < frame.rows * .12))
         return false;
     const auto lightness = [](const cv::Vec3b &pixel) {
         return (int(pixel[0]) + pixel[1] + pixel[2]) / 3;
@@ -138,7 +142,7 @@ double bookRowSimilarity(const BookRow &a,const BookRow &b,bool stationary) {
     }
     return visual;
 }
-int bookListBoundary(TaskContext &c, bool bottom) {
+int bookListBoundary(TaskContext &c, bool bottom, bool tacetTail) {
     const auto bars=colorRectangles(c.frame,{{190,190,190},{255,255,255}},
         std::max(1.,c.frame.cols*3./2560),std::max(3.,c.frame.rows*8./1440),-1,
         gameBox(c.frame,.968,.188,.980,.884),.75);
@@ -147,11 +151,11 @@ int bookListBoundary(TaskContext &c, bool bottom) {
         return a.box.height() < b.box.height();
     });
     if (bottom) {
-        const auto end = int(std::ceil(c.frame.rows * .864));
+        const auto end = int(std::ceil(c.frame.rows * (tacetTail ? .877 : .864)));
         // A streaming statistics overlay can dim the end of the thumb without
         // hiding its continuous narrow outline.
         return thumb->box.bottom() >= end ||
-            (c.streamedImage() && thumbContinuesToBottom(c.frame, thumb->box, end));
+            (c.streamedImage() && thumbContinuesToBottom(c.frame, thumb->box, end, tacetTail));
     }
     // Some categories start below the World Level selector, near 25% of the
     // screen. Accept that top only when the fixed selector is visible.

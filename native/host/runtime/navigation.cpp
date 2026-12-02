@@ -68,7 +68,7 @@ std::optional<TextLine> challengeButtonText(TaskContext &context) {
     const QString challenge = "^(?:开启挑战|开始挑战|開啟挑戰|開始挑戰|Start\\s*Challenge)$";
     if (auto label = matchingText(context.text(.64, .82, .99, .98), challenge))
         return label;
-    if (!context.streamedCapture || !context.streamedImage())
+    if (!context.streamedImage())
         return {};
 
     // Exclude stream statistics at the right edge and keep the adjacent team button as a second cue.
@@ -83,6 +83,20 @@ std::optional<TextLine> challengeButtonText(TaskContext &context) {
         std::abs(label->center().y() - quickSetup->center().y()) <= context.frame.rows * .035)
         return label;
     return {};
+}
+
+std::optional<TextLine> soloDomainButton(TaskContext &c) {
+    const auto footer = c.text(.62, .88, .97, .96, .72);
+    const auto solo = matchingText(footer,
+        "^(?:单人挑[战戰]|單人挑[战戰]|Solo\\s*Challenge|Single[- ]?Player\\s*Challenge)$");
+    const auto multiplayer = matchingText(footer,
+        "^(?:多人匹配|Co[- ]?op|Matchmaking|Multiplayer\\s*(?:Match(?:ing)?|Challenge)?)$");
+    if (!solo || !multiplayer || solo->center().x() <= multiplayer->center().x() ||
+        std::abs(solo->center().y() - multiplayer->center().y()) > c.frame.rows * .025)
+        return {};
+    if (!gameBox(c.frame, .79, .88, .97, .96).contains(solo->center().toPoint()))
+        return {};
+    return solo;
 }
 
 [[noreturn]] void navigationError(int reason, const QString &name = {}) {
@@ -681,7 +695,7 @@ struct NavigationBridge {
                     break;
                 }
                 case rust::WorkflowOp::BookAtTop:
-                    out[0]=bookListBoundary(c,a[0]!=0.);
+                    out[0]=bookListBoundary(c,a[0]!=0.,a[0]==2.);
                     break;
                 case rust::WorkflowOp::StoreBookRows:
                     previousBookRows=bookRows;
@@ -705,7 +719,9 @@ struct NavigationBridge {
                             {"identity",bookRowSimilarity(previousRow,row)}});
                         comparisons.append(scores);
                     }
-                    const QString reason=int(a[2])==0 ? "列表复位后未稳定" : int(a[2])==2 ? "滚动前后未确认重叠行" : "目标行未稳定";
+                    const QStringList reasons{"列表复位后未稳定", "目标行未稳定",
+                                              "滚动前后未确认重叠行", "未确认无音区列表已滚动到底"};
+                    const auto reason = reasons.at(int(a[2]));
                     if(c.diagnostic)c.diagnostic("索拉指南选行未确认",{{"requested_index",a[0]},
                         {"total",a[1]},{"rows",observed},{"reason",a[2]},
                         {"reason_text",reason},{"observations",bookObservations},{"comparisons",comparisons}});
@@ -716,9 +732,46 @@ struct NavigationBridge {
                     break;
                 }
                 case rust::WorkflowOp::ClickProceedRow: {
-                    if(c.info)c.info("目标副本",QString(a[2]<0 ? "索拉指南末尾第 %1 项 · %2" : "索拉指南第 %1 项 · %2")
-                        .arg(int(std::abs(a[2]))).arg(bookRows.at(int(a[0])).title));
-                    c.click(rows.at(int(a[0])), a[1]);
+                    const auto &row = bookRows.at(int(a[0]));
+                    const auto button = row.button.center().toPoint();
+                    if (c.info)
+                        c.info("目标副本", QString(a[2] < 0 ? "索拉指南末尾第 %1 项 · %2（%3, %4）"
+                                                          : "索拉指南第 %1 项 · %2（%3, %4）")
+                                                .arg(int(std::abs(a[2]))).arg(row.title)
+                                                .arg(button.x()).arg(button.y()));
+                    c.click(row.button, a[1]);
+                    break;
+                }
+                case rust::WorkflowOp::BookEntryStillVisible: {
+                    c.refresh();
+                    const auto index = int(a[0]);
+                    if (!bookVisible() || index < 0 || index >= previousBookRows.size() ||
+                        (!expectedBookCategory.isEmpty() && !confirmedCategory(c.frame, expectedBookCategory)) ||
+                        c.findAny({"confirm_btn_hcenter_vcenter", "confirm_btn_highlight_hcenter_vcenter",
+                                   "cancel_button_hcenter_vcenter", "cancel_button_highlight_hcenter_vcenter"}) ||
+                        matchingText(c.text(.22, .46, .78, .69, .7),
+                                     "^(?:[确確][认認]|取消|Confirm|Cancel)$"))
+                        break;
+                    auto refreshed = readBookRows(c);
+                    if (refreshed.size() != previousBookRows.size()) break;
+                    for (qsizetype i = 0; i < refreshed.size(); ++i) {
+                        const auto displaced = refreshed.at(i).button.center() - previousBookRows.at(i).button.center();
+                        if (std::abs(displaced.y()) > c.frame.rows * .014 ||
+                            std::abs(displaced.x()) > c.frame.cols * .035 ||
+                            bookRowSimilarity(previousBookRows.at(i), refreshed.at(i), true) < .88)
+                            return;
+                    }
+                    bookRows = std::move(refreshed);
+                    out[0] = 1;
+                    break;
+                }
+                case rust::WorkflowOp::BookEntryTransitionFailure: {
+                    const auto &row = previousBookRows.at(int(a[0]));
+                    const auto point = row.button.center().toPoint();
+                    if (c.diagnostic)
+                        c.diagnostic("点击副本后未确认页面切换",
+                                     {{"title", row.title}, {"button", QJsonArray{point.x(), point.y()}},
+                                      {"selection_observations", bookObservations}});
                     break;
                 }
                 case rust::WorkflowOp::FindNextInterface: {
@@ -728,11 +781,13 @@ struct NavigationBridge {
                         break;
                     }
                     nextIsChallenge = c.find("team_start_challenge").has_value();
+                    if (!nextIsChallenge && !bookVisible())
+                        nextIsChallenge = soloDomainButton(c).has_value();
                     if (!nextIsChallenge && c.find("team_close")) {
                         nextIsChallenge = matchingText(c.text(.63, .85, .96, .96, .65),
                             "^(?:单人挑[战戰]|單人挑[战戰]|Solo\\s*Challenge|Single[- ]?Player\\s*Challenge)$").has_value();
                     }
-                    if (!nextIsChallenge && c.streamedCapture && c.streamedImage() &&
+                    if (!nextIsChallenge && c.streamedImage() &&
                         matchingText(c.text(.025, .035, .14, .125, .65),
                                      "^(?:[队隊]伍|Team)\\s*[0-9]+$")) {
                         nextIsChallenge = challengeButtonText(c).has_value();
@@ -924,10 +979,45 @@ void Navigation::startChallenge() {
     NavigationBridge b{c_};
     b.run(rust::WorkflowMethod::StartChallenge);
 }
+
+void Navigation::selectSoloDomain() {
+    const auto teamReady = [&] {
+        return matchingText(c_.text(.025, .035, .18, .10, .68),
+                            "^(?:[队隊]伍|Team)\\s*[0-9]+$").has_value() &&
+               (c_.find("team_start_challenge").has_value() || challengeButtonText(c_).has_value());
+    };
+    for (int attempt = 0; attempt < 3; ++attempt) {
+        std::optional<TextLine> solo;
+        bool isTeam = false;
+        if (!observe([&] {
+                solo = soloDomainButton(c_);
+                isTeam = !solo && teamReady();
+                return solo.has_value() || isTeam;
+            }, 4., .15))
+            break;
+        if (isTeam) return;
+        c_.click(*solo, .6);
+        if (observe(teamReady, 4., .2)) return;
+        // Retry only after re-reading the two buttons in the same difficulty page.
+    }
+    if (c_.diagnostic)
+        c_.diagnostic("单人挑战未进入编队", {{"stage", "domain_solo"}});
+    throw NavigationFailure("单人挑战后未确认进入编队，已保留现场");
+}
 bool Navigation::selectBookEntry(int serial, int total, const QVector<int> &structure, bool fromEnd,
                                  const QString &expectedCategory) {
     NavigationBridge b{c_};
     b.structure = structure;
+    if (expectedCategory == "wuyin" && serial == total && serial > 0 && !fromEnd) {
+        c_.refresh();
+        if (matchingText(c_.text(.69, .125, .87, .195, .70),
+                         "^(?:合[鸣鳴][筛篩][选選]\\s*[/／]\\s*全部|(?:Sonata\\s*Filter\\s*[/／]\\s*)?All)$")) {
+            b.expectedBookCategory = guideCategorySample(c_, expectedCategory);
+            if (confirmedCategory(c_.frame, b.expectedBookCategory))
+                return b.run(rust::WorkflowMethod::SelectEntry, {double(serial), double(total), 2.})[0] != 0;
+            b.expectedBookCategory = {};
+        }
+    }
     if (c_.browserCapture && (expectedCategory == "zhange" || expectedCategory == "qiangdi")) {
         bookCategory(expectedCategory, .35);
         b.expectedBookCategory = guideCategorySample(c_, expectedCategory);

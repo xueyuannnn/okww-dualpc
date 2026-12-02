@@ -29,6 +29,7 @@ class Daily {
     QStringList failed_;
     QMap<QString, int> dailySpent_;
     int claimedAtPoints_ = -1;
+    int listCheckedAtPoints_ = -1;
     int extrasDone_ = 0, extrasTotal_ = 0;
     QJsonObject dailyObservation_;
     DailyProgress rustActions(int method, std::initializer_list<double> args);

@@ -339,6 +339,8 @@ Config Config::defaults() {
                                    {"move_interval", 0.002},
                                    {"position_settle", 0.12},
                                    {"ui_click_hold", 0.12}}},
+             {"original_pc", QJsonObject{{"capture", "WGC"}, {"input", "PostMessage"},
+                                          {"recognition_width", 1920}, {"recognition_height", 1080}} },
              {"game_language", "zh_CN"}}};
 }
 Config Config::load(const QString &p) {
@@ -361,6 +363,13 @@ void Config::save(const QString &p) const {
     CommonConfigSdk{*this, nullptr, &p}.run(rust::WorkflowMethod::CommonConfigSave);
 }
 QJsonValue Config::get(const QString &path) const {
+    if (path == "capture.crop" && originalLocal()) return QJsonValue();
+    if (path == "capture.output_width" && originalLocal())
+        return json["original_pc"].toObject().value("recognition_width").toInt(1920);
+    if (path == "capture.output_height" && originalLocal())
+        return json["original_pc"].toObject().value("recognition_height").toInt(1080);
+    if (path == "kmbox.position_settle" && originalLocal()) return .12;
+    if (path == "kmbox.ui_click_hold" && originalLocal()) return .12;
     CommonConfigSdk sdk{*this, nullptr, &path};
     sdk.value = QJsonValue(json);
     sdk.run(rust::WorkflowMethod::CommonConfigGet);
@@ -372,10 +381,28 @@ void Config::set(const QString &path, const QJsonValue &v) {
     sdk.run(rust::WorkflowMethod::CommonConfigSet);
 }
 void Config::validateCapture() const {
+    if (originalLocal()) {
+        const auto options = json["original_pc"].toObject();
+        const auto method = options["capture"].toString("WGC");
+        if (!QStringList{"WGC", "WGC_HDR", "BitBlt_RenderFull"}.contains(method))
+            fail("原版单机的截图方式无效");
+        const int width = n("capture.output_width"), height = n("capture.output_height");
+        if (width < 1280 || width > 8192 || height < 720 || height > 8192 ||
+            std::abs(width * 9 - height * 16) > 16)
+            fail("原版单机的识别分辨率须为 16:9，且至少 1280 × 720");
+        if (d("capture.stale_after") <= 0 || d("capture.stale_after") > 5)
+            fail("图像过期时间须大于 0 且不超过 5 秒");
+        return;
+    }
     CommonConfigSdk{*this}.run(rust::WorkflowMethod::CommonConfigValidateCapture);
 }
 void Config::validateBox() const {
     if (browserCloud()) return;
+    if (originalLocal()) {
+        if (!QStringList{"PostMessage", "Pynput"}.contains(json["original_pc"].toObject()["input"].toString("PostMessage")))
+            fail("原版单机的输入方式无效");
+        return;
+    }
     CommonConfigSdk{*this}.run(rust::WorkflowMethod::CommonConfigValidateBox);
 }
 QString formatName(PixelFormat f) {

@@ -1,6 +1,7 @@
 #include "scripts.hpp"
 #include "combat_session.hpp"
 #include "diagnostics.hpp"
+#include "nightmare.hpp"
 #include "workflow_abi.hpp"
 #include "workshop.hpp"
 namespace okww::runtime {
@@ -445,7 +446,7 @@ QJsonObject ScriptRuntime::rustScript(int method, QJsonObject request, QJsonObje
                 result = state;
                 break;
             case rust::WorkflowOp::ScriptHasBuiltin:
-                out[0] = bool(builtin);
+                out[0] = bool(builtin) || bool(activityBuiltin);
                 break;
             case rust::WorkflowOp::ScriptReadBuiltinTask:
                 task = request["task"].toString();
@@ -454,7 +455,7 @@ QJsonObject ScriptRuntime::rustScript(int method, QJsonObject request, QJsonObje
                 scope.emplace(c_, task);
                 break;
             case rust::WorkflowOp::ScriptInvokeBuiltin:
-                result = {{"handled", builtin(task)}};
+                result = {{"handled", activityBuiltin ? activityBuiltin(request) : builtin(task)}};
                 break;
             case rust::WorkflowOp::ScriptForwardInputRequest:
                 result = c_.input.workshopCommand(request);
@@ -617,7 +618,7 @@ QJsonObject ScriptRuntime::run(const QJsonObject &script, std::function<bool()> 
     enabled_ = std::move(enabled);
     return rustScript(int(rust::WorkflowMethod::ScriptRun), {}, script);
 }
-int runCultivationActivity(TaskContext &context, CombatSession &combat, const QString &root,
+int runCultivationActivity(TaskContext &context, CombatSession &combat, EchoDetector &detector, const QString &root,
                            const QString &data, std::optional<int> dailyBudget) {
     constexpr int claimCost = 60;
     QJsonObject config = context.profile.group("CultivationTask");
@@ -627,7 +628,17 @@ int runCultivationActivity(TaskContext &context, CombatSession &combat, const QS
     for (auto it = config.constBegin(); it != config.constEnd(); ++it)
         fields.append(QJsonObject{{"key", it.key()}, {"value", it.value()}});
     ScriptRuntime activity(context, root, data, true);
-    activity.builtin = [&](const QString &id) {
+    activity.activityBuiltin = [&](const QJsonObject &request) {
+        const auto id = request["task"].toString();
+        if (id == "CultivationNightmareNest" && !dailyBudget) {
+            const double x = request["x"].toDouble(-1), y = request["y"].toDouble(-1);
+            const auto name = request["name"].toString();
+            if (!name.endsWith("聚落") || !(x >= .82 && x <= .99 && y >= .12 && y <= .95))
+                fail("养成任务未确认聚落目标按钮");
+            NightmareFarm(context, combat, detector)
+                .fightSelected({x * context.frame.cols, y * context.frame.rows}, name);
+            return true;
+        }
         if (id != "CultivationTask")
             fail("养成任务请求了未知的战斗流程");
         try {

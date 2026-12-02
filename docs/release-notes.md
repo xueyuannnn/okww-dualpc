@@ -1,4 +1,107 @@
-# 0.2.0-beta.107
+# 0.2.0-beta.125
+
+[首次安装：下载固定环境包](https://github.com/xueyuannnn/okww-dualpc/releases/tag/environment-win10-11-x64-67a1e8aae098)
+
+- 第二索拉追踪「漂泊的终点」时，可从任务日志前往附近信标。到达后会显示与守岸人的距离，并提示交谈。
+
+## 0.2.0-beta.124
+
+[首次安装：下载固定环境包](https://github.com/xueyuannnn/okww-dualpc/releases/tag/environment-win10-11-x64-67a1e8aae098)
+
+- 养成目标选中声骸套装后，现在会从同一行进入对应无音区。目标在列表底部时也能正常挑战和领奖。
+
+## 0.2.0-beta.123
+
+[首次安装：下载固定环境包](https://github.com/xueyuannnn/okww-dualpc/releases/tag/environment-win10-11-x64-67a1e8aae098)
+
+- 养成目标刷技能材料时，选好队伍后会继续挑战，领奖后会核对对应材料的进度。
+- 养成目标里的残像聚落现在沿用独立聚落任务的战斗、拾取和退出流程。
+
+## 0.2.0-beta.122
+
+[首次安装：下载固定环境包](https://github.com/xueyuannnn/okww-dualpc/releases/tag/environment-win10-11-x64-67a1e8aae098)
+
+- 第二索拉可在结局阶段的保存提示处继续任务。
+
+## 0.2.0-beta.121
+
+[首次安装：下载固定环境包](https://github.com/xueyuannnn/okww-dualpc/releases/tag/environment-win10-11-x64-67a1e8aae098)
+
+- 第二索拉可从黑海岸提示页继续。回到活动大厅后检查奖励，并提示当前旅程的下一步。
+
+## 0.2.0-beta.120
+
+[首次安装：下载固定环境包](https://github.com/xueyuannnn/okww-dualpc/releases/tag/environment-win10-11-x64-67a1e8aae098)
+
+- 云·鸣潮同步 4C 重开恢复。启用自动传送时，重开失败会尝试返回同一副本，并保留已完成轮数。
+- 云·鸣潮同步编队按钮和周常乐园的压缩画面识别，等待特殊事件确认后再继续。
+
+## 0.2.0-beta.119
+
+[首次安装：下载固定环境包](https://github.com/xueyuannnn/okww-dualpc/releases/tag/environment-win10-11-x64-67a1e8aae098)
+
+- 修复第二索拉右侧剧情选项的 F 提示未被文字识别时，任务无法继续的问题。
+
+## 0.2.0-beta.118
+
+[首次安装：下载固定环境包](https://github.com/xueyuannnn/okww-dualpc/releases/tag/environment-win10-11-x64-67a1e8aae098)
+
+- 修复 4C 副本多轮刷取时，上一轮结束后可能跳过再次挑战的问题。
+
+## 0.2.0-beta.117
+
+[首次安装：下载固定环境包](https://github.com/xueyuannnn/okww-dualpc/releases/tag/environment-win10-11-x64-67a1e8aae098)
+
+- 修复 UU 模式下副本地图详情遮住常规地图控件时，任务无法返回大世界的问题。
+
+## 0.2.0-beta.116
+
+[首次安装：下载固定环境包](https://github.com/xueyuannnn/okww-dualpc/releases/tag/environment-win10-11-x64-67a1e8aae098)
+
+- 模拟领域和凝素领域按画面选择单人挑战，确认进入编队后再开打。
+- 修复 UU 统计浮层压暗滚动条后，无音区列表到底仍提示未确认的问题。
+
+## 0.2.0-beta.113
+
+[首次安装：下载固定环境包](https://github.com/xueyuannnn/okww-dualpc/releases/tag/environment-win10-11-x64-67a1e8aae098)
+
+- 原版单机自动定位鸣潮窗口，提供 WGC、WGC HDR 和 BitBlt 截图，以及 PostMessage、Pynput 前台输入。
+- 单机采集、识别分辨率和键鼠设置单独保存。
+- 包含 beta.112 的无音区末项选择修复。
+
+## 0.2.0-beta.112
+
+[首次安装：下载固定环境包](https://github.com/xueyuannnn/okww-dualpc/releases/tag/environment-win10-11-x64-67a1e8aae098)
+
+- 每日任务和无音区单独任务选择最后一项时，会先滑到底，等列表停稳后再进入副本。
+
+## 0.2.0-beta.111
+
+[首次安装：下载固定环境包](https://github.com/xueyuannnn/okww-dualpc/releases/tag/environment-win10-11-x64-67a1e8aae098)
+
+- 点击副本后若列表未切换，核对原分类和副本位置后重试一次。仍未进入时，诊断记录保留副本名称和按钮坐标。
+
+## 0.2.0-beta.110
+
+[首次安装：下载固定环境包](https://github.com/xueyuannnn/okww-dualpc/releases/tag/environment-win10-11-x64-67a1e8aae098)
+
+- 鼠标遮住「活跃度」页签时，每日任务也能通过下方奖励和目标列表认出页面。
+- 多账号日常只跑当前账号时，会确认已回到大世界再结束。
+
+## 0.2.0-beta.109
+
+[首次安装：下载固定环境包](https://github.com/xueyuannnn/okww-dualpc/releases/tag/environment-win10-11-x64-67a1e8aae098)
+
+- 每日活跃度达到 100 后也会翻页领取新完成的目标，核对后回到原来的列表位置。
+- 多账号日常只跑一个账号时，直接使用当前登录的账号。
+
+## 0.2.0-beta.108
+
+[首次安装：下载固定环境包](https://github.com/xueyuannnn/okww-dualpc/releases/tag/environment-win10-11-x64-67a1e8aae098)
+
+- 第二索拉遇到课程过场会等待播放，识别到倍速提示时按 Ctrl 加速。
+
+## 0.2.0-beta.107
 
 [首次安装：下载固定环境包](https://github.com/xueyuannnn/okww-dualpc/releases/tag/environment-win10-11-x64-67a1e8aae098)
 

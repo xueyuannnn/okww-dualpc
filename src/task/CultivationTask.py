@@ -3,7 +3,10 @@ import time
 import unicodedata
 from dataclasses import dataclass
 
+import cv2
+
 from dualpc.book_navigation import BOOK_WHEEL_POINT
+from dualpc.navigation import START_CHALLENGE
 from ok import CannotFindException, TaskDisabledException, WaitFailedException
 from src.task.BaseCombatTask import NotInCombatException
 from src.task.DomainTask import DomainTask
@@ -44,6 +47,12 @@ class MaterialRow:
 
 
 @dataclass
+class ClaimTarget:
+    character: str
+    icon: object
+
+
+@dataclass
 class EchoRow:
     kind: str  # 'tacet' or 'nightmare'
     name: str
@@ -74,9 +83,6 @@ class CultivationTask(NativeActivity, DomainTask):
     WEEKLY_MATERIAL = '技能升级材料'
     WEEKLY_PATTERN = re.compile(r'本周剩余可收取次数[:：]?(\d+)/\d+')
     CLAIM_COST_PATTERN = re.compile(r'领取奖励需消耗\s*(\d+)\s*点结晶波片')
-    REWARD_SLOT_Y = 0.526
-    REWARD_SLOT_SPACING = 0.0878
-    REWARD_SLOT_INDEX = 4
     COST = 60
     READ_ATTEMPTS = 3
     COMBAT_TIMEOUT = 600
@@ -311,18 +317,46 @@ class CultivationTask(NativeActivity, DomainTask):
                   if g.material_type == material_type and g.weekly_left is not None]
         return min(values) if values else 0
 
-    def consume_weekly(self, material_type):
-        if material_type != self.WEEKLY_MATERIAL:
-            return
-        for goal in self.goals:
-            if goal.material_type == material_type and goal.weekly_left is not None:
-                goal.weekly_left -= 1
-
     def find_material_challenge(self, row):
         buttons = [box for box in self.ocr(.82, row.y - .05, .96, row.y + .05)
                    if compact_text(box.name) in {'直接挑战', '直接挑戰', '单人挑战', '單人挑戰'}
                    and abs(box.center()[1] / self.height - row.y) < .05]
         return buttons[0] if len(buttons) == 1 else None
+
+    def challenge_screen(self, allow_details):
+        if start := self.find_one('team_start_challenge'):
+            return 'team', start
+        footer = self.ocr(.62, .87, .94, .96, threshold=.7)
+        starts = [box for box in footer if .76 <= box.center()[0] / self.width <= .94
+                  and START_CHALLENGE.fullmatch(compact_text(box.name))]
+        quick_team = [box for box in footer if .62 <= box.center()[0] / self.width < .76
+                      and compact_text(box.name) in {'快速编队', '快速編隊'}]
+        if len(starts) == len(quick_team) == 1:
+            if abs(starts[0].center()[1] - quick_team[0].center()[1]) <= .035 * self.height:
+                return 'team', starts[0]
+
+        if allow_details:
+            solo = [box for box in footer if .72 <= box.center()[0] / self.width <= .94
+                    and compact_text(box.name) in {'单人挑战', '單人挑戰'}]
+            if len(solo) == 1 and any(compact_text(box.name) in {'奖励预览', '獎勵預覽'}
+                                      for box in self.ocr(.62, .64, .80, .71, threshold=.7)):
+                return 'details', solo[0]
+        return None
+
+    def start_selected_challenge(self):
+        entry = self.wait_until(lambda: self.challenge_screen(allow_details=True), time_out=10)
+        if entry is None:
+            raise CultivationError('未确认副本详情或编队页面的挑战按钮。')
+        page, button = entry
+        if page == 'details':
+            self.click(button, after_sleep=1)
+            entry = self.wait_until(lambda: self.challenge_screen(allow_details=False), time_out=20)
+            if entry is None:
+                raise CultivationError(self.tr('Team page did not open. Stopped. Check the selected challenge.'))
+            button = entry[1]
+        self.click(button, after_sleep=1)
+        self.wait_click_skip_dialog_confirm()
+        self.wait_in_team_and_world(time_out=self.teleport_timeout)
 
     def enter_challenge(self, material_type):
         row = self.read_target_row(material_type)
@@ -334,16 +368,7 @@ class CultivationTask(NativeActivity, DomainTask):
         if button is None:
             raise CultivationError('未确认本行的挑战按钮，请检查培养目标。')
         self.click(button, after_sleep=1)
-        if not self.wait_feature('team_start_challenge', time_out=10, raise_if_not_found=False):
-            solo = [box for box in self.ocr(.67, .84, .94, .97)
-                    if compact_text(box.name) in {'单人挑战', '單人挑戰'}]
-            if len(solo) != 1:
-                raise CultivationError('未确认副本详情页的单人挑战按钮。')
-            self.click(solo[0], after_sleep=1)
-            if not self.wait_feature('team_start_challenge', time_out=20, raise_if_not_found=False):
-                raise CultivationError(self.tr('Team page did not open. Stopped. Check the selected challenge.'))
-        self.click_team_challenge()
-        self.wait_in_team_and_world(time_out=self.teleport_timeout)
+        self.start_selected_challenge()
 
     def fight(self):
         self._combat_deadline = time.monotonic() + self.COMBAT_TIMEOUT
@@ -432,43 +457,116 @@ class CultivationTask(NativeActivity, DomainTask):
                 self.tr('Claim result not confirmed. Stopped. Check the rewards before running again.'))
         return before
 
-    def read_reward_inventory(self, material_type):
-        names = {g.name for g in self.goals if g.material_type == material_type}
-        if len(names) != 1:
-            raise CultivationError(
-                self.tr('Unexpected cultivation material count. Stopped. Check the cultivation target.'))
-        boxes = self.ocr(0.12, 0.40, 0.89, 0.68)
-        slots = [b for b in boxes if re.fullmatch(r'[xX×]\d{1,7}', compact_text(b.name))]
-        if not 1 <= len(slots) <= 12:
-            raise CultivationError(self.tr('Rewards not recognized. Stopped. Check the reward screen.'))
-        # 目标材料固定在结算行第 5 格，只点这一格读取库存。
-        slot_x = 0.5 + (self.REWARD_SLOT_INDEX - (len(slots) - 1) / 2) * self.REWARD_SLOT_SPACING
-        self.click(slot_x, self.REWARD_SLOT_Y, name='奖励槽5', after_sleep=0.4)
-        try:
-            name, owned = self.read_stable(
-                lambda: self.read_item_detail(self.MATERIALS), self.tr('Reward material inventory'))
-        finally:
-            self.close_item_detail()
-        if name not in names:
-            raise CultivationError(
-                self.tr('Reward slot 5 is {name}, not a target material. Stopped. Check the rewards.').format(
-                    name=name))
-        return {name: owned}
+    def cultivation_character(self):
+        boxes = self.ocr(.14, .13, .27, .22)
+        labels = [box for box in boxes if compact_text(box.name) == '培养目标']
+        if len(labels) != 1:
+            return None
+        names = [compact_text(box.name) for box in boxes if box.y > labels[0].y
+                 and re.fullmatch(r'[\u3400-\u9fff·]{2,10}', compact_text(box.name))]
+        return names[0] if len(names) == 1 else None
 
-    def update_goals(self, inventory):
-        if not set(inventory) <= {g.name for g in self.goals}:
-            raise CultivationError(self.tr('Unknown material in the reward inventory. Stopped. Check the rewards.'))
-        if any(inventory[g.name] < g.owned for g in self.goals if g.name in inventory):
+    def claim_icon(self, x, y, offset_x, offset_y, radius):
+        height = self.height
+        x -= round(offset_x * height)
+        y -= round(offset_y * height)
+        radius = round(radius * height)
+        frame = self.frame
+        if (frame is None or x < radius or y < radius
+                or x + radius > frame.shape[1] or y + radius > frame.shape[0]):
+            return None
+        return cv2.resize(frame[y-radius:y+radius, x-radius:x+radius], (64, 64), interpolation=cv2.INTER_AREA)
+
+    def remember_claim_target(self, material_type):
+        # A single named goal can be linked unambiguously to a single on-screen icon.
+        goals = [goal for goal in self.goals if goal.material_type == material_type]
+        if len(goals) != 1:
+            return None
+        character = self.cultivation_character()
+        row = self.read_target_row(material_type)
+        if not character or row is None or len(row.quantities) != 1:
+            return None
+        box, quantity = row.quantities[0]
+        goal = goals[0]
+        if quantity != (goal.owned, goal.required) or row.weekly_left != goal.weekly_left:
+            return None
+        icon = self.claim_icon(*box.center(), .028, .041, .0315)
+        return ClaimTarget(character, icon) if icon is not None else None
+
+    def matching_claim_quantity(self, target):
+        if target is None:
+            return None
+        matches = []
+        for box in self.ocr(.22, .53, .78, .605):
+            quantity = re.fullmatch(r'[xX×]([1-9]\d{0,6})', compact_text(box.name))
+            if quantity is None:
+                continue
+            # Counts are right-aligned below icons, so use their right edge across digit lengths.
+            icon = self.claim_icon(box.x + box.width, box.center()[1], .063, .056, .0454)
+            if icon is not None:
+                score = float(cv2.matchTemplate(icon, target.icon, cv2.TM_CCOEFF_NORMED)[0, 0])
+                matches.append((score, int(quantity[1])))
+        matches.sort(reverse=True)
+        if not matches or matches[0][0] < .60 or (len(matches) > 1 and matches[0][0] - matches[1][0] < .15):
+            return None
+        return matches[0][1]
+
+    def confirms_hidden_material(self, material_type, character):
+        headers = self.page_headers()
+        if not self.is_cultivation_page() or self.cultivation_character() != character:
+            return None
+        if '已完成共鸣者培养' in headers:
+            return True
+        if '所需材料' not in headers:
+            return None
+        row = self.read_target_row(material_type)
+        return True if row is not None and not row.quantities else None
+
+    def verify_material_claim(self, material_type, before, target=None):
+        # 结算物品可以高亮但不一定弹出库存，回培养目标核对已到账的实际数量。
+        self.screenshot('cultivation_reward_result')
+        try:
+            remaining = self.read_remaining_stamina()
+        except CultivationError:
+            self.log_warning('结算页剩余体力未识别，将在培养目标页核对。')
+            remaining = None
+        quantity = self.matching_claim_quantity(target)
+        self.leave_challenge()
+        self.open_cultivation()
+        if remaining is None:
+            remaining = self.read_current_stamina()
+        if not before - self.COST <= remaining <= before - self.COST + 1:
+            raise CultivationError(
+                self.tr('Remaining Waveplates after the claim not confirmed. Stopped. Check the rewards.'))
+
+        goals = self.read_goals()
+        previous = {g.name: g for g in self.goals if g.material_type == material_type}
+        current = {g.name: g for g in goals if g.material_type == material_type}
+        if not current and len(previous) == 1 and quantity is not None:
+            goal, = previous.values()
+            if 0 < goal.missing <= quantity:
+                self.read_stable(lambda: self.confirms_hidden_material(material_type, target.character),
+                                 '领取后原培养目标的达成状态')
+                self.goals = goals
+                self.info_set(goal.name, '已达标')
+                self.log_info(f'已核对培养目标「{goal.name}」：结算获得 {quantity} 个，指南已隐藏该行。')
+                return remaining
+        if not current or previous.keys() != current.keys() or any(
+                current[name].required != goal.required for name, goal in previous.items()):
+            raise CultivationError('领取后无法核对原培养目标，请在指南中检查材料。')
+        if material_type == self.WEEKLY_MATERIAL and any(
+                goal.weekly_left is None or current[name].weekly_left != goal.weekly_left - 1
+                for name, goal in previous.items()):
+            raise CultivationError('领取后未确认培养目标的本周可收取次数已减少一次。')
+        if any(current[name].owned < goal.owned for name, goal in previous.items()):
             raise CultivationError(
                 self.tr('Reward inventory is lower than before the claim. Stopped. Check the materials.'))
-        if not any(inventory[g.name] > g.owned for g in self.goals
-                   if g.name in inventory and g.missing):
+        if not any(current[name].owned > goal.owned for name, goal in previous.items() if goal.missing):
             raise CultivationError(
                 self.tr('Target materials did not increase after the claim. Stopped. Check the rewards.'))
-        for goal in self.goals:
-            if goal.name in inventory:
-                goal.owned = inventory[goal.name]
-        self.report_goals(self.goals)
+        self.goals = goals
+        self.log_info('已在培养目标页核对领取后的材料库存。')
+        return remaining
 
     def restart_challenge(self):
         buttons = self.result_buttons()
@@ -504,13 +602,16 @@ class CultivationTask(NativeActivity, DomainTask):
                 self.info_set(self.tr('Stop Reason'), self.tr('Skill Materials have 0 weekly claims left'))
             return
         weekly_exhausted = False
-        for index, material_type in enumerate(pending):
+        for material_type in pending:
+            if material_type not in self.pending_materials():
+                continue
             if max_claims <= 0:
                 self.info_set(self.tr('Stop Reason'), self.tr('Waveplate budget from the task start is used up'))
                 return
-            self.enter_challenge(material_type)
             while True:
                 for attempt in range(2):
+                    target = self.remember_claim_target(material_type)
+                    self.enter_challenge(material_type)
                     try:
                         self.fight()
                         break
@@ -533,16 +634,9 @@ class CultivationTask(NativeActivity, DomainTask):
                         if self.read_current_stamina() < self.COST:
                             self.info_set(self.tr('Stop Reason'), self.tr('Waveplates below {cost}').format(cost=self.COST))
                             return
-                        self.enter_challenge(material_type)
                 self.collect_optional_echo()
                 before = self.claim_reward()
-                inventory = self.read_reward_inventory(material_type)
-                remaining = self.read_remaining_stamina()
-                if not before - self.COST <= remaining <= before - self.COST + 1:
-                    raise CultivationError(
-                        self.tr('Remaining Waveplates after the claim not confirmed. Stopped. Check the rewards.'))
-                self.consume_weekly(material_type)
-                self.update_goals(inventory)
+                remaining = self.verify_material_claim(material_type, before, target)
                 self.info_incr('used stamina', self.COST)
                 self._material_claims += 1
                 max_claims -= 1
@@ -563,10 +657,6 @@ class CultivationTask(NativeActivity, DomainTask):
                     self.log_info(self.tr('{material} weekly claims used up, row finished').format(
                         material=self.material_label(material_type)))
                     break
-                self.restart_challenge()
-            if index + 1 < len(pending):
-                self.leave_challenge()
-                self.open_cultivation()
         if weekly_exhausted and any(g.missing for g in self.goals):
             self.info_set(self.tr('Stop Reason'), self.tr('Skill Materials have 0 weekly claims left'))
 
@@ -626,13 +716,23 @@ class CultivationTask(NativeActivity, DomainTask):
                 self.sleep(.65)
         return None
 
-    def enter_echo_row(self, kind):
-        row = self.find_echo_row(kind)
-        if row is None:
+    def enter_echo_row(self, target):
+        # The stamina reading leaves the guide at the previously verified row.
+        # Recheck there, since reopening the guide would reset its scroll position.
+        self.next_frame()
+        boxes = self.ocr(.35, .12, .99, .95)
+        labels = [box for box in boxes if compact_text(box.name) == target.name]
+        if len(labels) != 1:
             raise CultivationError(self.tr('Echo set row disappeared. Stopped. Check the cultivation target.'))
-        self.click(row.button, after_sleep=1)
-        if not self.wait_feature('team_start_challenge', time_out=20, raise_if_not_found=False):
-            raise CultivationError(self.tr('Team page did not open. Stopped. Check the selected challenge.'))
+        row_y = labels[0].center()[1]
+        buttons = [box for box in boxes if compact_text(box.name) == '直接挑战'
+                   and .82 <= box.center()[0] / self.width <= .96
+                   and abs(box.center()[1] - row_y) <= .035 * self.height
+                   and abs(box.center()[1] - target.button.center()[1]) <= .035 * self.height]
+        if len(buttons) != 1:
+            raise CultivationError('未确认同一声骸套装的挑战按钮。')
+        self.click(buttons[0], after_sleep=1)
+        self.start_selected_challenge()
 
     def farm_nightmare_row(self):
         row = self.find_echo_row('nightmare')
@@ -647,15 +747,18 @@ class CultivationTask(NativeActivity, DomainTask):
             raise CultivationError('未确认养成聚落的击败进度。')
         self.log_info(self.tr('Farm echo set Nightmare Nest {name} ({defeated}/{total})').format(
             name=row.name, defeated=row.defeated, total=row.total))
-        nightmare = self.get_task_by_class(NightmareNestTask)
-        nightmare._capture_mode = False
-        nightmare._capture_success = False
-        original_ocr = nightmare.ocr
-        nightmare.ocr = self.ocr
-        try:
+        channel = getattr(self.executor.interaction, 'native_channel', None)
+        if channel is not None:
+            x, y = row.button.center()
+            result = channel.request('script_builtin', task='CultivationNightmareNest',
+                                     x=x / self.width, y=y / self.height, name=row.name)
+            if not result['handled']:
+                raise CultivationError('未确认原生聚落战斗已执行。')
+        else:
+            nightmare = self.get_task_by_class(NightmareNestTask)
+            nightmare._capture_mode = False
+            nightmare._capture_success = False
             nightmare.combat_nest(NestTarget(row.button, f'cultivation:{row.name}'))
-        finally:
-            nightmare.ocr = original_ocr
         self.ensure_main(time_out=60)
         after = self.find_echo_row('nightmare')
         if after is None or after.name != row.name or after.total != row.total or not after.done:
@@ -675,9 +778,7 @@ class CultivationTask(NativeActivity, DomainTask):
             claims = min(claims, claim_limit)
         if claims <= 0:
             return 0
-        self.enter_echo_row('tacet')
-        self.click_team_challenge()
-        self.wait_in_team_and_world(time_out=self.teleport_timeout)
+        self.enter_echo_row(row)
         spent = 0
         for index in range(claims):
             self.fight()

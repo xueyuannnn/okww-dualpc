@@ -3,6 +3,11 @@
 #include "workflow_scene_replay.hpp"
 namespace okww::runtime {
 struct DailyContractAccess {
+    static void completeBasicTacet(Daily &daily) {
+        daily.config_ = daily.c_.profile.group("DailyTask");
+        daily.completeStamina();
+    }
+
     template <class DailyType> static QJsonObject exercise(DailyType &daily, int operation, int scene) {
         daily.config_ = daily.c_.profile.group("DailyTask2");
         daily.claimedAtPoints_ = (scene % 7 - 1) * 20;

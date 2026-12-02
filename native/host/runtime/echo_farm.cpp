@@ -837,7 +837,7 @@ double EchoFarm::rustTravel(int method) {
             out[0] = c_.streamedCapture;
             break;
         case rust::WorkflowOp::RemoteEchoRun:
-            out[0] = combat_.remoteDesktopCombat();
+            out[0] = c_.streamedImage();
             break;
         case rust::WorkflowOp::RestartEchoDomain: {
             restartBossDomain(c_, [&] { return combat_.hasEchoBossHealth(); });

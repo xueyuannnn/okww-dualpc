@@ -534,7 +534,7 @@ QWidget *Window::devicePage() {
     captureSource_ = new classic::ComboBox;
     captureSource_->setObjectName("captureSource");
     captureSource_->addItem("采集卡采集", "card");
-    captureSource_->addItem("DXGI 单机模式", "DXGI_LOCAL");
+    captureSource_->addItem("原版单机", "DXGI_LOCAL");
     captureSource_->addItem("DXGI 远程模式", "DXGI_REMOTE");
     captureSource_->addItem("网页云游戏", "browser");
     const auto source = deviceDraftConfig_.browserCloud() ? QString("browser") :
@@ -640,9 +640,6 @@ QWidget *Window::devicePage() {
     dxgiRefresh_->setProperty("caption",true);
     dxgiForm->addRow("采集帧率",dxgiCaptureFps_);
     dxgiForm->addRow(dxgiRefresh_);
-    auto dxgiHint=new QLabel("窗口化游戏可在高级设置选取鸣潮窗口。单机模式下，16:9 窗口在 720p 及以上切换尺寸会自动恢复采集。窗口需完整位于一块显示器内，保持可见且无遮挡。");
-    dxgiHint->setObjectName("caption"); dxgiHint->setWordWrap(true);
-    dxgiForm->addRow(dxgiHint);
     captureForms_->addWidget(dxgiPanel);
     auto cloudPanel = new QWidget;
     auto cloudLayout = new QVBoxLayout(cloudPanel);
@@ -665,6 +662,28 @@ QWidget *Window::devicePage() {
     cloudHint->setWordWrap(true);
     cloudLayout->addWidget(cloudHint);
     captureForms_->addWidget(cloudPanel);
+    auto originalPanel = new QWidget;
+    auto originalForm = new QFormLayout(originalPanel);
+    originalForm->setContentsMargins(0, 10, 0, 0);
+    originalCapture_ = new classic::ComboBox;
+    originalCapture_->setObjectName("originalCapture");
+    originalCapture_->addItem("Windows Graphics Capture（推荐）", "WGC");
+    originalCapture_->addItem("Windows Graphics Capture HDR", "WGC_HDR");
+    originalCapture_->addItem("BitBlt · 完整窗口", "BitBlt_RenderFull");
+    originalCapture_->setCurrentIndex(std::max(0, originalCapture_->findData(deviceDraftConfig_.s("original_pc.capture"))));
+    originalForm->addRow("截图方式", originalCapture_);
+    originalResolution_ = new classic::ComboBox;
+    originalResolution_->setObjectName("originalResolution");
+    for (auto size : {QSize(1280, 720), QSize(1600, 900), QSize(1920, 1080), QSize(2560, 1440)}) {
+        originalResolution_->addItem(QString("%1 × %2").arg(size.width()).arg(size.height()), size);
+    }
+    originalResolution_->setCurrentIndex(std::max(0, originalResolution_->findData(QSize(
+        deviceDraftConfig_.n("original_pc.recognition_width"), deviceDraftConfig_.n("original_pc.recognition_height")))));
+    originalForm->addRow("任务识别分辨率", originalResolution_);
+    auto originalCaptureHint = new QLabel("自动定位鸣潮窗口。游戏画面保持 16:9，建议使用 720p 或更高分辨率。HDR 方式适用于 Windows 自动 HDR。");
+    originalCaptureHint->setWordWrap(true);
+    originalForm->addRow(originalCaptureHint);
+    captureForms_->addWidget(originalPanel);
     auto targetRow = new QHBoxLayout;
     localCaptureTarget_ = new classic::ComboBox;
     localCaptureTarget_->setObjectName("localCaptureTarget");
@@ -755,7 +774,8 @@ QWidget *Window::devicePage() {
     for (auto size :
          {QSize(1280, 720), QSize(1600, 900), QSize(1920, 1080), QSize(2560, 1440), QSize(3840, 2160)}) {
         inference->addItem(QString("%1 × %2").arg(size.width()).arg(size.height()), size);
-        if (size == QSize(deviceDraftConfig_.n("capture.output_width"), deviceDraftConfig_.n("capture.output_height")))
+        const auto storedCapture = deviceDraftConfig_.json["capture"].toObject();
+        if (size == QSize(storedCapture["output_width"].toInt(), storedCapture["output_height"].toInt()))
             inference->setCurrentIndex(inference->count() - 1);
     }
     caf->addRow("任务识别分辨率", inference);
@@ -788,12 +808,13 @@ QWidget *Window::devicePage() {
     auto cropToggle = new QCheckBox("裁剪采集画面");
     cropCapture_ = cropToggle;
     cropToggle->setObjectName("captureCrop");
-    cropToggle->setChecked(deviceDraftConfig_.get("capture.crop").isArray());
+    const auto savedCrop = deviceDraftConfig_.json["capture"].toObject()["crop"];
+    cropToggle->setChecked(savedCrop.isArray());
     caf->addRow(cropToggle);
     auto cropFields = new QWidget;
     auto cf = new QFormLayout(cropFields);
     std::array<QSpinBox *, 4> cropSpins;
-    auto crop = deviceDraftConfig_.get("capture.crop").toArray();
+    auto crop = savedCrop.toArray();
     if (deviceUiState_["crop_values"].toArray().size() == 4)
         crop = deviceUiState_["crop_values"].toArray();
     for (int i = 0; i < 4; ++i) {
@@ -909,38 +930,54 @@ QWidget *Window::devicePage() {
     }
     box->addWidget(advanced);
     box->addWidget(localInputAdvanced);
+    auto originalInputPanel = new QWidget;
+    auto originalInputForm = new QFormLayout(originalInputPanel);
+    originalInputForm->setContentsMargins(0, 0, 0, 0);
+    originalInput_ = new classic::ComboBox;
+    originalInput_->setObjectName("originalInput");
+    originalInput_->addItem("PostMessage · 后台窗口输入", "PostMessage");
+    originalInput_->addItem("Pynput · 前台键鼠", "Pynput");
+    originalInput_->setCurrentIndex(std::max(0, originalInput_->findData(deviceDraftConfig_.s("original_pc.input"))));
+    originalInputForm->addRow("输入方式", originalInput_);
+    box->addWidget(originalInputPanel);
     localInputAdvanced->hide();
     advanced->setVisible(false);
-    const auto updateInputForm = [this,expand,advanced,localInputAdvanced,moveHint,protocolLabel] {
+    const auto updateInputForm = [this,expand,advanced,localInputAdvanced,moveHint,protocolLabel,originalInputPanel] {
         const auto source = captureSource_->currentData().toString();
         const bool cloud = source == "browser";
         const bool local = protocol_->currentData().toString() == "sendinput";
-        protocol_->setVisible(!cloud);
-        protocolLabel->setVisible(!cloud);
-        boxForms_->setVisible(!cloud);
-        expand->setVisible(!cloud);
+        const bool original = source == "DXGI_LOCAL";
+        const bool generic = !cloud && !original;
+        protocol_->setVisible(generic);
+        protocolLabel->setVisible(generic);
+        boxForms_->setVisible(generic);
+        expand->setVisible(generic);
+        originalInputPanel->setVisible(original);
         boxForms_->setCurrentIndex(local ? 1 : 0);
         expand->setText(local ? "高级设置" : "鼠标定位与移动倍率");
-        advanced->setVisible(!cloud && !local && expand->isChecked());
-        localInputAdvanced->setVisible(!cloud && local && expand->isChecked());
-        moveHint->setText(cloud ? "云游戏会自动配置键鼠。" : local ? "连接后可测试本机鼠标向右、向下移动，移动距离受 Windows 指针速度影响。" : "连接盒子后可测试鼠标向右、向下各移动 40 px。实际移动距离受游戏机鼠标速度、指针加速和移动倍率影响。");
+        advanced->setVisible(generic && !local && expand->isChecked());
+        localInputAdvanced->setVisible(generic && local && expand->isChecked());
+        moveHint->setText(original ? "PostMessage 将动作发给鸣潮窗口。Pynput 需将游戏置于前台。" :
+                          cloud ? "云游戏会自动配置键鼠。" : local ? "连接后可测试本机鼠标向右、向下移动，移动距离受 Windows 指针速度影响。" : "连接盒子后可测试鼠标向右、向下各移动 40 px。实际移动距离受游戏机鼠标速度、指针加速和移动倍率影响。");
     };
     connect(protocol_, &QComboBox::currentIndexChanged, this, updateInputForm);
     connect(captureSource_, &QComboBox::currentIndexChanged, this, updateInputForm);
     connect(expand,&QPushButton::toggled,this,updateInputForm);
     updateInputForm();
-    const auto updateCaptureForm = [this,caf,manual,dxgiTargetSettings,remoteFullscreenHint,overlayHint,dxgiHint] {
+    const auto updateCaptureForm = [this,caf,manual,dxgiTargetSettings,remoteFullscreenHint,overlayHint,expandCapture,captureAdvanced] {
         const auto source = captureSource_->currentData().toString();
         const bool cardMode = source == "card";
         const bool cloud = source == "browser";
-        captureForms_->setCurrentIndex(cardMode ? 0 : cloud ? 2 : 1);
+        const bool original = source == "DXGI_LOCAL";
+        captureForms_->setCurrentIndex(cardMode ? 0 : cloud ? 2 : original ? 3 : 1);
+        expandCapture->setVisible(!original);
+        captureAdvanced->setVisible(!original && expandCapture->isChecked());
         overlayHint->setVisible(!cloud);
         remoteFullscreenHint->setVisible(captureSource_->currentData().toString()=="DXGI_REMOTE");
-        dxgiHint->setVisible(captureSource_->currentData().toString()=="DXGI_LOCAL");
         caf->setRowVisible(backendChoice_,cardMode);
         caf->setRowVisible(manualCapture_,cardMode);
         caf->setRowVisible(manual,cardMode && manualCapture_->isChecked());
-        caf->setRowVisible(dxgiTargetSettings,!cardMode && !cloud);
+        caf->setRowVisible(dxgiTargetSettings,!cardMode && !cloud && !original);
     };
     connect(captureSource_, &QComboBox::currentIndexChanged, this, updateCaptureForm);
     connect(manualCapture_, &QCheckBox::toggled, this, updateCaptureForm);
@@ -972,7 +1009,7 @@ QWidget *Window::devicePage() {
         const auto source = captureSource_->currentData().toString();
         if (source.startsWith("DXGI")) scanDesktopTargets();
     });
-    for (auto choice : {backendChoice_, deviceChoice_, resolution_, format_, fps_, protocol_, inferenceResolution_, captureSource_, cloudBrowser_, localCaptureTarget_, dxgiMonitor_, localInputTarget_})
+    for (auto choice : {backendChoice_, deviceChoice_, resolution_, format_, fps_, protocol_, inferenceResolution_, captureSource_, cloudBrowser_, localCaptureTarget_, dxgiMonitor_, localInputTarget_, originalCapture_, originalInput_, originalResolution_})
         connect(choice, &QComboBox::currentIndexChanged, this, &Window::queueDeviceSave);
     connect(dxgiCaptureFps_, &QComboBox::currentTextChanged, this, &Window::queueDeviceSave);
     connect(manualCapture_, &QCheckBox::toggled, this, &Window::queueDeviceSave);
@@ -1246,6 +1283,11 @@ Config Window::deviceConfiguration(bool requireSelection) const {
     const auto source = captureSource_->currentData().toString();
     const bool cloud = source == "browser";
     const bool local = source.startsWith("DXGI");
+    current.set("original_pc.capture", originalCapture_->currentData().toString());
+    current.set("original_pc.input", originalInput_->currentData().toString());
+    const auto originalSize = originalResolution_->currentData().toSize();
+    current.set("original_pc.recognition_width", originalSize.width());
+    current.set("original_pc.recognition_height", originalSize.height());
     current.set("capture.recognition_mode", source == "DXGI_REMOTE" ? "remote" : "local");
     current.set("kmbox.dry_run", false);
     current.set("capture.source", cloud ? "browser" : local ? "desktop" : "card");
@@ -1254,7 +1296,7 @@ Config Window::deviceConfiguration(bool requireSelection) const {
     if (local) current.set("capture.local_backend","DXGI");
     current.set("capture.local_target",QJsonObject::fromVariantMap(localCaptureTarget_->currentData().toMap()));
     current.set("capture.dxgi_follow_refresh",dxgiCaptureFps_->currentText()==dxgiCaptureFps_->itemText(0));
-    if(local && !current.b("capture.dxgi_follow_refresh"))
+    if(source == "DXGI_REMOTE" && !current.b("capture.dxgi_follow_refresh"))
         current.set("capture.local_fps",dxgiCaptureFps_->currentText().toInt());
     current.set("capture.dxgi_monitor",dxgiMonitor_->currentData().toString());
     const auto inputTarget=QJsonObject::fromVariantMap(localInputTarget_->currentData().toMap());
@@ -2051,6 +2093,8 @@ void Window::updateStatus() {
         captureConnectionLabel = "已改用 Win32";
     else if (actual["backend"] == "WEBRTC")
         captureConnectionLabel = actual["browser_capture"] == "video" ? "WebRTC 视频流" : "浏览器页面";
+    else if (QStringList{"WGC", "WGC_HDR", "BitBlt_RenderFull"}.contains(actual["backend"].toString()))
+        captureConnectionLabel = actual["backend"].toString();
     captureConnection_->setText(
         captured ? QString("%1 · 实测 %2 FPS")
                        .arg(captureConnectionLabel)
@@ -2060,7 +2104,7 @@ void Window::updateStatus() {
                             : box["connected"].toBool() ? "已连接"
                                                         : "未连接");
     if (!s["dry_run"].toBool() && box["transport_samples"].toInt() > 0) {
-        const bool local = box["protocol"].toString() == "sendinput";
+        const bool local = QStringList{"sendinput", "postmessage", "pynput"}.contains(box["protocol"].toString());
         boxConnection_->setText(boxConnection_->text() + (local ? QString(" · 调用 %1 ms（P95 %2 ms）") : QString(" · 应答 %1 ms（P95 %2 ms）"))
             .arg(box["transport_p50_ms"].toDouble(), 0, 'f', 1)
             .arg(box["transport_p95_ms"].toDouble(), 0, 'f', 1));

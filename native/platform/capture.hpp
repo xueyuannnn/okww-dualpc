@@ -37,6 +37,8 @@ class Capture {
     FramePtr latest_;
     QString error_;
     QString desktopRecovery_;
+    QString originalBackend_;
+    QJsonObject originalWindow_;
     bool ready_ = false;
     bool usingWin32Fallback_ = false;
     bool usingDxgiCompositionAssist_ = false;
@@ -49,6 +51,7 @@ class Capture {
     void runDs();
     void runMf();
     void runDesktop();
+    void runOriginalWindow();
     void runBrowser();
 
   public:
@@ -61,6 +64,7 @@ class Capture {
     std::shared_ptr<CloudBrowser> browser() const { return browser_; }
     FramePtr latest();
     QJsonObject actual();
+    QJsonObject originalWindow() { std::lock_guard lock(mutex_); return originalWindow_; }
     QString error();
     bool stopped() const { return stop_.load(); }
     void desktopRecovery(QString reason);

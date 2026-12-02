@@ -89,53 +89,26 @@ impl Host {
         let mut count = 0;
         let mut recoveries = 0;
         let mut travel_retries = 0;
+        let mut restart_required = false;
         while count < total {
             let round = (|| -> Result {
                 self.action(Op::CheckEchoRealm, &[60.])?;
-                self.action(Op::RunEchoInteractions, &[])?;
-                if self.flag(Op::EchoJustEntered, &[])? {
-                    self.action(Op::StoreEchoJustEntered, &[0.])?;
-                } else if !self.flag(Op::EchoCombat, &[])? {
-                    if self.flag(Op::EchoRealm, &[])? && !self.flag(Op::EchoInWorld, &[])? {
-                        self.action(Op::RestartEchoDomain, &[])?;
-                        self.action(Op::Sleep, &[0.1])?;
-                    } else {
-                        if self.flag(Op::EchoTreasure, &[])? {
-                            self.wait_for(
-                                || {
-                                    Ok(self.flag(Op::EchoTreasureFound, &[])?
-                                        || self.flag(Op::EchoCombat, &[])?
-                                        || self.flag(Op::EchoHasInteract, &[])?)
-                                },
-                                5.,
-                            )?;
+                if restart_required {
+                    self.action(Op::RestartEchoDomain, &[])?;
+                    restart_required = false;
+                } else {
+                    self.prepare_echo_round()?;
+                    if !self.flag(Op::EchoRealm, &[])?
+                        && !self.flag(Op::EchoTreasure, &[])?
+                        && !self.flag(Op::EchoCombat, &[])?
+                    {
+                        if !self.flag(Op::FollowEchoBossDefault, &[])? {
+                            self.action(Op::FindEchoNearestBoss, &[])?;
+                            self.action(Op::Sleep, &[0.5])?;
+                            self.action(Op::SeekEchoCombat, &[12., 1., 1.])?;
                         }
-                        if !self.flag(Op::EchoCombat, &[])? {
-                            if self.flag(Op::EchoTreasureRestart, &[])? {
-                                self.action(Op::StoreEchoTreasure, &[1.])?;
-                                if self.flag(Op::EchoTeleportEnabled, &[])?
-                                    && self.flag(Op::EchoRealm, &[])?
-                                {
-                                    self.action(Op::EnterEchoFromF, &[])?;
-                                } else {
-                                    self.action(Op::ScrollEchoInteractions, &[])?;
-                                }
-                            } else {
-                                self.action(Op::ScrollEchoInteractions, &[])?;
-                            }
-                        }
+                        self.action(Op::HuntEchoTreasure, &[])?;
                     }
-                }
-                if !self.flag(Op::EchoRealm, &[])?
-                    && !self.flag(Op::EchoTreasure, &[])?
-                    && !self.flag(Op::EchoCombat, &[])?
-                {
-                    if !self.flag(Op::FollowEchoBossDefault, &[])? {
-                        self.action(Op::FindEchoNearestBoss, &[])?;
-                        self.action(Op::Sleep, &[0.5])?;
-                        self.action(Op::SeekEchoCombat, &[12., 1., 1.])?;
-                    }
-                    self.action(Op::HuntEchoTreasure, &[])?;
                 }
                 let wait = self.scalar(Op::EchoCombatWait, &[])?;
                 self.action(Op::Sleep, &[wait])?;
@@ -241,6 +214,7 @@ impl Host {
                 }
                 count += 1;
                 self.action(Op::IncrementEchoTotalCompleted, &[])?;
+                restart_required = domain_round && !material && count < total;
                 if self.flag(Op::EchoEnhanced, &[])? {
                     recoveries = 0;
                 }
@@ -248,9 +222,11 @@ impl Host {
                 if self.flag(Op::HasInfo, &[])? {
                     self.action(Op::EchoSingleCountsInfo, &[count as f64, total as f64])?;
                 }
-                // A confirmed final domain round goes straight to cleanup.
-                // Another combat scan can rearm the workshop on the reward screen.
-                if (count < total || !domain_round) && !self.flag(Op::EchoBypassWait, &[])? {
+                // A confirmed instance round either restarts explicitly or exits.
+                // Probing combat on its reward screen can rearm the old encounter.
+                if (!domain_round || (material && count < total))
+                    && !self.flag(Op::EchoBypassWait, &[])?
+                {
                     let timeout = if dropped && !self.flag(Op::EchoTreasure, &[])? {
                         5.
                     } else {
@@ -282,6 +258,7 @@ impl Host {
                     }
                     self.action(Op::StoreEchoEntryAtHeal, &[1.])?;
                     self.action(Op::TeleportEcho, &[])?;
+                    restart_required = false;
                 }
                 9 => {
                     self.action(Op::ClearException, &[])?;
@@ -294,6 +271,7 @@ impl Host {
                     }
                     travel_retries += 1;
                     self.action(Op::TeleportEcho, &[])?;
+                    restart_required = false;
                 }
                 2 => {
                     self.action(Op::ClearException, &[])?;
@@ -309,6 +287,7 @@ impl Host {
                         return Err(HOST_ERROR);
                     }
                     self.action(Op::TeleportEcho, &[])?;
+                    restart_required = false;
                 }
                 _ => return Err(HOST_ERROR),
             }
@@ -317,6 +296,39 @@ impl Host {
             self.action(Op::NavEnsureMain, &[120.])?;
         }
         Ok(count)
+    }
+    fn prepare_echo_round(&self) -> Result {
+        self.action(Op::RunEchoInteractions, &[])?;
+        if self.flag(Op::EchoJustEntered, &[])? {
+            return self.action(Op::StoreEchoJustEntered, &[0.]);
+        }
+        if self.flag(Op::EchoCombat, &[])? {
+            return Ok(());
+        }
+        if self.flag(Op::EchoRealm, &[])? && !self.flag(Op::EchoInWorld, &[])? {
+            self.action(Op::RestartEchoDomain, &[])?;
+            return self.action(Op::Sleep, &[0.1]);
+        }
+        if self.flag(Op::EchoTreasure, &[])? {
+            self.wait_for(
+                || {
+                    Ok(self.flag(Op::EchoTreasureFound, &[])?
+                        || self.flag(Op::EchoCombat, &[])?
+                        || self.flag(Op::EchoHasInteract, &[])?)
+                },
+                5.,
+            )?;
+        }
+        if self.flag(Op::EchoCombat, &[])? {
+            return Ok(());
+        }
+        if self.flag(Op::EchoTreasureRestart, &[])? {
+            self.action(Op::StoreEchoTreasure, &[1.])?;
+            if self.flag(Op::EchoTeleportEnabled, &[])? && self.flag(Op::EchoRealm, &[])? {
+                return self.action(Op::EnterEchoFromF, &[]);
+            }
+        }
+        self.action(Op::ScrollEchoInteractions, &[])
     }
     fn echo_interactions(&self) -> Result {
         if self.flag(Op::DesktopCapture, &[])? && self.flag(Op::EchoJustEntered, &[])? {

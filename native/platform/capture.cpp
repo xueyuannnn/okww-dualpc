@@ -982,7 +982,9 @@ struct CaptureFlowSdk {
                      {"fourcc", formatName(c.latest_->format)}};
             break;
         case rust::WorkflowOp::CaptureLocalBackendState:
-            state["backend"] = c.browser_ ? "WEBRTC" : c.config_.s("capture.local_backend");
+            state["backend"] = c.browser_ ? "WEBRTC" :
+                c.config_.originalLocal() ? c.originalBackend_ : c.config_.s("capture.local_backend");
+            if (c.config_.originalLocal()) state["window"] = c.originalWindow_;
             if (c.usingWin32Fallback_) {
                 state["backend"] = "WIN32";
                 state["fallback_from"] = "DXGI";
@@ -1065,6 +1067,8 @@ struct CaptureFlowSdk {
                 fail("采集线程已经启动");
             case 1:
                 if (c.browser_) fail(c.desktopRecovery_.isEmpty() ? "网页云游戏首帧获取超时" : c.desktopRecovery_);
+                if (c.config_.originalLocal())
+                    fail(c.desktopRecovery_.isEmpty() ? "原版单机首帧超时" : c.desktopRecovery_);
                 if (c.config_.s("capture.source") == "desktop" && c.config_.s("capture.local_backend") == "DXGI")
                     fail(c.desktopRecovery_.isEmpty() ? "DXGI 首帧超时，请保持采集目标可见后重试"
                                                        : "DXGI 首帧超时：" + c.desktopRecovery_);

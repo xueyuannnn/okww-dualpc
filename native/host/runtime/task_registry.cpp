@@ -130,7 +130,7 @@ bool TaskRunner::dispatch(const QString &id) {
                 break;
             case rust::WorkflowOp::DispatchPythonActivity: {
                 if (id == "CultivationTask") {
-                    runCultivationActivity(c_, combat_, root_, data_);
+                    runCultivationActivity(c_, combat_, detector_, root_, data_);
                     break;
                 }
                 ScriptRuntime activity(c_, root_, data_, true);

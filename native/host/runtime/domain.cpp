@@ -99,7 +99,8 @@ FarmResult DomainFarm::rustRun(int method, std::initializer_list<double> args, Q
                 }
                 const QVector<QVector<int>> structures{{4, 5, 5, 7}, {5, 5, 5, 5}};
                 const int totals[]{21, 20};
-                navigation_.selectBookEntry(int(a[1]), totals[int(a[0])], structures.at(int(a[0])));
+                navigation_.selectBookEntry(int(a[1]), totals[int(a[0])], structures.at(int(a[0])), false,
+                                            a[0] == 0. ? "wuyin" : "");
                 break;
             }
             case rust::WorkflowOp::MaterialKind: {
@@ -109,6 +110,7 @@ FarmResult DomainFarm::rustRun(int method, std::initializer_list<double> args, Q
                 break;
             }
             case rust::WorkflowOp::NavStartChallenge: {
+                if (a[0] != 0.) navigation_.selectSoloDomain();
                 navigation_.startChallenge();
                 break;
             }

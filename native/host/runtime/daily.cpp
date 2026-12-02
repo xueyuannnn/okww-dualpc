@@ -62,6 +62,26 @@ int dailyRewardAnchors(const QVector<TextLine> &lines, const cv::Mat &frame) {
     }
     return found.size();
 }
+int dailyObjectiveRewardRows(const QVector<TextLine> &lines, const cv::Mat &frame) {
+    static const QRegularExpression award(QStringLiteral("^\\+(?:[1-9]0|100)$"));
+    static const QRegularExpression action(
+        QStringLiteral("^(?:领取|領取|前往|进行中|進行中|已领取|已領取|已完成|claim|collect|go|goto|proceed|inprogress|claimed|completed)$"));
+    const auto amounts = gameBox(frame, .145, .18, .22, .79);
+    const auto buttons = gameBox(frame, .80, .18, .96, .79);
+    const auto tolerance = std::max(2, qRound(frame.rows * .025));
+    QVector<int> rowCenters;
+    for (const auto &line : lines) {
+        const auto center = line.box.center();
+        if (!amounts.contains(center) || !award.match(dailyText(line.text)).hasMatch()) continue;
+        const auto sameRow = [&](int y) { return std::abs(y - center.y()) <= tolerance; };
+        if (std::any_of(rowCenters.cbegin(), rowCenters.cend(), sameRow)) continue;
+        if (std::any_of(lines.cbegin(), lines.cend(), [&](const auto &candidate) {
+                const auto button = candidate.box.center();
+                return buttons.contains(button) && sameRow(button.y()) && action.match(dailyText(candidate.text)).hasMatch();
+            })) rowCenters.append(center.y());
+    }
+    return rowCenters.size();
+}
 QJsonObject dailyClaimState(const QJsonObject &observation, const DailyProgress &progress) {
     int claimable = 0;
     for (const auto &value : observation.value("objective_lines").toArray()) {
@@ -71,6 +91,20 @@ QJsonObject dailyClaimState(const QJsonObject &observation, const DailyProgress 
     // OCR box coordinates, ordering and confidence can jitter on an unchanged
     // remote frame. Unrelated objective text can also fluctuate under compression.
     return {{"claimable_buttons", claimable}, {"points", progress.points}};
+}
+QRect dailyListTrack(const cv::Mat &frame) {
+    return gameBox(frame, .971, .19, .979, .797);
+}
+QRect dailyListThumb(const cv::Mat &frame, const QRect &track) {
+    const auto bars = colorRectangles(frame, {{175, 175, 175}, {255, 255, 255}},
+                                      1, track.height() * .07, -1, track, .75);
+    QRect thumb;
+    for (const auto &bar : bars) {
+        if (bar.box.width() <= frame.cols * .005 && bar.box.height() > thumb.height() &&
+            std::abs(bar.box.center().x() - track.center().x()) <= std::max(1., frame.cols * .002))
+            thumb = bar.box;
+    }
+    return thumb;
 }
 QString countKey(DomainKind kind) {
     const QStringList keys{"Tacet Suppression Count", "Forgery Challenge Count",
@@ -269,6 +303,24 @@ DailyProgress observeDailyProgress(TaskContext &c, QJsonObject *observation) {
                               bool matched = dailyActivityLabel(heading);
                               if (!matched && c.streamedImage())
                                   matched = dailyActivityLabel(enlarged("heading", gameBox(c.frame, .09, .08, .65, .18)));
+                              // Both tabs remain visible. If the pointer covers the selected tab,
+                              // confirm the daily page from its own counter, tiers and reward rows.
+                              if (!matched && dailyActivityLabel(labels) &&
+                                  std::none_of(labels.cbegin(), labels.cend(), [](const auto &line) {
+                                      const auto text = dailyText(line.text);
+                                      return text.contains("游历值") || text.contains("遊歷值");
+                                  })) {
+                                  const int anchors = dailyRewardAnchors(strip, c.frame);
+                                  if (anchors >= 3) {
+                                      const int rows = dailyObjectiveRewardRows(objectives, c.frame);
+                                      if (rows >= 2) {
+                                          recovery["page_evidence"] = "daily_reward_rows_and_milestones";
+                                          recovery["reward_anchors"] = anchors;
+                                          recovery["objective_reward_rows"] = rows;
+                                          matched = true;
+                                      }
+                                  }
+                              }
                               out[0] = matched;
                               break;
                           }
@@ -630,6 +682,32 @@ DailyProgress Daily::rustActions(int method, std::initializer_list<double> args)
             c_.input.scroll(int(a[0]), QPointF(c_.frame.cols * .65, c_.frame.rows * .4));
             break;
         }
+        case rust::WorkflowOp::DailyListThumb:
+        case rust::WorkflowOp::MoveDailyListThumb: {
+            out[0] = -1;
+            if (!dailyObservation_["page_confirmed"].toBool()) break;
+            const auto track = dailyListTrack(c_.frame);
+            const auto thumb = dailyListThumb(c_.frame, track);
+            if (thumb.isEmpty()) break;
+            const double position = double(thumb.top() - track.top()) / track.height();
+            if (op == rust::WorkflowOp::DailyListThumb) {
+                out[0] = position;
+                out[1] = double(thumb.height()) / track.height();
+            } else {
+                const auto grip = thumb.center();
+                const int y = std::clamp(grip.y() + qRound((a[0] - position) * track.height()),
+                                         track.top(), track.bottom());
+                c_.input.swipe(grip, {double(grip.x()), double(y)}, 180);
+                out[0] = 1;
+            }
+            break;
+        }
+        case rust::WorkflowOp::DailyListCheckedAtPoints:
+            out[0] = listCheckedAtPoints_;
+            break;
+        case rust::WorkflowOp::StoreDailyListCheckedAtPoints:
+            listCheckedAtPoints_ = int(a[0]);
+            break;
         case rust::WorkflowOp::AppendDailyObjectivePage: {
             pages.append(dailyObservation_);
             break;
@@ -963,7 +1041,7 @@ void Daily::completeStamina() {
             return;
         if (!before.stamina)
             observationFailure("未确认每日体力进度，无法设定养成刷取上限");
-        if (!runCultivationActivity(c_, combat_, root_, data_, 60))
+        if (!runCultivationActivity(c_, combat_, detector_, root_, data_, 60))
             return;
         const auto after = claim();
         if (after.ready() || after.stamina.value_or(-1) >= 180)
@@ -1015,6 +1093,7 @@ void Daily::run(bool enhanced, const QJsonObject &overrides, const QString &acco
                 failed_.clear();
                 dailySpent_.clear();
                 claimedAtPoints_ = -1;
+                listCheckedAtPoints_ = -1;
                 extrasDone_ = extrasTotal_ = 0;
                 break;
             }
@@ -1161,6 +1240,7 @@ void Daily::run(bool enhanced, const QJsonObject &overrides, const QString &acco
                 break;
             }
             case rust::WorkflowOp::StageDailyEchoCapture: {
+                listCheckedAtPoints_ = -1;
                 out[0] = stage("获取每日声骸 · 残像聚落", [&] {
                     auto config = c_.profile.group("NightmareNestTask");
                     config["Which to Farm"] = QJsonArray{"Tacet Discord Nest"};
@@ -1183,6 +1263,7 @@ void Daily::run(bool enhanced, const QJsonObject &overrides, const QString &acco
                 break;
             }
             case rust::WorkflowOp::StageDailyRunStamina: {
+                listCheckedAtPoints_ = -1;
                 stage("补做体力目标", [&] { completeStamina(); }, false);
                 break;
             }

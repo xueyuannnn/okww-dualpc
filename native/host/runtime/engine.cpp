@@ -938,6 +938,10 @@ void Engine::run(QString selected, uint64_t epoch, QJsonObject options) {
         context.desktopEnvironment=[&] {
             if(nowNs()-environmentRead<1000000000LL)return imageEnvironment;
             environmentRead=nowNs();
+            if (config.originalLocal()) {
+                imageEnvironment = backend_.snapshot()["actual"].toObject()["window"].toObject();
+                return imageEnvironment;
+            }
             // Explicit capture identity takes precedence over the foreground.
             // This selects recognition policy only; capture geometry is unchanged.
             auto target=config.get("capture.local_target").toObject();

@@ -42,6 +42,7 @@ class Navigation {
     void teleportNearest();
     void healAtBeacon();
     void startChallenge();
+    void selectSoloDomain();
     void waitTravel();
     bool selectBookEntry(int serial, int total, const QVector<int> &structure = {}, bool fromEnd = false,
                          const QString &expectedCategory = {});

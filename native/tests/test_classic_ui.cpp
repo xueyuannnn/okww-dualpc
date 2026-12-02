@@ -2012,13 +2012,14 @@ class ClassicUiTests final : public QObject {
         try {
         QTemporaryDir data;int connections=0;
         auto window=create(data,[&](Backend &,const Config &){++connections;});
+        navigate(*window, "dualpc");
         auto protocols=window->findChild<QComboBox *>("boxProtocol");
         auto boxForms=window->findChild<QStackedWidget *>("boxConnectionForms");
         QVERIFY(protocols && boxForms);QCOMPARE(protocols->count(),2);
         for(int i=0;i<2;++i){protocols->setCurrentIndex(i);QCOMPARE(boxForms->currentIndex(),i);}
         auto capture=window->findChild<QComboBox *>("captureSource");
         auto forms=window->findChild<QStackedWidget *>("captureSourceForms");
-        QVERIFY(capture && forms);QCOMPARE(capture->count(),4);QCOMPARE(forms->count(),3);
+        QVERIFY(capture && forms);QCOMPARE(capture->count(),4);QCOMPARE(forms->count(),4);
         QCOMPARE(capture->itemData(0).toString(),QString("card"));
         QCOMPARE(capture->itemData(1).toString(),QString("DXGI_LOCAL"));
         QCOMPARE(capture->itemData(2).toString(),QString("DXGI_REMOTE"));
@@ -2026,18 +2027,31 @@ class ClassicUiTests final : public QObject {
         QVERIFY(!window->findChild<QComboBox *>("desktopRecognitionMode"));
         auto fps=window->findChild<QComboBox *>("dxgiCaptureFps");
         QVERIFY(fps && fps->isEditable());
-        for(int index:{1,2}) {
-            capture->setCurrentIndex(index);QCOMPARE(forms->currentIndex(),1);
-            fps->setCurrentText("90");
-            const auto saved=[&]{
-                const auto path=data.path()+"/native-device-settings.json";
-                return QFile::exists(path) ? readJson(path)["config"].toObject()["capture"].toObject() : QJsonObject{};
-            };
-            QTRY_COMPARE(saved()["local_backend"].toString(),QString("DXGI"));
-            QTRY_COMPARE(saved()["recognition_mode"].toString(),QString(index==1?"local":"remote"));
-            QTRY_COMPARE(saved()["local_fps"].toInt(),90);
-            QVERIFY(!window->findChild<QMessageBox *>("desktopRecognitionConfirmation"));
-        }
+        capture->setCurrentIndex(1);
+        QCOMPARE(capture->currentText(), QString("原版单机"));
+        QCOMPARE(forms->currentIndex(), 3);
+        QVERIFY(protocols->isHidden() && !fps->isVisible());
+        const auto originalCapture = window->findChild<QComboBox *>("originalCapture");
+        const auto originalInput = window->findChild<QComboBox *>("originalInput");
+        QVERIFY(originalCapture && originalCapture->isVisible());
+        QVERIFY(originalInput && originalInput->isVisible());
+        QCOMPARE(originalCapture->currentData().toString(), QString("WGC"));
+        QCOMPARE(originalInput->currentData().toString(), QString("PostMessage"));
+        originalCapture->setCurrentIndex(originalCapture->findData("WGC_HDR"));
+        originalInput->setCurrentIndex(originalInput->findData("Pynput"));
+        const auto saved = [&] {
+            const auto path = data.filePath("native-device-settings.json");
+            return Config{QFile::exists(path) ? readJson(path)["config"].toObject() : QJsonObject{}};
+        };
+        QTRY_COMPARE(saved().s("original_pc.capture"), QString("WGC_HDR"));
+        QTRY_COMPARE(saved().s("original_pc.input"), QString("Pynput"));
+        capture->setCurrentIndex(2);
+        QCOMPARE(forms->currentIndex(), 1);
+        QVERIFY(!originalInput->isVisible() && protocols->isVisible());
+        fps->setCurrentText("90");
+        QTRY_COMPARE(saved().s("capture.recognition_mode"), QString("remote"));
+        QTRY_COMPARE(saved().n("capture.local_fps"), 90);
+        QCOMPARE(saved().s("original_pc.capture"), QString("WGC_HDR"));
         auto target=window->findChild<QComboBox *>("localCaptureTarget");
         auto body=window->findChild<QWidget *>("dxgiTargetSettings");
         auto advanced=body ? body->parentWidget()->parentWidget()->findChild<QPushButton *>("disclosure",Qt::FindDirectChildrenOnly) : nullptr;

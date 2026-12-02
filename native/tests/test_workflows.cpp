@@ -212,6 +212,36 @@ class WorkflowTests : public QObject {
         if(scenario=="walk-to-entrance") {QCOMPARE(walks,1);QCOMPARE(interactions,1);}
         if(scenario=="unreachable") {QCOMPARE(walks,1);QCOMPARE(interactions,0);}
     }
+    void selectedCultivationNestDoesNotReuseGuideCoordinates() {
+        using Op = rust::WorkflowOp;
+        double now = 0.;
+        int clicks = 0, rounds = 0, searches = 0, knownTab = 0;
+        rust::workflowRun(rust::WorkflowMethod::NestFight, {}, [&](Op op, const double *a, double *out) {
+            switch (op) {
+            case Op::Now: out[0] = now; break;
+            case Op::Sleep: case Op::ExecutionWait: now += a[0]; break;
+            case Op::Checkpoint: case Op::Refresh: case Op::SetCaptured: case Op::MiddleClick: break;
+            case Op::ClickNestTarget: ++clicks; break;
+            case Op::FindNestInterface: case Op::FindNestTravel: case Op::NestTravelExists: case Op::NestWaitTeam:
+                out[0] = 1;
+                break;
+            case Op::ClickNestTravel: break;
+            case Op::FindNestConfirm: case Op::NestTravelStillVisible: case Op::NestInterfaceTeam:
+            case Op::CaptureOnly: case Op::Captured: case Op::NestWalkInteract:
+                out[0] = 0;
+                break;
+            case Op::CombatActive: out[0] = rounds == 0; break;
+            case Op::NestCombatRound: ++rounds; out[0] = 1; break;
+            case Op::NestFindEcho: ++searches; out[0] = 0; break;
+            case Op::NestTargetTab: ++knownTab; out[0] = -1; break;
+            default: fail("养成聚落试图使用未确认的导航动作：" + QString::number(int(op)));
+            }
+        });
+        QCOMPARE(clicks, 1);
+        QCOMPARE(rounds, 1);
+        QCOMPARE(searches, 1);
+        QCOMPARE(knownTab, 1);
+    }
     void guideAtTopSelectsVisibleSecondRowWithoutScrolling() {
         Scenes s;
         s.frame("book",{"gray_book_boss"});s.frame("map",{"gray_teleport"});
@@ -424,8 +454,14 @@ class WorkflowTests : public QObject {
                 Frame f;f.width=bgra.cols;f.height=bgra.rows;f.stride=int(bgra.step[0]);
                 f.format=PixelFormat::BGRA32;
                 f.bytes=QByteArray(reinterpret_cast<const char *>(bgra.data),f.stride*f.height);
-                auto config=s.config;config.set("capture.source","desktop");config.set("capture.local_backend",backend);
+                auto config = s.config;
+                config.set("capture.source", "desktop");
+                config.set("capture.local_backend", backend);
+                config.set("original_pc.recognition_width", size.width());
+                config.set("original_pc.recognition_height", size.height());
                 s.frames[name]=inferenceImage(f,config);
+                QCOMPARE(s.frames[name].cols, size.width());
+                QCOMPARE(s.frames[name].rows, size.height());
                 s.show(name);
                 const auto hud=s.c.party();QVERIFY(hud.visible);QCOMPARE(hud.current,current);QCOMPARE(hud.size,3);
                 CombatVision vision(s.c,s.root+"/native/resources/characters.json");
@@ -1160,6 +1196,160 @@ class WorkflowTests : public QObject {
         settleBossExitDialog(s.c);
         QCOMPARE(s.clicks(), 1);
         QCOMPARE(s.scene, QStringLiteral("world"));
+    }
+    void capturedRetryDialogRequiresEvidenceThatTheBossRestarted_data() {
+        QTest::addColumn<bool>("acceptSecondClick");
+        QTest::addColumn<bool>("cloud");
+        QTest::newRow("first-click-missed") << true << false;
+        QTest::newRow("all-clicks-missed") << false << false;
+        QTest::newRow("cloud-first-click-missed") << true << true;
+        QTest::newRow("cloud-all-clicks-missed") << false << true;
+    }
+    void capturedRetryDialogRequiresEvidenceThatTheBossRestarted() {
+        QFETCH(bool, acceptSecondClick);
+        QFETCH(bool, cloud);
+        const auto sample = qEnvironmentVariable("OKWW_BOSS_EXIT_REPLAY");
+        const auto models = qEnvironmentVariable("OKWW_REPLAY_OCR_MODELS");
+        if (sample.isEmpty() || models.isEmpty()) QSKIP("Set the recorded restart dialog and OCR model paths");
+        Scenes s;
+        const auto frame = readImage(sample);
+        QVERIFY(!frame.empty());
+        QCOMPARE(QSize(frame.cols, frame.rows), s.size);
+        s.c.streamedCapture = !cloud;
+        s.c.browserCapture = cloud;
+        s.c.desktopRecognitionMode = "remote";
+        s.frames["dialog"] = frame;
+        Ocr ocr(models);
+        int loadingReads = 0;
+        QVector<QPoint> clicks;
+        QString restartConfirmation;
+        s.c.info = [&](QString key, QString value) {
+            if (key == "再次挑战") restartConfirmation = value;
+        };
+        s.textOverride = [&](QRect area, QVector<TextLine> fallback) {
+            if (s.scene == "dialog") return ocr.read(frame, area, .65);
+            if (s.scene == "blank" && ++loadingReads == 2) s.scene = "realm";
+            return fallback;
+        };
+        const QRect retryButton(540, 620, 212, 116);
+        s.action = [&](const QJsonObject &event) {
+            if (!s.leftUp(event)) return;
+            clicks << s.pointer;
+            if (acceptSecondClick && clicks.size() == 2 && retryButton.contains(s.pointer)) s.scene = "blank";
+        };
+        s.show("dialog");
+        const auto newEnemy = [&] { return s.scene == "realm"; };
+        if (acceptSecondClick) {
+            restartBossDomain(s.c, newEnemy);
+            QCOMPARE(clicks.size(), 2);
+            QVERIFY(restartConfirmation.startsWith("下一轮副本已确认加载完成"));
+        } else {
+            QVERIFY_THROWS_EXCEPTION(RestartNavigationFailure, restartBossDomain(s.c, newEnemy));
+            QCOMPARE(clicks.size(), 3);
+            QVERIFY(restartConfirmation.isEmpty());
+        }
+        for (const auto &point : clicks) QVERIFY(retryButton.contains(point));
+        QVERIFY(s.input.idle());
+    }
+    void recordedTacetChestHandsOffToSingleClaim_data() {
+        QTest::addColumn<bool>("streamed");
+        QTest::addColumn<QString>("capture");
+        QTest::addColumn<QString>("counters");
+        QTest::addColumn<int>("expectedCurrent");
+        QTest::addColumn<bool>("acknowledgeClaim");
+        const QString dxgi = "dec01-beta115-dxgi-tacet-resumed";
+        const QString nv12 = "dec01-beta115-nv12-tacet-last-practice";
+        const QString dxgiCounters = "dec02-beta119-uu-sixty-verified";
+        const QString nv12Counters = "dec01-beta100-card-forgery-stamina-proof";
+        QTest::newRow("dxgi") << true << dxgi << dxgiCounters << 60 << true;
+        QTest::newRow("nv12") << false << nv12 << nv12Counters << 200 << true;
+        QTest::newRow("dxgi-claim-unconfirmed") << true << dxgi << dxgiCounters << 60 << false;
+        QTest::newRow("nv12-claim-unconfirmed") << false << nv12 << nv12Counters << 200 << false;
+    }
+    void recordedTacetChestHandsOffToSingleClaim() {
+        QFETCH(bool, streamed);
+        QFETCH(QString, capture);
+        QFETCH(QString, counters);
+        QFETCH(int, expectedCurrent);
+        QFETCH(bool, acknowledgeClaim);
+        const auto directory = qEnvironmentVariable("OKWW_TACET_FINISH_REPLAY");
+        const auto models = qEnvironmentVariable("OKWW_REPLAY_OCR_MODELS");
+        if (directory.isEmpty() || models.isEmpty()) QSKIP("Set the recorded Tacet finish and OCR model paths");
+        Scenes s;
+        s.c.streamedCapture = streamed;
+        s.c.desktopRecognitionMode = "remote";
+        s.c.task = "TacetTask";
+        s.profile.set("TacetTask", "Reward Claim Mode", "Single");
+        for (const auto &name : {"combat-objective", "treasure-before-claim", "world-after-exit"}) {
+            const auto frame = readImage(directory + '/' + capture + '/' + name + ".png");
+            QVERIFY2(!frame.empty(), name);
+            QCOMPARE(QSize(frame.cols, frame.rows), s.size);
+            s.frames[name] = frame;
+        }
+        s.frame("claim", {"claim_stamina_sign", "cancel_button_hcenter_vcenter", "confirm_btn_hcenter_vcenter"});
+        const auto capturedCounters = readImage(directory + '/' + counters + "/capture-frame.png");
+        QVERIFY(!capturedCounters.empty());
+        QCOMPARE(QSize(capturedCounters.cols, capturedCounters.rows), s.size);
+        // The interaction and return frames are from play. No full claim modal
+        // was kept, so replay that transition using production template assets.
+        const cv::Rect rail(0, 0, s.size.width(), qRound(s.size.height() * .10));
+        capturedCounters(rail).copyTo(s.frames["claim"](rail));
+        Ocr ocr(models);
+        s.textOverride = [&](QRect area, QVector<TextLine> fallback) {
+            return s.scene == "blank" ? fallback : ocr.read(s.frames[s.scene], area, .68);
+        };
+        Navigation navigation(s.c);
+        const QString claimText = "领取奖励|領取獎勵|Claim Rewards";
+        s.show("combat-objective");
+        QVERIFY(navigation.inRealm());
+        QVERIFY(!findInteract(s.c, claimText));
+        QVERIFY(!s.c.find("claim_stamina_sign"));
+
+        int interactions = 0, current = -1;
+        QPoint clickedReward;
+        const auto singleButton = s.templates.box("cancel_button_hcenter_vcenter", s.size);
+        s.c.info = [&](QString key, QString value) {
+            if (key == "当前体力") current = value.toInt();
+        };
+        s.action = [&](const QJsonObject &event) {
+            if (s.keyUp(event, Input::keyCode("f")) && s.scene == "treasure-before-claim") {
+                ++interactions;
+                s.scene = "claim";
+            } else if (s.leftUp(event) && s.scene == "claim") {
+                clickedReward = s.pointer;
+                if (acknowledgeClaim && singleButton.contains(s.pointer)) s.scene = "blank";
+            }
+        };
+        s.show("treasure-before-claim");
+        QVERIFY(findInteract(s.c, claimText));
+        QVERIFY(!s.c.find("claim_stamina_sign"));
+        QVERIFY(WorldInteraction(s.c).pick(false));
+        QCOMPARE(interactions, 1);
+        QCOMPARE(s.scene, QString("claim"));
+        if (!acknowledgeClaim) {
+            QVERIFY_THROWS_EXCEPTION(std::runtime_error, claimStamina(s.c, 60, 60, true));
+            QCOMPARE(current, expectedCurrent);
+            QCOMPARE(s.clicks(), 1);
+            QVERIFY(singleButton.contains(clickedReward));
+            QCOMPARE(s.scene, QString("claim"));
+            QVERIFY(s.input.idle());
+            return;
+        }
+        const auto claim = claimStamina(s.c, 60, 60, true);
+        QCOMPARE(current, expectedCurrent);
+        QCOMPARE(claim.used, 60);
+        QVERIFY(!claim.repeat);
+        QCOMPARE(s.clicks(), 1);
+        QVERIFY(singleButton.contains(clickedReward));
+        QCOMPARE(s.scene, QString("blank"));
+
+        s.show("world-after-exit");
+        QVERIFY(navigation.inWorld());
+        QVERIFY(!navigation.inRealm());
+        const auto events = s.events.size();
+        navigation.ensureMain(2);
+        QCOMPARE(s.events.size(), events);
+        QVERIFY(s.input.idle());
     }
     void completedWeeklyEchoOpensAndConfirmsExit() {
         Scenes s;
@@ -2415,9 +2605,16 @@ class WorkflowTests : public QObject {
         QCOMPARE(closeCount, 1);
         QVERIFY(s.input.idle());
     }
+    void remoteWeeklyEventWaitsForConfirmationAndReturnsToWeeklyRewards_data() {
+        QTest::addColumn<bool>("cloud");
+        QTest::newRow("remote-desktop") << false;
+        QTest::newRow("cloud") << true;
+    }
     void remoteWeeklyEventWaitsForConfirmationAndReturnsToWeeklyRewards() {
+        QFETCH(bool, cloud);
         Scenes s;
-        s.c.streamedCapture = true;
+        s.c.streamedCapture = !cloud;
+        s.c.browserCapture = cloud;
         s.frame("event", {});
         s.frame("opening", {});
         s.frame("confirm", {});

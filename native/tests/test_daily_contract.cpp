@@ -138,6 +138,44 @@ class DailyContracts : public QObject {
         QTest::newRow("conflicting-values") << QStringList{"20", "60"} << -1;
         QTest::newRow("outside-activity-range") << QStringList{"240"} << -1;
     }
+    void obscuredDailyTab_data() {
+        QTest::addColumn<QString>("scenario");
+        QTest::addColumn<bool>("accepted");
+        for (const auto &name : {"remote", "native", "only-one-row", "misaligned", "wrong-column",
+                                  "only-two-tiers", "weekly-counter", "other-page", "absent-counter"})
+            QTest::newRow(name) << QString::fromLatin1(name) << (QString(name)=="remote" || QString(name)=="native");
+    }
+    void obscuredDailyTab() {
+        QFETCH(QString, scenario);
+        QFETCH(bool, accepted);
+        Scenes s({640,360});
+        s.c.streamedCapture = scenario!="native";
+        auto &words = s.words["blank"];
+        words = {s.word("周度游历",.30,.12),s.word("180",.20,.84,.03)};
+        if (scenario!="absent-counter") words.append(s.word("活跃度",.19,.90,.08));
+        if (scenario=="weekly-counter") words.append(s.word("游历值",.23,.90,.08));
+        s.scaledText = [](const cv::Mat &, QRect) { return QVector<TextLine>{}; };
+        for (int i=0;i<(scenario=="only-two-tiers" ? 2 : 5);++i)
+            words.append(s.word(QString::number((i+1)*20),.35+i*.133,.90,.03));
+        if (scenario!="other-page")
+            for (int i=0;i<(scenario=="only-one-row" ? 1 : 2);++i) {
+                const double row=.24+i*.13;
+                words.append(s.word(i==0 ? "+40" : "+20",.16,row,.035));
+                words.append(s.word(i==0 ? "前往" : "进行中",scenario=="wrong-column" ? .40 : .85,
+                                    row+(scenario=="misaligned" ? .065 : 0.),.08));
+            }
+        s.c.refresh();
+        QJsonObject detail;
+        const auto result=observeDailyProgress(s.c,&detail);
+        QCOMPARE(detail["page_confirmed"].toBool(),accepted);
+        QCOMPARE(result.points,accepted ? 180 : -1);
+        if (accepted) {
+            const auto evidence=detail["recognition_recovery"].toObject();
+            QCOMPARE(evidence["reward_anchors"].toInt(),5);
+            QCOMPARE(evidence["objective_reward_rows"].toInt(),2);
+        }
+        QVERIFY(s.events.empty());
+    }
     void streamedCounterCropRejectsAmbiguousNumbers() {
         QFETCH(QStringList, numbers);
         QFETCH(int, expected);
@@ -197,6 +235,93 @@ class DailyContracts : public QObject {
         QCOMPARE(current["objective_claims"].toInt(), 1);
         QVERIFY(current["error"].toString().contains("领取后页面未更新"));
     }
+    void earnedObjectiveBelowFold_data() {
+        QTest::addColumn<QString>("recording");
+        QTest::addColumn<int>("start");
+        QTest::addColumn<bool>("pending");
+        QTest::addColumn<bool>("stuck");
+        QTest::addColumn<bool>("collect");
+        QTest::newRow("top-hidden") << QString{} << 0 << true << false << true;
+        QTest::newRow("middle-start") << QString{} << 70 << true << false << true;
+        QTest::newRow("all-already-claimed") << QString{} << 0 << false << false << true;
+        QTest::newRow("unmoving-list") << QString{} << 0 << true << true << true;
+        QTest::newRow("read-only") << QString{} << 0 << true << false << false;
+        QTest::newRow("no-scrollbar") << QString{} << -1 << true << false << true;
+        QTest::newRow("recorded-dxgi-rail") << QString("dec01-beta102-dxgi-daily-goal-before") << 0 << true << false << true;
+        QTest::newRow("recorded-nv12-rail") << QString("dec01-beta105-card-daily-180-after") << 0 << true << false << true;
+    }
+    void earnedObjectiveBelowFold() {
+        QFETCH(QString, recording);
+        QFETCH(int, start);
+        QFETCH(bool, pending);
+        QFETCH(bool, stuck);
+        QFETCH(bool, collect);
+        Scenes s;
+        const auto captureRoot = qEnvironmentVariable("OKWW_DAILY_LIST_REPLAY");
+        if (!recording.isEmpty() && captureRoot.isEmpty())
+            QSKIP("Provide OKWW_DAILY_LIST_REPLAY to include real capture and DXGI rail backgrounds");
+        cv::Mat background = s.frames["blank"].clone();
+        if (!recording.isEmpty()) {
+            background = readImage(captureRoot + "/" + recording + "/capture-frame.png");
+            QVERIFY(!background.empty());
+        }
+        // Retain the real thumb and background, shifting the thumb like the UI
+        // would after a drag. The OCR labels and earned objective are scripted.
+        const cv::Rect original{1868,205,8,225};
+        cv::Mat thumb = background(original).clone();
+        if (recording.isEmpty())
+            cv::rectangle(thumb, {1,0,6,225}, cv::Scalar(231,235,217), cv::FILLED);
+        for (int x=0;x<original.width;++x)
+            background.col(original.x-1).copyTo(background.col(original.x+x));
+        int offset=std::max(0,start), points=180, drags=0, claims=0, wrong=0, grip=0;
+        bool dragging=false;
+        auto update = [&] {
+            s.frames["blank"] = background.clone();
+            if (start>=0) thumb.copyTo(s.frames["blank"](cv::Rect{original.x,original.y+offset,original.width,original.height}));
+            s.words["blank"] = {s.word("活跃度",.15,.12),s.word("活跃度",.19,.90),s.word(QString::number(points),.2,.85,.035),
+                                  s.word("前往",.85,.41,.08),s.word("领取",.4,.45,.06)};
+            for (int i=0;i<5;++i) s.words["blank"].append(s.word(QString::number((i+1)*20),.35+i*.133,.90,.03));
+            if (pending && !claims && offset>=385) s.words["blank"].append(s.word("领取",.85,.67,.08));
+        };
+        update();
+        s.action=[&](const QJsonObject &event) {
+            if (event["op"]!="button" || event["name"]!="left") return;
+            if (event["down"].toBool()) {
+                dragging=std::abs(s.pointer.x()-1872)<6 && s.pointer.y()>=205+offset && s.pointer.y()<430+offset;
+                grip=s.pointer.y()-offset;
+            } else if (dragging) {
+                ++drags;
+                if (!stuck) offset=std::clamp(s.pointer.y()-grip,0,430);
+                dragging=false;
+                update();
+            } else if (pending && !claims && offset>=385 && s.pointer.y()>.65*s.size.height() &&
+                       s.pointer.y()<.72*s.size.height() && s.pointer.x()>.8*s.size.width()) {
+                ++claims;
+                points+=20;
+                update();
+            } else ++wrong;
+        };
+        s.c.task="DailyTask";
+        CombatSession combat(s.c,s.root,s.directory.path());
+        Daily daily(s.c,combat,daily_actions_test::detector(),s.root,s.directory.path());
+        const auto open=[&]{return DailyContractAccess::exercise(daily,0,collect ? 1 : 0);};
+        const auto first=open();
+        QVERIFY2(first["error"].toString().isEmpty(),qPrintable(first["error"].toString()));
+        const bool swept=start>=0 && collect && !stuck;
+        QCOMPARE(claims,int(swept && pending));
+        QCOMPARE(first["points"].toInt(),180+20*claims);
+        QVERIFY(std::abs(offset-std::max(0,start))<=4);
+        if (collect && start>=0) QVERIFY(drags>=1 && drags<=8);
+        else QCOMPARE(drags,0);
+        const auto firstDrags=drags;
+        const auto again=open();
+        QVERIFY(again["error"].toString().isEmpty());
+        // A stationary rail cannot certify a complete sweep. A confirmed sweep
+        // is reused when the same task reopens the page without any gameplay.
+        QCOMPARE(drags,stuck && collect && start>=0 ? firstDrags+1 : firstDrags);
+        QCOMPARE(wrong,0);
+        QVERIFY(s.input.idle());
+    }
     void missingStaminaRecoversOnlyNavigationAndNeverRepeatsMaterialActions() {
         for(int scenario=0;scenario<3;++scenario) {
             int reads=0,opens=0,retries=0,cubes=0,farms=0;
@@ -241,6 +366,114 @@ class DailyContracts : public QObject {
             QCOMPARE(reads,scenario==2?2:3);QCOMPARE(opens,reads);QCOMPARE(retries,scenario==2?1:2);
             QCOMPARE(modes.first(),QJsonValue(true));
             for(int i=1;i<modes.size();++i)QCOMPARE(modes[i],QJsonValue(false));
+        }
+    }
+    void basicDailySelectsLastTacetAfterScrolling_data() {
+        QTest::addColumn<bool>("streamed");
+        QTest::addColumn<int>("available");
+        QTest::addColumn<QString>("recordedCounters");
+        QTest::newRow("dxgi") << true << 60 << QString{};
+        QTest::newRow("capture-card") << false << 60 << QString{};
+        QTest::newRow("insufficient-dxgi") << true << 59 << QString{};
+        QTest::newRow("insufficient-capture-card") << false << 59 << QString{};
+        QTest::newRow("recorded-dxgi-60-plus-6") << true << 66 << QString("dec02-beta119-uu-sixty-verified");
+        QTest::newRow("recorded-dxgi-1-plus-6") << true << 7 << QString("dec02-beta119-uu-tacet21-post-claim-stamina");
+        QTest::newRow("recorded-card-57-plus-6") << false << 63 << QString("dec02-beta119-tacet-stamina-preflight");
+        QTest::newRow("recorded-card-4-plus-6") << false << 10 << QString("dec02-beta119-after-4c-stamina");
+    }
+    void basicDailySelectsLastTacetAfterScrolling() {
+        QFETCH(bool, streamed);
+        QFETCH(int, available);
+        QFETCH(QString, recordedCounters);
+        const auto folder = qEnvironmentVariable("OKWW_TACET_LAST_REPLAY");
+        if (folder.isEmpty()) QSKIP("Set OKWW_TACET_LAST_REPLAY to the real Tacet list captures");
+        const auto remote = qEnvironmentVariable("OKWW_TACET_LAST_REMOTE_REPLAY");
+        const auto upper = readImage(folder + "/tacet-list-top.png");
+        const auto lower = readImage(streamed && !remote.isEmpty() ? remote : folder + "/tacet-scroll-4.png");
+        QVERIFY(!upper.empty() && !lower.empty());
+
+        Scenes s;
+        s.frames["resources"] = upper.clone();
+        s.frames["bottom"] = lower.clone();
+        if (!recordedCounters.isEmpty()) {
+            const auto directory = qEnvironmentVariable("OKWW_DAILY_TACET_STAMINA_REPLAY");
+            if (directory.isEmpty()) QSKIP("Set OKWW_DAILY_TACET_STAMINA_REPLAY to the recorded stamina captures");
+            const auto counters = readImage(directory + '/' + recordedCounters + "/capture-frame.png");
+            QVERIFY(!counters.empty());
+            QCOMPARE(counters.size(), upper.size());
+            QCOMPARE(lower.size(), upper.size());
+            // Keep the recorded counter pixels and the recorded list independent.
+            // The latter contains the required scroll positions from the same layout.
+            const auto topRail = cv::Rect(0, 0, counters.cols, qRound(counters.rows * .10));
+            counters(topRail).copyTo(s.frames["resources"](topRail));
+            counters(topRail).copyTo(s.frames["bottom"](topRail));
+        }
+        s.frame("daily", {"gray_book_quest", "gray_book_boss"});
+        s.words["daily"] = {s.word("活跃度", .15, .12), s.word("活跃度", .195, .91),
+                            s.word("60", .2, .85, .035), s.word("120/180", .2, .4)};
+        Ocr ocr(s.root + "/assets/ocr/ppocrv6-small");
+        s.textOverride = [&](QRect area, QVector<TextLine> lines) {
+            if (s.scene == "resources" || s.scene == "bottom") {
+                lines = ocr.read(s.frames[s.scene], area, .68);
+                if (recordedCounters.isEmpty() && area.top() < 30 && area.bottom() < 140 && area.width() > 500) {
+                    lines = {s.word(QString("%1/240").arg(available), .68, .043, .055, .036)};
+                }
+            }
+            return lines;
+        };
+        s.profile.set("DailyTask", "Which to Farm", "Tacet Suppression");
+        s.profile.set("DailyTask", "Which Tacet Suppression to Farm", 21);
+        s.profile.set("DailyTask", "Reward Claim Mode", "Single");
+        s.profile.set("DailyTask", "Use Stamina Cubes for Daily", false);
+        s.profile.set("DailyTask", "Farm Nightmare Nest for Daily Echo", false);
+        s.c.task = "DailyTask";
+        s.c.streamedCapture = streamed;
+        s.c.state->loggedIn = true;
+        const auto boss = s.templates.box("gray_book_boss", s.size).center();
+        const auto expectedButton = QPoint(1745, qRound(s.size.height() * .813));
+        int downward = 0;
+        QPoint selected;
+        s.action = [&](const QJsonObject &event) {
+            if (s.keyUp(event, Input::keyCode("esc"))) {
+                s.scene = "world";
+            } else if ((s.scene == "resources" || s.scene == "bottom") &&
+                       event["op"] == "wheel" && event["steps"].toInt() < 0) {
+                ++downward;
+                if (s.scene == "resources") s.scene = "bottom";
+            } else if (s.leftUp(event)) {
+                if (s.scene == "daily" && (s.pointer - boss).manhattanLength() < 15)
+                    s.scene = "resources";
+                else if ((s.scene == "resources" || s.scene == "bottom") &&
+                         s.pointer.x() > s.size.width() * .77) {
+                    selected = s.pointer;
+                    throw Cancelled();
+                }
+            }
+        };
+        QString target;
+        int current = -1, reserve = -1;
+        s.c.info = [&](QString key, QString value) {
+            if (key == "目标副本") target = value;
+            if (key == "当前体力") current = value.toInt();
+            if (key == "备用体力") reserve = value.toInt();
+        };
+        s.show("daily");
+        CombatSession combat(s.c, s.root, s.directory.path());
+        Daily daily(s.c, combat, daily_actions_test::detector(), s.root, s.directory.path());
+        if (available >= 60) {
+            QVERIFY_THROWS_EXCEPTION(Cancelled, DailyContractAccess::completeBasicTacet(daily));
+            QVERIFY(downward > 0);
+            QVERIFY2(target.contains("第 21 项") && target.contains("无光之森无音区"), qPrintable(target));
+            QVERIFY((selected - expectedButton).manhattanLength() < 40);
+        } else {
+            DailyContractAccess::completeBasicTacet(daily);
+            QCOMPARE(downward, 0);
+            QVERIFY(selected.isNull());
+            QVERIFY(target.isEmpty());
+        }
+        if (!recordedCounters.isEmpty()) {
+            QCOMPARE(current, available - 6);
+            QCOMPARE(reserve, 6);
         }
     }
     void staminaRechecksThePageBeforeSpendingAgain_data() {

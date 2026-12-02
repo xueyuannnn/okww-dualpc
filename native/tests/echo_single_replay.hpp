@@ -51,6 +51,7 @@ struct Probe {
     bool enhanced_, realm_ = false, treasure_ = false, entryAtHeal_ = false, justEntered_ = false,
                     bypassWait_ = false, failed = false;
     bool remote = false, failNextRestart = false, confirmDomainOutcome = false;
+    bool staleCombatAfterVictory = false;
     int previousRewardReturns = 0;
     QList<int> weeklyOutcomes;
     QString walkResult_ = "combat";
@@ -180,7 +181,7 @@ inline std::optional<Match> Context::find(QString name, MatchOptions options) {
 }
 inline bool Combat::active() {
     p.events.append("active");
-    return p.scene & 2048;
+    return (p.scene & 2048) || (p.staleCombatAfterVictory && p.totalCompleted_ > 0);
 }
 inline void Combat::combatOnce(const CombatOptions &o) {
     p.events.append(

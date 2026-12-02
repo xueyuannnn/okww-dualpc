@@ -221,6 +221,7 @@ class Window final : public QMainWindow {
     void showCloudGameHint(const QString &text);
     QComboBox *captureSource_ = nullptr, *localCaptureTarget_ = nullptr,
               *dxgiMonitor_ = nullptr, *dxgiCaptureFps_ = nullptr, *localInputTarget_ = nullptr;
+    QComboBox *originalCapture_ = nullptr, *originalInput_ = nullptr, *originalResolution_ = nullptr;
     QLabel *dxgiRefresh_ = nullptr;
     void scanDesktopTargets();
     QHash<QString, QWidget *> settings_;

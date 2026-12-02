@@ -4,6 +4,7 @@
 #include "platform_workflow.hpp"
 #include "windows_compat.hpp"
 #include <QTransform>
+#include <QtCore/qfloat16.h>
 #include <d3d11.h>
 #include <dxgi1_2.h>
 #include <optional>
@@ -13,6 +14,7 @@
 #include <windows.graphics.capture.h>
 #include <windows.graphics.capture.interop.h>
 #include <windows.graphics.directx.direct3d11.interop.h>
+#include <dwmapi.h>
 #include <wrl/wrappers/corewrappers.h>
 #endif
 
@@ -481,6 +483,155 @@ class DxgiCompositionAssist {
         return SUCCEEDED(pool_->TryGetNextFrame(&frame));
     }
 };
+
+class OriginalWindowCapture {
+    bool initialized_ = false;
+    bool hdr_;
+    ComPtr<ID3D11Device> device_;
+    ComPtr<ID3D11DeviceContext> context_;
+    ComPtr<directx::Direct3D11::IDirect3DDevice> interopDevice_;
+    ComPtr<wgc::IDirect3D11CaptureFramePool> pool_;
+    ComPtr<wgc::IGraphicsCaptureSession> session_;
+    ComPtr<ID3D11Texture2D> staging_;
+    ABI::Windows::Graphics::SizeInt32 size_{};
+
+    auto format() const {
+        return hdr_ ? directx::DirectXPixelFormat_R16G16B16A16Float
+                    : directx::DirectXPixelFormat_B8G8R8A8UIntNormalized;
+    }
+    static void check(HRESULT status, const QString &operation) {
+        if (FAILED(status))
+            fail(operation + QString("（0x%1）").arg(quint32(status), 8, 16, QLatin1Char('0')));
+    }
+
+  public:
+    explicit OriginalWindowCapture(bool hdr) : hdr_(hdr) {}
+    ~OriginalWindowCapture() {
+        ComPtr<ABI::Windows::Foundation::IClosable> closable;
+        if (session_ && SUCCEEDED(session_.As(&closable))) closable->Close();
+        closable.Reset();
+        if (pool_ && SUCCEEDED(pool_.As(&closable))) closable->Close();
+        session_.Reset(); pool_.Reset(); interopDevice_.Reset();
+        if (initialized_) RoUninitialize();
+    }
+    void start(HWND window) {
+        check(RoInitialize(RO_INIT_MULTITHREADED), "WGC 初始化失败");
+        initialized_ = true;
+        ComPtr<IGraphicsCaptureItemInterop> factory;
+        check(RoGetActivationFactory(
+                  HStringReference(RuntimeClass_Windows_Graphics_Capture_GraphicsCaptureItem).Get(),
+                  IID_PPV_ARGS(&factory)), "WGC 窗口捕获不可用");
+        ComPtr<wgc::IGraphicsCaptureItem> item;
+        check(factory->CreateForWindow(window, IID_PPV_ARGS(&item)), "WGC 无法捕获所选窗口");
+        check(item->get_Size(&size_), "WGC 无法读取窗口尺寸");
+        check(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+                               nullptr, 0, D3D11_SDK_VERSION, &device_, nullptr, &context_),
+              "WGC 无法创建 Direct3D 设备");
+        ComPtr<IDXGIDevice> dxgi;
+        ComPtr<IInspectable> inspectable;
+        check(device_.As(&dxgi), "WGC 无法取得 DXGI 设备");
+        check(CreateDirect3D11DeviceFromDXGIDevice(dxgi.Get(), &inspectable), "WGC 无法包装 Direct3D 设备");
+        check(inspectable.As(&interopDevice_), "WGC 无法取得 Direct3D 接口");
+        ComPtr<wgc::IDirect3D11CaptureFramePoolStatics2> poolFactory;
+        check(RoGetActivationFactory(
+                  HStringReference(RuntimeClass_Windows_Graphics_Capture_Direct3D11CaptureFramePool).Get(),
+                  IID_PPV_ARGS(&poolFactory)), "WGC 帧池不可用");
+        check(poolFactory->CreateFreeThreaded(interopDevice_.Get(), format(), 2, size_, &pool_), "WGC 帧池创建失败");
+        check(pool_->CreateCaptureSession(item.Get(), &session_), "WGC 会话创建失败");
+        ComPtr<wgc::IGraphicsCaptureSession2> options;
+        if (SUCCEEDED(session_.As(&options))) options->put_IsCursorCaptureEnabled(false);
+        check(session_->StartCapture(), "WGC 无法开始捕获");
+    }
+    QImage frame(HWND window, const QRect &client) {
+        ComPtr<wgc::IDirect3D11CaptureFrame> frame;
+        check(pool_->TryGetNextFrame(&frame), "WGC 读取帧失败");
+        if (!frame) return {};
+        ABI::Windows::Graphics::SizeInt32 size{};
+        check(frame->get_ContentSize(&size), "WGC 无法读取画面尺寸");
+        if (size.Width <= 0 || size.Height <= 0)
+            return {};
+        if (size.Width != size_.Width || size.Height != size_.Height) {
+            frame.Reset();
+            check(pool_->Recreate(interopDevice_.Get(), format(), 2, size), "WGC 帧池尺寸更新失败");
+            size_ = size;
+            staging_.Reset();
+            return {};
+        }
+        if (size.Width < client.width() || size.Height < client.height())
+            return {};
+        RECT bounds{};
+        // WGC clips invisible resize borders from the capture item.
+        if (FAILED(DwmGetWindowAttribute(window, DWMWA_EXTENDED_FRAME_BOUNDS, &bounds, sizeof(bounds))))
+            GetWindowRect(window, &bounds);
+        const int x = size.Width == client.width() ? 0 : client.x() - bounds.left;
+        const int y = size.Height == client.height() ? 0 : client.y() - bounds.top;
+        if (x < 0 || y < 0 || x + client.width() > size.Width || y + client.height() > size.Height)
+            return {};
+        ComPtr<directx::Direct3D11::IDirect3DSurface> surface;
+        check(frame->get_Surface(&surface), "WGC 无法读取画面表面");
+        ComPtr<::Windows::Graphics::DirectX::Direct3D11::IDirect3DDxgiInterfaceAccess> access;
+        check(surface.As(&access), "WGC 无法取得画面接口");
+        ComPtr<ID3D11Texture2D> texture;
+        check(access->GetInterface(IID_PPV_ARGS(&texture)), "WGC 无法取得画面纹理");
+        D3D11_TEXTURE2D_DESC desc{};
+        texture->GetDesc(&desc);
+        if (UINT(x + client.width()) > desc.Width || UINT(y + client.height()) > desc.Height)
+            return {};
+        D3D11_TEXTURE2D_DESC stagingDesc{};
+        if (staging_) staging_->GetDesc(&stagingDesc);
+        if (!staging_ || stagingDesc.Width != UINT(client.width()) || stagingDesc.Height != UINT(client.height())) {
+            staging_.Reset();
+            desc.Width = client.width(); desc.Height = client.height();
+            desc.Usage = D3D11_USAGE_STAGING; desc.BindFlags = 0; desc.MiscFlags = 0;
+            desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+            check(device_->CreateTexture2D(&desc, nullptr, &staging_), "WGC 无法创建读回缓冲");
+        }
+        QImage image(client.size(), QImage::Format_RGB32);
+        if (image.isNull()) fail("WGC 画面缓冲分配失败");
+        const D3D11_BOX area{UINT(x), UINT(y), 0, UINT(x + client.width()), UINT(y + client.height()), 1};
+        context_->CopySubresourceRegion(staging_.Get(), 0, 0, 0, 0, texture.Get(), 0, &area);
+        D3D11_MAPPED_SUBRESOURCE mapped{};
+        check(context_->Map(staging_.Get(), 0, D3D11_MAP_READ, 0, &mapped), "WGC 纹理读回失败");
+        for (int row = 0; row < image.height(); ++row) {
+            const auto *src = static_cast<const uchar *>(mapped.pData) + size_t(row) * mapped.RowPitch;
+            auto *dst = image.scanLine(row);
+            if (!hdr_) {
+                memcpy(dst, src, size_t(image.width()) * 4);
+                continue;
+            }
+            const auto &table = hdrTable();
+            const auto *rgba = reinterpret_cast<const uint16_t *>(src);
+            for (int col = 0; col < image.width(); ++col, rgba += 4, dst += 4) {
+                dst[0] = table[rgba[2]];
+                dst[1] = table[rgba[1]];
+                dst[2] = table[rgba[0]];
+                dst[3] = 255;
+            }
+        }
+        context_->Unmap(staging_.Get(), 0);
+        return image;
+    }
+
+  private:
+    // ok-script WGC_HDR uses quarter exposure and Chilliant's sRGB approximation.
+    static const std::array<uint8_t, 65536> &hdrTable() {
+        static const auto table = [] {
+            std::array<uint8_t, 65536> result{};
+            for (unsigned bits = 0; bits < result.size(); ++bits) {
+                qfloat16 sample{};
+                const uint16_t encoded = uint16_t(bits);
+                memcpy(&sample, &encoded, sizeof(encoded));
+                const float linear = std::isnan(float(sample)) ? 0.f : std::clamp(float(sample) * .25f, 0.f, 1.f);
+                const float root = std::sqrt(linear), fourth = std::sqrt(root);
+                const float srgb = .662002687f * root + .684122060f * fourth
+                                 - .323583601f * std::sqrt(fourth) - .022541147f * linear;
+                result[bits] = uint8_t(std::lround(std::clamp(srgb, 0.f, 1.f) * 255.f));
+            }
+            return result;
+        }();
+        return table;
+    }
+};
 #endif
 
 } // namespace
@@ -500,6 +651,119 @@ bool isBlackDesktopFrame(const QImage &image) {
             if ((row(y)[x] & colorMask) != 0)
                 return false;
     return true;
+}
+
+void Capture::runOriginalWindow() {
+#ifndef OKWW_WINDOWS7
+    struct DpiGuard {
+        DPI_AWARENESS_CONTEXT previous =
+            wincompat::setThreadDpiContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+        ~DpiGuard() { if (previous) wincompat::setThreadDpiContext(previous); }
+    } dpi;
+    const QString requested = config_.s("original_pc.capture");
+    QStringList methods{"WGC", "WGC_HDR", "BitBlt_RenderFull"};
+    if (methods.removeOne(requested)) methods.prepend(requested);
+    FramePacer pacer;
+    QJsonObject window;
+    std::optional<DesktopTarget> target;
+    std::unique_ptr<OriginalWindowCapture> wgc;
+    std::unique_ptr<GdiFrame> gdi;
+    int method = 0;
+    i64 probe = 0, frameDeadline = 0;
+    constexpr i64 firstFrame = 1500000000LL;
+    {
+        std::lock_guard lock(mutex_);
+        negotiatedFps_ = 60;
+    }
+    while (!stop_) {
+        const auto began = std::chrono::steady_clock::now();
+        if (nowNs() >= probe) {
+            probe = nowNs() + 500000000LL;
+            const auto candidate = originalGameWindow();
+            if (candidate != window) {
+                window = candidate;
+                target.reset();
+                wgc.reset();
+                gdi.reset();
+                method = 0;
+                frameDeadline = 0;
+                {
+                    std::lock_guard lock(mutex_);
+                    originalWindow_ = {};
+                    originalBackend_ = {};
+                }
+                desktopRecovery("正在连接鸣潮窗口");
+            }
+        }
+        if (window.isEmpty()) {
+            desktopRecovery("等待鸣潮游戏窗口，请启动游戏或恢复窗口");
+        } else {
+            try {
+                if (!target) target.emplace(window);
+                const QRect client = target->rect();
+                const HWND hwnd = target->window();
+                if (client.width() > 8192 || client.height() > 8192)
+                    fail("鸣潮窗口尺寸超出采集范围");
+                if (!isGameLauncher(window) &&
+                    (client.width() < 1280 || client.height() < 720 ||
+                     std::abs(client.width() * 9 - client.height() * 16) > 16))
+                    fail("请将游戏客户区调整为 16:9，至少 1280 × 720");
+                const auto backend = methods.at(method);
+                if (!frameDeadline) frameDeadline = nowNs() + firstFrame;
+                QImage image;
+                if (backend == "BitBlt_RenderFull") {
+                    if (!gdi) gdi = std::make_unique<GdiFrame>();
+                    gdi->resize(client.size());
+                    constexpr UINT renderFull = 2;
+                    if (PrintWindow(hwnd, gdi->dc, PW_CLIENTONLY | renderFull)) {
+                        GdiFlush();
+                        image = QImage(static_cast<const uchar *>(gdi->data), client.width(),
+                                       client.height(), client.width() * 4, QImage::Format_RGB32);
+                    }
+                } else {
+                    if (!wgc) {
+                        wgc = std::make_unique<OriginalWindowCapture>(backend == "WGC_HDR");
+                        wgc->start(hwnd);
+                    }
+                    image = wgc->frame(hwnd, client);
+                }
+                if (!image.isNull() && !isBlackDesktopFrame(image)) {
+                    // Publish the identity before the first frame becomes visible to input.
+                    {
+                        std::lock_guard lock(mutex_);
+                        originalWindow_ = window;
+                        originalBackend_ = backend;
+                    }
+                    publish(image.constBits(), size_t(image.sizeInBytes()), image.width(), image.height(),
+                            int(image.bytesPerLine()), PixelFormat::BGRA32, false, nowNs());
+                    desktopRecovery({});
+                    frameDeadline = nowNs() + firstFrame;
+                } else if (image.isNull() && originalWindow() == window && backend != "BitBlt_RenderFull" &&
+                           !IsHungAppWindow(hwnd)) {
+                    // WGC may skip updates while the window is stationary.
+                    verifyUnchangedDesktop(nowNs());
+                } else if (nowNs() >= frameDeadline) {
+                    fail(backend + " 未收到有效窗口画面");
+                }
+            } catch (const std::exception &error) {
+                {
+                    std::lock_guard lock(mutex_);
+                    originalWindow_ = {};
+                }
+                desktopRecovery(errorText(error));
+                target.reset();
+                wgc.reset();
+                gdi.reset();
+                method = (method + 1) % methods.size();
+                frameDeadline = 0;
+                pacer.wait(began + std::chrono::milliseconds(100), stop_);
+            }
+        }
+        pacer.wait(began + std::chrono::milliseconds(16), stop_);
+    }
+#else
+    fail("此构建不支持原版单机模式");
+#endif
 }
 
 struct CaptureDesktopRunSdk {
@@ -791,6 +1055,10 @@ struct CaptureDesktopRunSdk {
     }
 };
 void Capture::runDesktop() {
+    if (config_.originalLocal()) {
+        runOriginalWindow();
+        return;
+    }
     CaptureDesktopRunSdk sdk{*this};
     rust::platformWorkflowRun(rust::WorkflowMethod::DesktopCaptureRun, {}, sdk);
 }

@@ -276,8 +276,42 @@ class EchoContracts : public QObject {
             const auto nextRound = std::find(firstCount, finalCount,
                                              QJsonValue(QJsonArray{"realm-check", 60.}));
             QVERIFY(nextRound != finalCount);
-            QVERIFY(std::find(firstCount, nextRound, combatProbe) != nextRound);
+            QCOMPARE(std::find(firstCount, nextRound, combatProbe) != nextRound, !domain);
         }
+    }
+    void instanceRepeatDisregardsStaleCombat_data() {
+        QTest::addColumn<bool>("remote");
+        QTest::newRow("capture-card") << false;
+        QTest::newRow("remote") << true;
+    }
+    void instanceRepeatDisregardsStaleCombat() {
+        QFETCH(bool, remote);
+        echo_single_test::Probe p(8202);
+        p.remote = remote;
+        p.config_["Advanced Skill Material Mode"] = false;
+        p.config_["Repeat Farm Count"] = 6;
+        p.justEntered_ = true;
+        p.confirmDomainOutcome = true;
+        p.staleCombatAfterVictory = true;
+
+        QCOMPARE(p.candidate(), 6);
+        QCOMPARE(p.totalCompleted_, 6);
+        QCOMPARE(p.attempts, 6);
+        const auto &events = p.events;
+        auto start = events.cbegin();
+        for (int round = 1; round < 6; ++round) {
+            const auto counted = std::find(start, events.cend(), QJsonValue(QJsonArray{
+                "info", "本副本轮数", QString("%1/6").arg(round)}));
+            QVERIFY(counted != events.cend());
+            const auto restart = std::find(counted, events.cend(), QJsonValue("restart-domain"));
+            QVERIFY(restart != events.cend());
+            QVERIFY(std::none_of(counted, restart, [](const QJsonValue &event) {
+                return event == QJsonValue("active") ||
+                    (event.isArray() && event.toArray().at(0) == QJsonValue("combat"));
+            }));
+            start = std::next(restart);
+        }
+        QCOMPARE(std::count(events.cbegin(), events.cend(), QJsonValue("restart-domain")), 5);
     }
     void echoPickupCombatProbe_data() {
         QTest::addColumn<bool>("domain");

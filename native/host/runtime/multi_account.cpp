@@ -1,6 +1,28 @@
 #include "multi_account.hpp"
 #include "workflow_abi.hpp"
 namespace okww::runtime {
+namespace {
+bool accountTerminalVisible(TaskContext &context) {
+    const auto lines = context.text(.43, .255, .91, .84, .72);
+    const auto slotMatches = [&](double left, double top, double right, double bottom,
+                                 const QString &pattern) {
+        const auto slot = gameBox(context.frame, left, top, right, bottom);
+        const QRegularExpression label(pattern);
+        return std::any_of(lines.begin(), lines.end(), [&](const TextLine &line) {
+            return slot.contains(line.center().toPoint()) &&
+                   label.match(normalizeNavigationText(line.text)).hasMatch();
+        });
+    };
+    const int firstRow = slotMatches(.43, .255, .55, .34, "^(?:活动|活動|events?)$") +
+                         slotMatches(.55, .255, .68, .34, "^(?:商城|store|shop)$") +
+                         slotMatches(.68, .255, .81, .34, "^(?:先[约約][电電][台臺]|pioneerpodcast)$");
+    const int secondRow = slotMatches(.43, .50, .55, .59, "^(?:共[鸣鳴]者|resonators?)$") +
+                          slotMatches(.55, .50, .68, .59, "^(?:[编編][队隊]|team|teamsetup)$") +
+                          slotMatches(.68, .50, .81, .59, "^(?:[数數][据據][坞塢]|databank)$");
+    return firstRow >= 2 && secondRow >= 2;
+}
+} // namespace
+
 QJsonObject accountDailyOverrides(const Profile &profile, const QString &account) {
     if (!profile.value("MultiAccountDailyTask", "Independent Account Config", false).toBool())
         return {};
@@ -185,6 +207,15 @@ std::optional<TextLine> MultiAccountDaily::rustRun(int method, AccountCycle *cyc
                 navigation_.ensureMain(a[0]);
                 break;
             }
+            case rust::WorkflowOp::AccountReturnScene: {
+                if (navigation_.inWorld()) {
+                    out[0] = 2;
+                    out[1] = double(c_.frameVersion);
+                } else if (accountTerminalVisible(c_)) {
+                    out[0] = 1;
+                }
+                break;
+            }
             case rust::WorkflowOp::AccountEscape: {
                 c_.key("esc", a[0]);
                 break;
@@ -303,7 +334,7 @@ std::optional<TextLine> MultiAccountDaily::rustRun(int method, AccountCycle *cyc
                 break;
             }
             case rust::WorkflowOp::AccountCountInfo: {
-                c_.info("多账号日常", QString("已完成 %1 个账号").arg(cycle->count()));
+                c_.info("多账号日常", QString("已完成 %1 个账号").arg(int(a[0])));
                 break;
             }
             case rust::WorkflowOp::ChooseAccount: {
@@ -352,7 +383,8 @@ std::optional<TextLine> MultiAccountDaily::rustRun(int method, AccountCycle *cyc
                     "达到账号数量上限，剩余账号未运行",
                     "未识别到登录按钮，停止切换账号",
                     "日常完成后登录框显示的账号发生变化，已停止",
-                    "已达到账号数量上限，但无法确认账号列表已收起并保留原账号"};
+                    "已达到账号数量上限，但无法确认账号列表已收起并保留原账号",
+                    "当前账号日常已执行，但未确认回到大世界"};
                 fail(errors.at(int(a[0])));
                 break;
             }

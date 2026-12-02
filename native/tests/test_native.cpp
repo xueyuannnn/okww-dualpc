@@ -345,6 +345,7 @@ class NativeTests : public QObject {
         config.set("capture.source", "desktop");
         config.set("capture.local_backend", "DXGI");
         config.set("capture.recognition_mode", "local");
+        config.set("original_pc.input", "Pynput");
         config.set("kmbox.protocol", "sendinput");
         config.set("kmbox.dry_run", true);
         QJsonObject environment{{"executable", "ChatGPT.exe"}, {"class", "Chrome_WidgetWin_1"},
@@ -378,6 +379,7 @@ class NativeTests : public QObject {
         config.set("capture.source", "desktop");
         config.set("capture.local_backend", "DXGI");
         config.set("capture.recognition_mode", "local");
+        config.set("original_pc.input", "Pynput");
         config.set("kmbox.protocol", "sendinput");
         config.set("kmbox.dry_run", true);
         QJsonObject environment{{"executable", "launcher_main.exe"}, {"class", "HwndWrapper[launcher_main;;fixture]"},
@@ -462,6 +464,7 @@ class NativeTests : public QObject {
         config.set("capture.local_target", QJsonObject{{"kind","monitor"},{"id","test"}});
         for (auto backend : {"DXGI", "WIN32"}) {
             config.set("capture.local_backend", backend);
+            config.set("capture.recognition_mode", "remote");
             for (int fps : {1, 75, 540, 1000}) {
                 config.set("capture.local_fps",fps);
                 config.validateCapture();
@@ -525,6 +528,92 @@ class NativeTests : public QObject {
         controller.key(5,false); controller.button("right",false); controller.release(); controller.close();
         QCOMPARE(controller.history().size(),9); // Unowned key-up is not sent to the desktop.
     }
+#ifndef OKWW_WINDOWS7
+    void originalPostMessageStaysOnTheCapturedWindow() {
+        struct Event { UINT message; WPARAM wparam; LPARAM lparam; };
+        std::vector<Event> messages;
+        WNDCLASSW windowClass{};
+        windowClass.hInstance = GetModuleHandleW(nullptr);
+        windowClass.lpszClassName = L"OKWW.PostMessage.Test";
+        windowClass.lpfnWndProc = [](HWND window, UINT message, WPARAM wparam, LPARAM lparam) -> LRESULT {
+            if (message == WM_NCCREATE) {
+                const auto *creation = reinterpret_cast<const CREATESTRUCTW *>(lparam);
+                SetWindowLongPtrW(window, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(creation->lpCreateParams));
+            }
+            auto *events = reinterpret_cast<std::vector<Event> *>(GetWindowLongPtrW(window, GWLP_USERDATA));
+            if (events && (message == WM_KEYDOWN || message == WM_KEYUP ||
+                           message == WM_MOUSEMOVE || message == WM_LBUTTONDOWN || message == WM_LBUTTONUP)) {
+                events->push_back({message, wparam, lparam});
+                return 0;
+            }
+            if (message == WM_ACTIVATE) return 0;
+            return DefWindowProcW(window, message, wparam, lparam);
+        };
+        QVERIFY(RegisterClassW(&windowClass));
+        const auto window = CreateWindowExW(0, windowClass.lpszClassName, L"Input fixture", WS_OVERLAPPED,
+                                            0, 0, 300, 200, nullptr, nullptr, windowClass.hInstance, &messages);
+        QVERIFY(window);
+        messages.clear();
+        const auto identity = QJsonObject{{"hwnd", QString::number(quintptr(window))},
+                                          {"pid", int(GetCurrentProcessId())}};
+        auto active = identity;
+        auto config = Config::defaults();
+        config.set("capture.source", "desktop");
+        Controller controller(config, {}, {}, [&active] { return active; });
+        controller.connect();
+        controller.move(30, 40);
+        controller.button("left", true);
+        controller.key(59, true);
+        active = {};
+        controller.release();
+        QVERIFY_THROWS_EXCEPTION(LocalInputBlocked, controller.key(26, true));
+        controller.release();
+        MSG event{};
+        while (PeekMessageW(&event, window, 0, 0, PM_REMOVE)) DispatchMessageW(&event);
+        DestroyWindow(window);
+        UnregisterClassW(windowClass.lpszClassName, windowClass.hInstance);
+        QCOMPARE(messages.size(), size_t(5));
+        QCOMPARE(messages[0].message, UINT(WM_MOUSEMOVE));
+        QCOMPARE(messages[0].lparam, LPARAM(MAKELPARAM(30, 40)));
+        QCOMPARE(messages[1].message, UINT(WM_LBUTTONDOWN));
+        QCOMPARE(messages[2].wparam, WPARAM(VK_F2));
+        QCOMPARE(messages[3].message, UINT(WM_KEYUP));
+        QCOMPARE(messages[4].message, UINT(WM_LBUTTONUP));
+    }
+    void originalSinglePcUsesItsOwnSettingsAndTransport() {
+        auto config = Config::defaults();
+        config.set("capture.source", "desktop");
+        config.set("capture.local_backend", "DXGI");
+        config.set("capture.local_fps", 0);
+        config.set("capture.crop", QJsonArray{100, 100, 1000, 600});
+        config.set("kmbox.target_enabled", true);
+        config.set("kmbox.ui_click_hold", .45);
+        config.set("original_pc.recognition_width", 1600);
+        config.set("original_pc.recognition_height", 900);
+        config.set("kmbox.dry_run", true);
+        QVERIFY(config.originalLocal());
+        config.validateCapture();
+        config.validateBox();
+        QCOMPARE(config.n("capture.output_width"), 1600);
+        QVERIFY(!config.get("capture.crop").isArray());
+        QCOMPARE(config.d("kmbox.ui_click_hold"), .12);
+        Controller controller(config);
+        controller.connect();
+        QCOMPARE(controller.state()["protocol"].toString(), QString("postmessage"));
+        controller.key(26, true);
+        controller.release();
+        QCOMPARE(controller.state()["keys"].toArray().size(), 0);
+        config.set("original_pc.input", "Pynput");
+        Controller foreground(config);
+        foreground.connect();
+        QCOMPARE(foreground.state()["protocol"].toString(), QString("pynput"));
+        config.set("capture.recognition_mode", "remote");
+        QVERIFY(!config.originalLocal());
+        QVERIFY(config.get("capture.crop").isArray());
+        QCOMPARE(config.n("capture.output_width"), 1920);
+        QCOMPARE(config.s("kmbox.protocol"), QString("kmbox_net"));
+    }
+#endif
     void previewOwnsConvertedPixelsAfterCaptureBufferIsReused() {
         for (auto format : {PixelFormat::NV12, PixelFormat::BGR24}) {
             QImage published, copied;

@@ -2,6 +2,7 @@ import json
 import os
 from pathlib import Path
 import subprocess
+import sys
 from types import SimpleNamespace
 from unittest.mock import Mock
 
@@ -147,6 +148,161 @@ def _recorded_sola_frame(path, tmp_path):
     return task, offline_ocr
 
 
+def test_recorded_ending_save_prompt_can_resume_without_leaving_the_story(tmp_path):
+    task, ocr = _recorded_sola_frame("dec02-beta121-sola-resume-post-narration/capture-frame.png", tmp_path)
+    boxes = ocr((0, 0, 1, .987))
+    button = task._label(boxes, "确认", (.43, .77, .57, .92))
+    assert button and task._resume_state(boxes)
+    assert not task._resume_state([button])
+    assert not task._ending_save_prompt([button, Box(652, 465, 604, 34, name="是否保存当前游戏进度")])
+    assert task._play_step(boxes, None)
+    task.click.assert_called_once_with(button, after_sleep=.55)
+    assert not task._black_shores_prompt_confirmed
+
+
+@pytest.mark.parametrize("all_claimed", [False, True])
+def test_recorded_black_shores_prompt_resumes_without_restarting_the_saved_journey(tmp_path, all_claimed):
+    task, ocr = _recorded_sola_frame("dec02-beta119-uu-sola-dec03-confirm-before/capture-frame.png", tmp_path)
+    prompt = ocr((0, 0, 1, 1))
+    button = task._label(prompt, "确认", (.43, .77, .57, .92))
+    assert button
+    assert task._resume_state(prompt)
+    assert not task._resume_state([button])
+    lobby = [Box(1590, 795, 154, 43, name="开始新学期"), Box(1590, 900, 154, 43, name="继续旅程")]
+    task._read = Mock(side_effect=[prompt, prompt, lobby])
+    task.wait_until = lambda predicate, **_: predicate()
+    task.screenshot = Mock()
+
+    def collect_rewards(boxes, parent):
+        assert boxes is lobby and parent(boxes)
+        task._claim_log["常驻奖励"] = "15/15" if all_claimed else "12/15"
+        task._astrite_remaining.update({"限时奖励": 0, "常驻奖励": 0 if all_claimed else 1})
+        return boxes
+
+    task._collect_rewards = Mock(side_effect=collect_rewards)
+    if all_claimed:
+        assert task.run() == {"常驻奖励": "15/15"}
+    else:
+        with pytest.raises(RuntimeError, match="已返回活动大厅，游戏提示前往黑海岸找守岸人"):
+            task.run()
+    task.click.assert_called_once_with(button, after_sleep=.55)
+    task._collect_rewards.assert_called_once()
+    assert task._read.call_count == 3
+
+
+def test_recorded_black_shores_world_recovery_stops_at_the_confirmed_beacon(tmp_path):
+    captures = (
+        "dec02-qa-after-free-nest-interrupt",
+        "dec02-beta124-sola-quest-journal-view",
+        "dec02-beta124-sola-quest-map",
+        "dec02-beta124-sola-event-map-go-after",
+        "dec02-beta124-sola-beacon-distance",
+    )
+    pages = []
+    for capture in captures:
+        task, ocr = _recorded_sola_frame(f"{capture}/capture-frame.png", tmp_path)
+        pages.append(ocr((0, 0, 1, .987)))
+    world, journal, map_page, dialog, arrival = pages
+    assert task._shores_world_distance(world) == 4489
+    assert task._shores_world_distance(arrival) == 31
+    assert task._shores_journal_go(journal).name == "前往"
+    assert task._shores_map_go(map_page).name == "前往"
+    assert task._shores_travel_confirm(dialog).name == "确认"
+    assert task._shores_journal_go([b for b in journal if "第二索拉学院" not in b.name]) is None
+    assert task._shores_map_go([b for b in map_page if "守岸人" not in b.name]) is None
+    assert task._shores_travel_confirm([b for b in dialog if "追踪目标" not in b.name]) is None
+
+    task._read = Mock(side_effect=pages)
+    task.send_key = Mock()
+    task.log_info = Mock()
+    task.info_set = Mock()
+    task.screenshot = Mock()
+    task.wait_until = lambda predicate, **_: predicate()
+    with pytest.raises(RuntimeError, match="31 米.*与守岸人交谈"):
+        task.run()
+    task.send_key.assert_called_once_with("j", after_sleep=.6)
+    assert [call.args[0].name for call in task.click.call_args_list] == ["前往", "前往", "确认"]
+    assert not task._story_ending
+    assert not task._claim_log
+
+    task._read = Mock(return_value=arrival)
+    task.click.reset_mock()
+    task.send_key.reset_mock()
+    with pytest.raises(RuntimeError, match="31 米.*与守岸人交谈"):
+        task.run()
+    task.send_key.assert_not_called()
+    task.click.assert_not_called()
+
+
+def test_black_shores_does_not_act_on_unrelated_world_tasks():
+    class ScreenTask(GalGameTask):
+        width = 1920
+        height = 1080
+
+    task = object.__new__(ScreenTask)
+    boxes = [Box(44, 269, 280, 35, name="潮声、海岸与水蓝色的夜晚"),
+             Box(53, 315, 350, 32, name="与守岸人交谈，前往「不同的地点」"),
+             Box(55, 352, 70, 29, name="4489米")]
+    assert task._shores_world_distance(boxes) is None
+    task._read = Mock(return_value=boxes)
+    task._resume_state = Mock(return_value=False)
+    task.send_key = Mock()
+    task.click = Mock()
+    task.wait_until = lambda predicate, **_: predicate()
+    with pytest.raises(RuntimeError, match="请先打开"):
+        task.run()
+    task.send_key.assert_not_called()
+    task.click.assert_not_called()
+
+
+@pytest.mark.parametrize("guard", ["options", "playtime"])
+def test_black_shores_stops_when_journal_options_or_playtime_confirmation_are_missing(guard):
+    class ScreenTask(GalGameTask):
+        width = 1920
+        height = 1080
+
+    task = object.__new__(ScreenTask)
+    world = [Box(41, 266, 322, 34, name="潮声、海岸与水蓝色的夜晚"),
+             Box(53, 314, 352, 33, name="与守岸人交谈，前往「漂泊的终点」"),
+             Box(55, 353, 67, 24, name="4489米")]
+    next_page = [Box(719, 476, 482, 34, name="您的游玩时长已经达到3小时"),
+                 Box(1220, 650, 73, 44, name="确认")] if guard == "playtime" else []
+    task.next_frame = Mock()
+    task.ocr = Mock(side_effect=[world, next_page])
+    task.screenshot = Mock()
+    task.send_key = Mock()
+    task.click = Mock()
+    task.wait_until = lambda predicate, **_: predicate()
+    with pytest.raises(RuntimeError, match="游戏时长" if guard == "playtime" else "任务日志"):
+        task.run()
+    task.send_key.assert_called_once_with("j", after_sleep=.6)
+    task.click.assert_not_called()
+
+
+def test_right_dialogue_choice_survives_missing_key_ocr(tmp_path):
+    task, offline_ocr = _recorded_sola_frame(
+        "profile-dec02-beta118-card-sola-resume/screenshots/errors/20261202-014919-941.png",
+        tmp_path,
+    )
+    page = [box for box in offline_ocr((0, 0, 1, .987)) if box.name.strip() != "F"]
+    option = next(box for box in page if "骑士与冒险者" in box.name)
+    assert task._resume_state(page)
+    assert task._play_step(page, None)
+    task.click.assert_called_once_with(option, after_sleep=.65)
+    task.click.reset_mock()
+    for left, right in ((.66, .685), (.688, .705)):
+        altered = task.frame.copy()
+        altered[option.y:option.y + 70, round(left * task.width):round(right * task.width)] = 0
+        task_type = type("ChoiceWithoutMarker", (type(task),), {"frame": property(lambda _: altered)})
+        variant = object.__new__(task_type)
+        variant.reset_to_start()
+        variant.click = Mock()
+        variant.ocr = Mock(return_value=[])
+        assert not variant._right_dialogue_choice(page)
+        assert not variant._dialogue(page)
+        variant.click.assert_not_called()
+
+
 @pytest.mark.parametrize("capture", [
     "dec01-beta91-sola-rewards-page",
     "dec01-beta98-card-sola-reward-proof",
@@ -268,6 +424,85 @@ def test_milestone_fallback_does_not_reinterpret_an_unrelated_prompt():
     assert not task._play_step([unrelated], None)
     task.ocr.assert_not_called()
     task.click.assert_not_called()
+
+
+@pytest.mark.parametrize("capture", [
+    "profile-dec01-beta107-dxgi-sola-milestone-confirm/logs/diagnostics/"
+    "20261201-160740-230-b2e4e4e8/screenshot.png",
+    "dec01-beta105-sola-unlock-advanced/capture-frame.png",
+])
+def test_recorded_course_transition_recovers_with_the_visible_speed_hint(tmp_path, monkeypatch, capture):
+    task, offline_ocr = _recorded_sola_frame(capture, tmp_path)
+    page = offline_ocr((0, 0, 1, .987))
+    status = task._course_transition(page)
+    assert status
+    if "diagnostics" in capture:
+        assert not any(box.name in ("Ctrl", "倍速播放") for box in page)
+    task._read = Mock(side_effect=[page, []])
+    task.verify_start_state = Mock(return_value=True)
+    task.log_info = Mock()
+    task.sleep = Mock()
+    task.send_key = Mock()
+    task._play_step = Mock(return_value=True)
+    task._all_rewards_earned = Mock(return_value=True)
+    monkeypatch.setattr(sys.modules[GalGameTask.__module__], "monotonic", lambda: 0)
+    assert task.run() == {}
+    task.send_key.assert_called_once_with("ctrl", down_time=1.4, after_sleep=.25)
+    task._play_step.assert_called_once_with([], None)
+    task.click.assert_not_called()
+    assert [log.args[0] for log in task.log_info.call_args_list[-3:]] == [
+        f"等待课程过场：{status.name}", "课程过场已发送 Ctrl 加速", "课程过场已结束，用时 0.0 秒",
+    ]
+
+
+@pytest.mark.parametrize("hint,delivered", [(False, False), (True, False), (True, True)])
+def test_course_transition_has_one_deadline_even_with_speed_retries(monkeypatch, hint, delivered):
+    class Task(GalGameTask):
+        width, height = 1920, 1080
+
+    task = object.__new__(Task)
+    date = Box(78, 56, 117, 60, name="07/03")
+    status = Box(786, 962, 285, 40, name="正在学习通识课程.")
+    ctrl = Box(1756, 959, 36, 24, name="Ctrl")
+    speed = Box(1723, 986, 95, 35, name="倍速播放")
+    task._read = Mock(return_value=[date, status])
+    task.verify_start_state = Mock(return_value=True)
+    task.log_info = Mock()
+    task.click = Mock()
+    task.screenshot = Mock()
+    task.send_key = Mock(return_value=delivered)
+    task.ocr = Mock(return_value=[ctrl, speed] if hint else [ctrl])
+    task._play_step = Mock(return_value=False)
+    elapsed = 0
+
+    def sleep(_):
+        nonlocal elapsed
+        elapsed += 10
+
+    task.sleep = sleep
+    monkeypatch.setattr(sys.modules[GalGameTask.__module__], "monotonic", lambda: elapsed)
+    with pytest.raises(RuntimeError, match="课程过场长时间未结束"):
+        task.run()
+    assert 125 <= elapsed < 135
+    assert (task.send_key.call_count > 1) is hint
+    course_events = [log.args[0] for log in task.log_info.call_args_list if "课程过场" in log.args[0]]
+    expected = ["等待课程过场：正在学习通识课程."]
+    if delivered:
+        expected.append("课程过场已发送 Ctrl 加速")
+    assert course_events == expected
+    task._play_step.assert_not_called()
+    task.click.assert_not_called()
+    task.screenshot.assert_called_once_with("galgame_stopped")
+
+
+@pytest.mark.parametrize("text,top", [
+    ("正在学习通识课程...", 510),
+    ("是否学习通识课程？", 962),
+    ("正在学习通识课程设置", 962),
+])
+def test_course_transition_requires_status_in_the_expected_region(text, top):
+    task = SimpleNamespace(width=1920, height=1080)
+    assert GalGameTask._course_transition(task, [Box(786, top, 285, 40, name=text)]) is None
 
 
 def test_recorded_lottery_only_uses_the_exit_control(tmp_path):

@@ -9,7 +9,7 @@ import numpy as np
 
 from dualpc.settings import Settings
 from src.task.native_activity import NativeActivity
-from src.task.CultivationTask import CultivationError, CultivationTask, MaterialGoal
+from src.task.CultivationTask import CultivationError, CultivationTask, EchoRow, MaterialGoal
 from src.task.GalGameTask import GalGameTask
 from src.task.RahaiBlocksTask import RahaiBlocksTask
 from src.task import rahai_blocks
@@ -543,6 +543,110 @@ def test_cultivation_rereads_only_the_selected_echo_row(same_row):
     task.scroll_relative.assert_not_called()
 
 
+@pytest.mark.parametrize('scene', ['verified', 'wrong_target', 'not_cleared', 'native_failure', 'standalone'])
+def test_cultivation_nest_handoff_verifies_current_target(scene):
+    from ok import Box
+
+    class Task(CultivationTask):
+        width = 1920
+        height = 1080
+
+    task = object.__new__(Task)
+    button = Box(1676, 883, 100, 34, name='直接挑战')
+    before = EchoRow('nightmare', '穂波市梦魔聚落', button, 0, 36)
+    after = EchoRow('nightmare', '另一处聚落' if scene == 'wrong_target' else before.name,
+                    button, 30 if scene == 'not_cleared' else 36, 36)
+    task.find_echo_row = Mock(side_effect=[before, after])
+    task.ensure_main = Mock()
+    task.tr = Mock(side_effect=lambda value: value)
+    task.log_info = Mock()
+    task.info_set = Mock()
+    legacy = Mock()
+    task.get_task_by_class = Mock(return_value=legacy)
+    channel = Mock()
+    channel.request.return_value = {'handled': scene != 'native_failure'}
+    task._executor = SimpleNamespace(interaction=SimpleNamespace(
+        native_channel=None if scene == 'standalone' else channel))
+
+    if scene in {'verified', 'standalone'}:
+        assert task.farm_nightmare_row()
+        task.info_set.assert_called_once_with('养成聚落', '36/36')
+    else:
+        with pytest.raises(CultivationError, match='未确认'):
+            task.farm_nightmare_row()
+        task.info_set.assert_not_called()
+
+    if scene == 'standalone':
+        channel.request.assert_not_called()
+        legacy.combat_nest.assert_called_once()
+        assert legacy.combat_nest.call_args.args[0].box == button
+    else:
+        channel.request.assert_called_once_with('script_builtin', task='CultivationNightmareNest',
+                                                x=1726 / 1920, y=900 / 1080, name=before.name)
+        task.get_task_by_class.assert_not_called()
+    if scene == 'native_failure':
+        assert task.find_echo_row.call_count == 1
+        task.ensure_main.assert_not_called()
+
+
+@pytest.mark.parametrize('scene', ['same_row', 'shifted_crop', 'different_target', 'wrong_row',
+                                   'ambiguous_button', 'no_stamina'])
+def test_cultivation_tacet_rechecks_visible_row_without_reopening(scene):
+    from ok import Box
+
+    class Task(CultivationTask):
+        width = 1920
+        height = 1080
+
+    task = object.__new__(Task)
+    target = '无光之森无音区'
+    first_button = Box(1676, 913, 103, 35, name='直接挑战')
+    old = EchoRow('tacet', target, first_button)
+    current_button = Box(1676, 908 if scene == 'shifted_crop' else 913, 103, 35, name='直接挑战')
+    label = Box(886, 908 if scene == 'shifted_crop' else 913, 219, 35,
+                name='烬心域无音区' if scene == 'different_target' else target)
+    boxes = [label, Box(1676, 699, 103, 35, name='直接挑战')]
+    if scene != 'wrong_row':
+        boxes.append(current_button)
+    if scene == 'ambiguous_button':
+        boxes.append(Box(1660, 920, 103, 35, name='直接挑战'))
+    task.next_frame = Mock()
+    task.ocr = Mock(return_value=boxes)
+    task.tr = Mock(side_effect=lambda value: value)
+    task.find_echo_row = Mock(return_value=old)
+    task.open_cultivation = Mock()
+    task.read_current_stamina = Mock(return_value=59 if scene == 'no_stamina' else 200)
+    task.start_selected_challenge = Mock()
+    task.click = Mock()
+    task.fight = Mock()
+    task.claim_reward = Mock(return_value=200)
+    task.read_remaining_stamina = Mock(return_value=140)
+    task.info_incr = Mock()
+    task.restart_challenge = Mock()
+    task.leave_challenge = Mock()
+
+    if scene in {'same_row', 'shifted_crop'}:
+        assert task.farm_tacet_row(claim_limit=1) == 60
+        task.click.assert_called_once_with(current_button, after_sleep=1)
+        task.start_selected_challenge.assert_called_once()
+        task.fight.assert_called_once()
+        task.claim_reward.assert_called_once()
+        task.leave_challenge.assert_called_once()
+        assert task.click.call_args.args[0] is current_button
+    else:
+        if scene == 'no_stamina':
+            assert task.farm_tacet_row(claim_limit=1) == 0
+            task.ocr.assert_not_called()
+        else:
+            with pytest.raises(CultivationError):
+                task.farm_tacet_row(claim_limit=1)
+        task.click.assert_not_called()
+        task.claim_reward.assert_not_called()
+    task.find_echo_row.assert_called_once_with('tacet')
+    task.open_cultivation.assert_not_called()
+    task.restart_challenge.assert_not_called()
+
+
 def test_cultivation_skips_complete_and_exhausted_rows():
     ascension, skill = CultivationTask.MATERIALS
     task = object.__new__(CultivationTask)
@@ -602,8 +706,7 @@ def cultivation_skill_row():
     task.ocr = Mock(side_effect=read_ocr)
     task.tr = Mock(side_effect=lambda value: value)
     task.click = Mock()
-    task.wait_feature = Mock(return_value=True)
-    task.click_team_challenge = Mock()
+    task.start_selected_challenge = Mock()
     task.wait_in_team_and_world = Mock()
     task.teleport_timeout = 100
     return task, boxes, quantity, challenge
@@ -636,12 +739,68 @@ def test_cultivation_only_clicks_the_verified_material_challenge(cultivation_ski
         task.enter_challenge(CultivationTask.WEEKLY_MATERIAL)
         assert task.click.call_count == 1
         assert task.click.call_args.args[0] is challenge
-        task.click_team_challenge.assert_called_once()
+        task.start_selected_challenge.assert_called_once()
     else:
         with pytest.raises(CultivationError):
             task.enter_challenge(CultivationTask.WEEKLY_MATERIAL)
         task.click.assert_not_called()
-        task.click_team_challenge.assert_not_called()
+        task.start_selected_challenge.assert_not_called()
+
+
+@pytest.mark.parametrize('scene', ['template', 'team', 'details', 'only_start', 'only_solo',
+                                   'wrong_row', 'duplicate_start', 'details_stays_open'])
+def test_cultivation_distinguishes_challenge_screens(scene):
+    from ok import Box
+
+    class Task(CultivationTask):
+        width = 1920
+        height = 1080
+
+    task = object.__new__(Task)
+    start = Box(1585, 979, 133, 30, name='开启挑战')
+    quick = Box(1270, 979, 130, 30, name='快速编队')
+    solo = Box(1480, 968, 118, 30, name='单人挑战')
+    reward = Box(1228, 718, 96, 28, name='奖励预览')
+    team = [start, quick]
+    details = [solo, reward]
+    initial = {
+        'template': [], 'team': team, 'details': details, 'only_start': [start],
+        'only_solo': [solo], 'wrong_row': [start, Box(1270, 941, 130, 27, name='快速编队')],
+        'duplicate_start': team + [Box(1630, 938, 130, 26, name='开启挑战')],
+        'details_stays_open': details,
+    }[scene]
+    visible = initial
+
+    def read_ocr(x, y, right, bottom, **_):
+        return [box for box in visible if x <= box.center()[0] / task.width <= right
+                and y <= box.center()[1] / task.height <= bottom]
+
+    def click(box, **_):
+        nonlocal visible
+        if box is solo and scene == 'details':
+            visible = team
+
+    task.ocr = Mock(side_effect=read_ocr)
+    task.click = Mock(side_effect=click)
+    task.find_one = Mock(return_value=start if scene == 'template' else None)
+    task.wait_until = Mock(side_effect=lambda check, **_: check())
+    task.wait_click_skip_dialog_confirm = Mock()
+    task.wait_in_team_and_world = Mock()
+    task.teleport_timeout = 100
+    task.tr = Mock(side_effect=lambda value: value)
+
+    if scene in {'template', 'team', 'details'}:
+        task.start_selected_challenge()
+        expected = [solo, start] if scene == 'details' else [start]
+        assert [call.args[0] for call in task.click.call_args_list] == expected
+        task.wait_click_skip_dialog_confirm.assert_called_once()
+        task.wait_in_team_and_world.assert_called_once_with(time_out=100)
+    else:
+        with pytest.raises(CultivationError):
+            task.start_selected_challenge()
+        expected = [solo] if scene == 'details_stays_open' else []
+        assert [call.args[0] for call in task.click.call_args_list] == expected
+        task.wait_in_team_and_world.assert_not_called()
 
 
 def test_cultivation_requires_verified_single_claim():

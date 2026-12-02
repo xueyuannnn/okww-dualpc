@@ -30,6 +30,7 @@ QRect virtualDesktopRect();
 INPUT hidInput(int usage, bool down);
 QJsonObject localInputEnvironment();
 bool isGameLauncher(const QJsonObject &environment);
+QJsonObject originalGameWindow();
 // Diagnostic captions must never wait for another thread in this process.
 QString desktopWindowCaption(HWND window);
 inline constexpr ULONG_PTR localInputTag = 0x4F4B5757;

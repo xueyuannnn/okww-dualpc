@@ -104,6 +104,34 @@ impl Host {
         }
         Ok(())
     }
+    fn finish_current_account(&self) -> Result {
+        let escaped = Cell::new(false);
+        let world_since = Cell::new(None);
+        let confirmed = self.wait_for_interval(
+            || {
+                let [scene, sequence, _] = self.call(Op::AccountReturnScene, &[])?;
+                if scene == 2. {
+                    let now = self.scalar(Op::Now, &[])?;
+                    let Some((began, first_frame)) = world_since.get() else {
+                        world_since.set(Some((now, sequence)));
+                        return Ok(false);
+                    };
+                    return Ok(sequence != first_frame && now - began >= 0.5);
+                }
+                world_since.set(None);
+                if scene == 1. && !escaped.replace(true) {
+                    self.action(Op::AccountEscape, &[0.])?;
+                }
+                Ok(false)
+            },
+            12.,
+            0.25,
+        )?;
+        if !confirmed {
+            self.action(Op::AccountFailure, &[10.])?;
+        }
+        Ok(())
+    }
     fn run_accounts(&self) -> Result {
         self.action(Op::CreateAccountCycle, &[])?;
         let maximum = (self.scalar(Op::MaximumAccountCount, &[])? as i32).clamp(1, 100);
@@ -120,11 +148,19 @@ impl Host {
             self.action(Op::NavEnsureMain, &[180.])?;
         }
         self.action(Op::RunAccountDaily, &[])?;
+        if maximum == 1 {
+            self.finish_current_account()?;
+            if self.flag(Op::HasInfo, &[])? {
+                self.action(Op::AccountCountInfo, &[1.])?;
+            }
+            return Ok(());
+        }
         self.action(Op::LogoutAccount, &[])?;
         self.action(Op::CompleteCurrentAccount, &[])?;
         loop {
             if self.flag(Op::HasInfo, &[])? {
-                self.action(Op::AccountCountInfo, &[])?;
+                let completed = self.scalar(Op::AccountCycleCount, &[])?;
+                self.action(Op::AccountCountInfo, &[completed])?;
             }
             let at_limit = self.scalar(Op::AccountCycleCount, &[])? >= maximum as f64;
             self.action(Op::ChooseAccount, &[(!at_limit) as u8 as f64])?;

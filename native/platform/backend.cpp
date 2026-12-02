@@ -172,13 +172,14 @@ struct BackendLifecycleSdk {
             b.capture_->start();
             break;
         case rust::WorkflowOp::BackendStartCreateBox:
-            b.box_ = std::make_unique<Controller>(b.cfg_, nullptr, b.capture_ ? b.capture_->browser() : nullptr);
+            b.box_ = std::make_unique<Controller>(b.cfg_, nullptr, b.capture_ ? b.capture_->browser() : nullptr,
+                [capture = b.capture_.get()] { return capture ? capture->originalWindow() : QJsonObject{}; });
             break;
         case rust::WorkflowOp::BackendStartBox:
             b.box_->connect();
             break;
         case rust::WorkflowOp::BackendStartLocalProtocol:
-            out[0] = b.cfg_.s("kmbox.protocol") == "sendinput" || b.cfg_.browserCloud();
+            out[0] = b.cfg_.localInput();
             break;
         case rust::WorkflowOp::BackendStartDryRun:
             out[0] = b.cfg_.b("kmbox.dry_run");
@@ -632,7 +633,7 @@ struct BackendControlSdk {
             out[0] = b.armed_;
             break;
         case rust::WorkflowOp::BackendControlLocal:
-            out[0] = b.cfg_.s("kmbox.protocol") == "sendinput" || b.cfg_.browserCloud();
+            out[0] = b.cfg_.localInput();
             break;
         case rust::WorkflowOp::BackendControlLocalTestCounts:
             x = y = 40;
@@ -916,7 +917,7 @@ struct BackendDispatchSdk {
             }
             break;
         case rust::WorkflowOp::BackendRpcLocalProtocol:
-            out[0] = b.cfg_.s("kmbox.protocol") == "sendinput" || b.cfg_.browserCloud();
+            out[0] = b.cfg_.localInput();
             break;
         case rust::WorkflowOp::BackendRpcDisarmLocalError:
             try {
