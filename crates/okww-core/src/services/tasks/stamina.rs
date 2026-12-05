@@ -144,7 +144,9 @@ impl Host {
             || {
                 self.action(Op::Refresh, &[])?;
                 let after = self.call(Op::ReadAfterStamina, &[])?;
-                Ok(after[0] >= (before[0] as i32).wrapping_add(60) as f64 && after[1] == before[1])
+                // Replenishment can appear in either balance. Still verify the
+                // inventory decreases by exactly one before committing the journal.
+                Ok(after[0] >= before[0] && after[1] >= before[1] && after[2] >= before[2] + 60.)
             },
             5.,
         )? {

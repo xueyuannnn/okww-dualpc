@@ -11,7 +11,7 @@ from ok.task.exceptions import TaskDisabledException
 from src import text_white_color
 from src.Labels import Labels
 from src.char.Roccia import Roccia
-from src.task.BaseWWTask import BaseWWTask
+from src.task.BaseWWTask import BaseWWTask, read_native_combat_vision
 
 logger = Logger.get_logger(__name__)
 
@@ -45,6 +45,7 @@ class CombatCheck(BaseWWTask):
         self.esc_count = 0
         self.can_break = False
         self._cloud_last_health_seen = None
+        self._native_last_combat_observation = None
 
     @property
     def in_liberation(self):
@@ -66,6 +67,7 @@ class CombatCheck(BaseWWTask):
 
     def do_reset_to_false(self):
         self._cloud_last_health_seen = None
+        self._native_last_combat_observation = None
         self.cds = {}
         self._in_combat = False
         self.boss_lv_mask = None
@@ -147,7 +149,26 @@ class CombatCheck(BaseWWTask):
         if self._in_combat:
             if self.scene.in_combat() is not None:
                 return self.scene.in_combat()
-            if (getattr(self, '_native_vision', {}).get('desktop', False)
+            native_vision = getattr(self, '_native_vision', {})
+            if native_vision.get('shared_combat_vision'):
+                locked = read_native_combat_vision(self, 'target')
+                health = None if locked and locked['locked'] else read_native_combat_vision(self, 'health')
+                evidence = locked if locked and locked['locked'] else health
+                if evidence and (evidence.get('locked') or evidence.get('visible')):
+                    last = self._native_last_combat_observation
+                    if last is None or last[0] != evidence['sequence']:
+                        self._native_last_combat_observation = evidence['sequence'], time.monotonic()
+                    return self.scene.set_in_combat()
+                if locked is not None and health is not None:
+                    current = self.get_current_char()
+                    if current and current.skip_combat_check():
+                        return self.scene.set_in_combat()
+                    last = self._native_last_combat_observation
+                    grace = max(0, min(5, native_vision.get('grace', 3))) if self.is_cloud_game() else .9
+                    if last is not None and time.monotonic() - last[1] < grace:
+                        return self.scene.set_in_combat()
+                    return False  # The host owns re-targeting, results and task recovery.
+            if (native_vision.get('desktop', False)
                     and self.combat_end_condition is not None and self.combat_end_condition()):
                 return self.reset_to_false(reason='end condition reached')
             self.check_f_break()
@@ -292,6 +313,9 @@ class CombatCheck(BaseWWTask):
         return False
 
     def has_target(self, double_check=False):
+        shared = read_native_combat_vision(self, 'target')
+        if shared is not None:
+            return shared['locked']
         if self.is_cloud_game():
             icon = self.find_best_match_in_box(self.box_of_screen(.62, .85, .84, .95),
                                                list(self.get_target_names()), threshold=.6)
@@ -409,6 +433,9 @@ class CombatCheck(BaseWWTask):
         return False
 
     def check_health_bar(self):
+        shared = read_native_combat_vision(self, 'health')
+        if shared is not None:
+            return shared['visible']
         return self.has_health_bar() or self.is_boss()
 
     def keep_boss_text_white(self):

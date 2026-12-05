@@ -368,6 +368,62 @@ class DailyContracts : public QObject {
             for(int i=1;i<modes.size();++i)QCOMPARE(modes[i],QJsonValue(false));
         }
     }
+    void cubeRetryIsLimitedToPreConfirmation() {
+        for (int scenario = 0; scenario < 4; ++scenario) {
+            int attempts = 0, opens = 0, spent = 0;
+            const auto run = [&] {
+                rust::workflowRun(rust::WorkflowMethod::DailyCompleteStamina, {},
+                    [&](rust::WorkflowOp op, const double *args, double *out) {
+                        switch (op) {
+                        case rust::WorkflowOp::DailyNoProgress:
+                        case rust::WorkflowOp::HasInfo:
+                        case rust::WorkflowOp::HasNotify: out[0] = 0; break;
+                        case rust::WorkflowOp::DailyUseCubes:
+                        case rust::WorkflowOp::DailyCubeRemaining:
+                        case rust::WorkflowOp::DailyDomainQuotaNumber: out[0] = 1; break;
+                        case rust::WorkflowOp::HasDailyCubeBudget: out[0] = scenario != 3; break;
+                        case rust::WorkflowOp::CreateDailyCubeBudget:
+                            if (scenario == 3) fail("上次魔方消耗尚未核实");
+                            break;
+                        case rust::WorkflowOp::ReadDailyDomainKind:
+                        case rust::WorkflowOp::DailyDomainQuota:
+                        case rust::WorkflowOp::DailyDomainSpent:
+                        case rust::WorkflowOp::DailyPreferDouble: out[0] = 0; break;
+                        case rust::WorkflowOp::OpenDailyProgress:
+                        case rust::WorkflowOp::ReadDailyDomainQuota:
+                        case rust::WorkflowOp::DailyEnsureMainDefault:
+                        case rust::WorkflowOp::Sleep:
+                        case rust::WorkflowOp::CreateDailyStaminaFarm: break;
+                        case rust::WorkflowOp::DailyOpenBossBook: ++opens; break;
+                        case rust::WorkflowOp::ReadDailyDomainCost: out[0] = 60; break;
+                        case rust::WorkflowOp::LoadDailyProgress:
+                            out[0] = 50; out[1] = 120; out[2] = 0; break;
+                        case rust::WorkflowOp::ReadDailyStamina:
+                            out[0] = 25;
+                            out[1] = (scenario == 3 || (scenario == 0 && attempts == 2)) ? 78 : 13;
+                            out[2] = out[0] + out[1];
+                            break;
+                        case rust::WorkflowOp::UseDailyCubeBudget:
+                            ++attempts;
+                            if (scenario == 2) fail("魔方操作后体力变化未确认");
+                            out[0] = scenario == 0 && attempts == 2;
+                            break;
+                        case rust::WorkflowOp::FarmDailyStamina:
+                            spent = int(args[0]); throw Cancelled();
+                        case rust::WorkflowOp::DailyActionFailure:
+                            QCOMPARE(int(args[0]), 12);
+                            fail("魔方识别失败");
+                        default: fail(QString("Unexpected cube recovery operation %1").arg(int(op)));
+                        }
+                    });
+            };
+            if (scenario == 0 || scenario == 3) QVERIFY_THROWS_EXCEPTION(Cancelled, run());
+            else QVERIFY_THROWS_EXCEPTION(std::runtime_error, run());
+            QCOMPARE(attempts, scenario == 3 ? 0 : scenario == 2 ? 1 : 2);
+            QCOMPARE(opens, scenario >= 2 ? 1 : 2);
+            QCOMPARE(spent, scenario == 0 || scenario == 3 ? 60 : 0);
+        }
+    }
     void basicDailySelectsLastTacetAfterScrolling_data() {
         QTest::addColumn<bool>("streamed");
         QTest::addColumn<int>("available");
@@ -478,7 +534,8 @@ class DailyContracts : public QObject {
     }
     void staminaRechecksThePageBeforeSpendingAgain_data() {
         QTest::addColumn<QString>("scenario");
-        for (const auto &name : {"claim-refresh", "delayed-page", "complete-on-claim", "unchanged", "unreadable", "cancel",
+        for (const auto &name : {"claim-refresh", "claim-with-unchanged-points", "delayed-page",
+                                 "complete-on-claim", "unchanged", "unreadable", "cancel",
                                  "configured-double", "configured-odd", "configured-one"})
             QTest::newRow(name) << QString(name);
     }
@@ -486,6 +543,7 @@ class DailyContracts : public QObject {
         QFETCH(QString, scenario);
         DailyProgress observed;
         int spent = 0, postReads = 0, claimed = -1, waits = 0;
+        if (scenario == "claim-with-unchanged-points") claimed = 20;
         bool noProgress = false;
         QJsonArray batches;
         const auto run = [&] {
@@ -512,7 +570,7 @@ class DailyContracts : public QObject {
                         out[0] = out[2] = 240 - spent; out[1] = 0; break;
                     case rust::WorkflowOp::DailyPreferDouble: out[0] = 1; break;
                     case rust::WorkflowOp::OpenDailyProgress:
-                        if (!spent) observed = {0, 0, false};
+                        if (!spent) observed = {0, scenario == "claim-with-unchanged-points" ? 20 : 0, false};
                         else if (spent >= 180) observed = {180, 100, false};
                         else {
                             ++postReads;
@@ -531,7 +589,9 @@ class DailyContracts : public QObject {
                         batches.append(int(a[0])); spent += int(a[0]); break;
                     case rust::WorkflowOp::DailyClaimedPoints: out[0] = claimed; break;
                     case rust::WorkflowOp::ClaimDailyProgress:
-                        if (scenario == "claim-refresh" && spent == 120) observed = {120, 60, false};
+                        if ((scenario == "claim-refresh" || scenario == "claim-with-unchanged-points")
+                            && spent == 120)
+                            observed = {120, 60, false};
                         if (scenario == "complete-on-claim") observed = {120, 100, false};
                         claimed = observed.points;
                         break;
@@ -546,11 +606,13 @@ class DailyContracts : public QObject {
         };
         if (scenario == "cancel") QVERIFY_THROWS_EXCEPTION(Cancelled, run());
         else run();
-        const bool recovered = scenario == "claim-refresh" || scenario == "delayed-page" || scenario == "configured-odd";
+        const bool recovered = scenario == "claim-refresh" || scenario == "claim-with-unchanged-points"
+                               || scenario == "delayed-page" || scenario == "configured-odd";
         const auto expected = scenario == "configured-double" ? QJsonArray({120,120}) :
             scenario == "configured-one" ? QJsonArray({60}) : recovered ? QJsonArray({120,60}) : QJsonArray({120});
         QCOMPARE(batches, expected);
         QCOMPARE(noProgress, scenario == "unchanged" || scenario == "unreadable");
+        if (scenario == "claim-with-unchanged-points") QCOMPARE(postReads, 4);
         if (scenario == "delayed-page" || scenario == "unchanged" || scenario == "unreadable")
             QVERIFY(waits > 0 && waits <= 4);
     }

@@ -995,7 +995,8 @@ DailyProgress Daily::rustActions(int method, std::initializer_list<double> args)
                 "无法确认体力，不使用魔方",
                 "补充后无法确认体力，不继续使用魔方",
                 "每日体力额度无效",
-                "副本次数无效"};
+                "副本次数无效",
+                "体力不足，两次尝试都未能确认可用的体力魔方，未点击消耗"};
             switch (int(a[0])) {
             case 0:
             case 1:

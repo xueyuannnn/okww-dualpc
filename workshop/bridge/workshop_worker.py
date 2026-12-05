@@ -165,6 +165,8 @@ def main():
     def command(q):
         nonlocal ended
         op = q['op']
+        if op in {'load', 'reset', 'end'}:
+            manager.capture_method.reader.reset_combat_vision()
         bind_task(q['task'])
         # The native task may run with temporary daily/farm overrides. Keep them
         # in memory; saving here would overwrite the user's persistent profile.
@@ -192,6 +194,7 @@ def main():
         if op == 'reset':
             ended = False
             task._cloud_last_health_seen = None
+            task._native_last_combat_observation = None
             task._in_combat = True
             task.combat_start = time.time()
             task.freeze_durations = []

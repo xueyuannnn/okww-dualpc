@@ -642,9 +642,10 @@ void CubeBudget::verify() {
                       });
 }
 bool useOneDailyCube(TaskContext &c, CubeBudget &budget, bool consume) {
-    StaminaValues before;
+    StaminaValues before, after;
     QVector<Counter> entries;
     QVector<TextLine> descriptions, counts;
+    QJsonArray inventoryBefore;
     QString description;
     std::optional<TextLine> cancel, confirm;
     const std::array args{double(consume)};
@@ -681,7 +682,17 @@ bool useOneDailyCube(TaskContext &c, CubeBudget &budget, bool consume) {
                        break;
                    }
                    case rust::WorkflowOp::Throw: {
-                       cubeError(int(a[0]));
+                       const int reason = int(a[0]);
+                       if (c.diagnostic && reason >= 412 && reason <= 414) {
+                           QJsonArray inventory;
+                           for (const auto &line : counts) inventory.append(line.json());
+                           c.diagnostic("体力魔方补充结果待核对",
+                                        {{"reason", reason}, {"before", QJsonArray{before.current, before.reserve}},
+                                         {"after", QJsonArray{after.current, after.reserve}},
+                                         {"inventory_before_ocr", inventoryBefore}, {"inventory_after_ocr", inventory},
+                                         {"journal_pending", budget.pending()}});
+                       }
+                       cubeError(reason);
                        break;
                    }
                    case rust::WorkflowOp::ReadBeforeStamina: {
@@ -792,11 +803,13 @@ bool useOneDailyCube(TaskContext &c, CubeBudget &budget, bool consume) {
                        break;
                    }
                    case rust::WorkflowOp::ClickCubeConfirm: {
+                       for (const auto &line : counts) inventoryBefore.append(line.json());
+                       counts.clear();
                        c.click(*confirm, a[0]);
                        break;
                    }
                    case rust::WorkflowOp::ReadAfterStamina: {
-                       const auto after = readStamina(c);
+                       after = readStamina(c);
                        out[0] = after.current;
                        out[1] = after.reserve;
                        out[2] = after.total;

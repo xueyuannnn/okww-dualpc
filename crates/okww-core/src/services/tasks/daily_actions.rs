@@ -338,6 +338,13 @@ impl Host {
             stamina: None,
             echo: None,
         };
+        let confirmed = |progress: Progress| {
+            progress.ready()
+                || (progress.points >= 0
+                    && progress
+                        .stamina
+                        .is_some_and(|v| previous.is_none_or(|old| v > old)))
+        };
         for sample in 0..4 {
             if sample > 0 {
                 self.action(Op::Sleep, &[0.7])?;
@@ -354,14 +361,15 @@ impl Host {
                 // that initiated the claim.
                 value = self.daily_load()?;
             }
-            if value.ready()
-                || (value.points >= 0
-                    && value
-                        .stamina
-                        .is_some_and(|v| previous.is_none_or(|old| v > old)))
-            {
-                break;
+            if confirmed(value) {
+                return Ok(value);
             }
+        }
+        if claim && value.points >= 0 {
+            // A completed objective can be claimable before its points change.
+            // Collect once from the recognized page, then reread before spending.
+            self.action(Op::ClaimDailyProgress, &[])?;
+            value = self.daily_load()?;
         }
         Ok(value)
     }
@@ -377,26 +385,24 @@ impl Host {
         })();
         if create_budget.is_err() {
             let kind = self.scalar(Op::ExceptionKind, &[])? as i32;
-            if kind == 7 {
+            if kind != 6 {
                 return Err(HOST_ERROR);
             }
             self.action(Op::ClearException, &[])?;
-            self.action(Op::SetDailyNoProgress, &[])?;
             if self.flag(Op::HasInfo, &[])? {
                 self.action(Op::DailyCubeErrorInfo, &[])?;
             }
             if self.flag(Op::HasNotify, &[])? {
                 self.action(Op::DailyCubeErrorNotify, &[])?;
             }
-            return Ok(());
         }
         if self.flag(Op::HasInfo, &[])? && self.flag(Op::HasDailyCubeBudget, &[])? {
             self.action(Op::DailyCubeUsageInfo, &[])?;
         }
         let kind = self.scalar(Op::ReadDailyDomainKind, &[])?;
         let cost = self.scalar(Op::ReadDailyDomainCost, &[])? as i32;
+        let mut before = self.daily_stamina_observation(None, false)?;
         for _ in 0..6 {
-            let before = self.daily_stamina_observation(None, false)?;
             if before.ready() {
                 return Ok(());
             }
@@ -440,12 +446,20 @@ impl Host {
                 self.action(Op::DailyActionFailure, &[8.])?;
             }
             while total < cost as f64 {
-                if !self.flag(Op::HasDailyCubeBudget, &[])?
-                    || !self.flag(Op::DailyCubeRemaining, &[])?
-                    || !self.flag(Op::UseDailyCubeBudget, &[])?
-                {
+                if !self.flag(Op::HasDailyCubeBudget, &[])? || !self.flag(Op::DailyCubeRemaining, &[])? {
                     self.action(Op::DailyEnsureMainDefault, &[])?;
                     return Ok(());
+                }
+                // A false result precedes the confirmation. An uncertain result
+                // after clicking confirm is an error and must not be replayed.
+                if !self.flag(Op::UseDailyCubeBudget, &[])? {
+                    self.action(Op::Sleep, &[0.35])?;
+                    self.action(Op::DailyOpenBossBook, &[0.])?;
+                    if !self.flag(Op::UseDailyCubeBudget, &[])? {
+                        self.action(Op::DailyEnsureMainDefault, &[])?;
+                        self.action(Op::DailyActionFailure, &[12.])?;
+                        return Err(HOST_ERROR);
+                    }
                 }
                 total = self.call(Op::ReadDailyStamina, &[])?[2];
                 if total < 0. {
@@ -470,7 +484,7 @@ impl Host {
             if after.ready() {
                 return Ok(());
             }
-            if after.stamina.is_none_or(|value| value <= progress) {
+            if after.points < 0 || after.stamina.is_none_or(|value| value <= progress) {
                 self.action(Op::SetDailyNoProgress, &[])?;
                 if self.flag(Op::HasInfo, &[])? {
                     self.action(Op::DailyStaminaNoProgressInfo, &[])?;
@@ -480,6 +494,7 @@ impl Host {
                 }
                 return Ok(());
             }
+            before = after;
         }
         Ok(())
     }

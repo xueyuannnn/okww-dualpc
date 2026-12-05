@@ -13,7 +13,7 @@ struct ClockProbe : Clock {
     }
 };
 QJsonArray rectangle(QRect box) { return {box.x(), box.y(), box.width(), box.height()}; }
-template <bool Rust> QJsonObject cube(int scene) {
+template <bool Rust> QJsonObject cube(int scene, int reserveGain = 0) {
     using Budget = std::conditional_t<Rust, CubeBudget, reference_stamina::CubeBudget>;
     const auto root = QString(OKWW_SOURCE_ROOT);
     QTemporaryDir directory;
@@ -30,7 +30,7 @@ template <bool Rust> QJsonObject cube(int scene) {
     QJsonArray events;
     QPointF mouse;
     bool dialog = (scene & 1) != 0;
-    int current = (scene % 4) * 40, stock = scene % 10, confirmations = 0, sources = 0, reads = 0;
+    int current = (scene % 4) * 40, reserve = 25, stock = scene % 10, confirmations = 0, sources = 0, reads = 0;
     Input input(
         Config::defaults(), {1920, 1080}, true,
         [&](QJsonObject event) {
@@ -44,8 +44,10 @@ template <bool Rust> QJsonObject cube(int scene) {
                 else if (mouse.x() > 1100 && mouse.y() > 700) {
                     ++confirmations;
                     dialog = (scene & 8) != 0;
-                    if (scene % 7 != 0)
-                        current += 60;
+                    if (scene % 7 != 0) {
+                        if (reserveGain) reserve += reserveGain;
+                        else current += 60;
+                    }
                     if (scene % 11 != 0)
                         --stock;
                 } else if (mouse.x() < 800 && mouse.y() > 700)
@@ -80,7 +82,7 @@ template <bool Rust> QJsonObject cube(int scene) {
                 if (scene % 23 == 0)
                     return {};
                 return {{QString("%1/240").arg(current), {1000, 20, 100, 30}, .99},
-                        {"25", {900, 20, 50, 30}, .99}};
+                        {QString::number(reserve), {900, 20, 50, 30}, .99}};
             }
             if (!dialog)
                 return {};

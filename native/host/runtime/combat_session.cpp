@@ -528,6 +528,50 @@ bool CombatSession::available(Skill skill, int index, bool checkColor, bool chec
     return rustRun(rust::SessionMethod::Available, args) != 0;
 }
 double CombatSession::highlighted(Skill skill) { return vision_.white("box_" + skillName(skill)); }
+QJsonObject CombatSession::workshopVisionObservation(const QString &group, const QJsonArray &animationFreezes) {
+    const auto hud = vision_.party();
+    if (group == "target") {
+        const auto *python = dynamic_cast<PythonTeamMacro *>(macro_.get());
+        const bool allowShort = hud.current >= 0 && hud.current < int(party_.size()) &&
+            (python ? python->usesShortTarget(*party_[size_t(hud.current)])
+                    : partyDefinitions_.value(hud.current).shortTarget);
+        const auto target = vision_.targetObservation(allowShort, true);
+        return {{"locked", target.locked}};
+    }
+    if (group == "health")
+        return {{"visible", healthBar()}};
+    if (!hud.visible || hud.current < 0 || hud.current >= int(party_.size()))
+        return {};
+    if (group == "concerto") {
+        auto &actor = *party_[size_t(hud.current)];
+        return {{"index", hud.current}, {"value", concerto(actor)}};
+    }
+    if (group != "skills" || animationFreezes.size() > 2048)
+        return {};
+    const double capturedAt = now();
+    FreezeTimeline workshopTimeline;
+    for (const auto &entry : animationFreezes) {
+        const auto freeze = entry.toObject();
+        const double age = freeze["age"].toDouble(-1), duration = freeze["duration"].toDouble(-1);
+        const auto threshold = freeze["threshold"];
+        if (age < 0 || duration < 0 || duration > 600 || !threshold.isDouble())
+            return {};
+        workshopTimeline.add(capturedAt, capturedAt - age, duration, threshold.toDouble());
+    }
+    vision_.refreshCooldowns(hud.current);
+    QJsonObject highlightedValues, cooldownValues;
+    const auto &observed = vision_.cooldowns();
+    for (const auto skill : {Skill::Resonance, Skill::Echo, Skill::Liberation, Skill::ExtraAction})
+        highlightedValues[skillName(skill)] = highlighted(skill);
+    const double readyAt = now();
+    for (auto it = observed.cbegin(); it != observed.cend(); ++it) {
+        QJsonObject member;
+        for (const auto skill : {Skill::Resonance, Skill::Echo, Skill::Liberation})
+            member[skillName(skill)] = vision_.cooldown(skill, it.key(), workshopTimeline, readyAt);
+        cooldownValues[QString::number(it.key())] = member;
+    }
+    return {{"index", hud.current}, {"highlighted", highlightedValues}, {"cooldowns", cooldownValues}};
+}
 cv::Mat CombatSession::imageRegion(QSize reference, QRect area, bool hc) {
     const auto r = Templates::anchored(area, reference, {context_.frame.cols, context_.frame.rows}, hc);
     const std::array args{double(r.x()),

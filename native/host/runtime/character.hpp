@@ -95,6 +95,7 @@ class CombatHost {
     virtual void workshopCheckpoint() { preciseWait(0); }
     virtual QJsonObject workshopTaskConfig() const { return {}; }
     virtual QJsonObject workshopVisionConfig() const { return {}; }
+    virtual QJsonObject workshopVisionObservation(const QString &, const QJsonArray &) { return {}; }
     virtual bool combatEngaged() const { return true; }
     bool wait(const std::function<bool()> &condition, double timeout, const std::function<void()> &post = {},
               double settle = 0, const std::function<void()> &pre = {});

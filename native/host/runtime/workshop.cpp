@@ -829,6 +829,7 @@ PythonTeamMacro::WorkshopResult PythonTeamMacro::runWorkshop(int method, std::sp
                     if (vision["desktop"].toBool())
                         result["desktop_capture"] = true;
                     if (vision["desktop"].toBool() || vision["capture_card"].toBool() || vision["cloud"].toBool()) {
+                        result["shared_combat_vision"] = true;
                         const bool visible = h_.inTeam();
                         result["party_hud"] = QJsonObject{{"visible", visible},
                             {"current", visible ? h_.partyIndex() : -1}, {"size", visible ? h_.partyCount() : 0}};
@@ -851,7 +852,17 @@ PythonTeamMacro::WorkshopResult PythonTeamMacro::runWorkshop(int method, std::sp
                 frameInputSamples_.removeFirst();
                 break;
             case rust::WorkflowOp::WorkshopForwardCommand:
-                result = h_.workshopCommand(std::move(request));
+                if (request["op"].toString() == "combat_vision") {
+                    const auto observation = h_.observationId();
+                    if (observation && observation == frameSequence_ &&
+                        request["sequence"].toString() == QString::number(observation)) {
+                        result = h_.workshopVisionObservation(request["group"].toString(), request["freezes"].toArray());
+                        if (!result.isEmpty())
+                            result["sequence"] = QString::number(observation);
+                    }
+                } else {
+                    result = h_.workshopCommand(std::move(request));
+                }
                 break;
             case rust::WorkflowOp::WorkshopStartReceiveTimer:
                 receiveTimer.start();

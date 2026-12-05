@@ -14,7 +14,7 @@ from src.char import BaseChar
 from src.char.BaseChar import SwitchPriority, dot_color  # noqa
 from src.char.CharFactory import apply_team_char_classes, get_char_by_pos
 from src.combat.CombatCheck import CombatCheck
-from src.task.BaseWWTask import isolate_white_text_to_black, binarize_for_matching
+from src.task.BaseWWTask import isolate_white_text_to_black, binarize_for_matching, read_native_combat_vision
 
 logger = Logger.get_logger(__name__)
 cd_regex = re.compile(r'\d{1,2}\.\d')
@@ -229,6 +229,13 @@ class BaseCombatTask(CombatCheck):
         return 1 - (1 - x) * reference_width / screen_width
 
     def get_cd(self, box_name, char_index=None):
+        if box_name in ('resonance', 'echo', 'liberation'):
+            shared = read_native_combat_vision(self, 'skills')
+            if shared is not None:
+                index = shared['index'] if char_index is None else char_index
+                value = shared['cooldowns'].get(str(index), {}).get(box_name)
+                if value is not None:
+                    return value
         self.refresh_cd()
         if char_index is None:
             char_index = self.get_current_char().index
@@ -405,6 +412,10 @@ class BaseCombatTask(CombatCheck):
             return True
 
     def box_highlighted(self, name):
+        if name in ('resonance', 'echo', 'liberation', 'extra_action'):
+            shared = read_native_combat_vision(self, 'skills')
+            if shared is not None:
+                return int(shared['highlighted'][name] > 0)
         current = self.calculate_color_percentage(text_white_color,
                                                   self.get_box_by_name(f'box_{name}'))
         if current > 0:
@@ -666,7 +677,20 @@ class BaseCombatTask(CombatCheck):
         from src.char.ShoreKeeper import ShoreKeeper
         last_click = 0
         start = time.time()
+        hud_missing_since = None
         while True:
+            if getattr(self, '_native_vision', {}).get('shared_combat_vision'):
+                visible, _, _ = self.in_team()
+                if not visible:
+                    now = time.monotonic()
+                    if hud_missing_since is None:
+                        hud_missing_since = now
+                    if now - hud_missing_since >= .5 or time.time() - start > 10:
+                        self.raise_not_in_combat('not in_team while switching')
+                    time.sleep(.02)
+                    self.next_frame()
+                    continue
+                hud_missing_since = None
             if not (isinstance(switch_to, ShoreKeeper) and has_intro):
                 self.check_combat()
             now = time.time()
@@ -701,6 +725,9 @@ class BaseCombatTask(CombatCheck):
                 self.sleep(0.001)
             in_team, current_index, size = self.in_team()
             if not in_team:
+                if getattr(self, '_native_vision', {}).get('shared_combat_vision'):
+                    self.next_frame()
+                    continue
                 logger.info(f'not in team while switching chars_{current_char}_to_{switch_to} {now - start}')
                 # if self.debug:
                 #     self.screenshot(f'not in team while switching chars_{current_char}_to_{switch_to} {now - start}')
@@ -1030,6 +1057,9 @@ class BaseCombatTask(CombatCheck):
         Returns:
             float: 协奏值百分比 (0.0 到 1.0)。只有整圈都被覆盖时才返回 1。
         """
+        shared = read_native_combat_vision(self, 'concerto')
+        if shared is not None:
+            return shared['value']
         box = self.get_con_box()
         target_index = self._ensure_ring_index()
         percent = self.measure_con_arc(box.crop_frame(self.frame), target_index)

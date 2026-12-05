@@ -23,8 +23,22 @@ class WorkshopHost final : public test::TeamReplay {
     QJsonObject taskConfig;
     bool desktop = false;
     bool localGame = false;
+    bool sharedVision = false;
+    QStringList visionQueries;
+    QJsonArray suppliedFreezes;
     QJsonObject workshopVisionConfig() const override {
-        return {{"desktop",desktop},{"streamed",desktop && !localGame},{"local_game",localGame},{"cloud",false}};
+        return {{"desktop",desktop},{"streamed",desktop && !localGame},{"local_game",localGame},{"cloud",false},
+                {"shared_combat_vision",sharedVision}};
+    }
+    uint64_t observationId() const override { return sharedVision ? 42 : TeamReplay::observationId(); }
+    QJsonObject workshopVisionObservation(const QString &group, const QJsonArray &freezes) override {
+        visionQueries.append(group);
+        if (group == "target") return {{"locked", true}};
+        if (group == "concerto") return {{"index", 0}, {"value", .75}};
+        suppliedFreezes = freezes;
+        return {{"index", 0}, {"highlighted", QJsonObject{{"liberation", .8}}},
+                {"cooldowns", QJsonObject{{"0", QJsonObject{{"liberation", 3.75}}},
+                                         {"2", QJsonObject{{"liberation", 5.}}}}}};
     }
     QJsonObject workshopTaskConfig() const override { return taskConfig; }
     void workshopCheckpoint() override {
@@ -115,6 +129,29 @@ class WorkshopTests final : public QObject {
             }
     }
   private slots:
+    void importedRotationUsesSharedVisionWithoutRepeatingQueries() {
+        QTemporaryDir data;
+        seed(data.path());
+        TeamStore store(root, data.path());
+        store.saveDraft(team, "Baizhi.py", "from src.char.Baizhi import Baizhi as Native\nimport time\n"
+            "class Baizhi(Native):\n    def do_perform(self):\n"
+            "        self.task.add_freeze_duration(time.time()-.3, .3)\n"
+            "        assert self.task.has_target() and self.task.has_target()\n"
+            "        assert self.task.get_cd('liberation') == 3.75\n"
+            "        assert self.task.get_cd('liberation', 2) == 5.0\n"
+            "        assert self.task.box_highlighted('liberation') == 1\n"
+            "        assert self.task.get_current_con() == .75\n");
+        WorkshopHost host;
+        host.desktop = host.sharedVision = true;
+        auto macro = store.create(store.selection(host), host);
+        macro->reset();
+        QVERIFY(macro->perform(host.entry()));
+        QCOMPARE(host.visionQueries, QStringList({"target", "skills", "concerto"}));
+        QCOMPARE(host.suppliedFreezes.size(), 1);
+        QCOMPARE(host.suppliedFreezes.first().toObject()["duration"].toDouble(), .3);
+        QVERIFY(host.keys.isEmpty());
+        QCOMPARE(host.buttons, 0);
+    }
     void workshopImagePolicyFollowsWindowChangesBetweenRotations() {
         QTemporaryDir data;seed(data.path());TeamStore store(root,data.path());
         store.saveDraft(team,"Baizhi.py","from src.char.Baizhi import Baizhi as Native\n"

@@ -230,6 +230,26 @@ class StaminaContracts : public QObject {
         for (int i = 0; i < 64; ++i)
             QTest::newRow(qPrintable(QString::number(i))) << i;
     }
+    void cubeVerifiesBackupBalanceAndInventory() {
+        const auto confirmed = stamina_actions_test::cube<true>(6, 65);
+        QCOMPARE(confirmed["confirmations"].toInt(), 1);
+        QCOMPARE(confirmed["current"].toInt(), 80);
+        QCOMPARE(confirmed["stock"].toInt(), 5);
+        QCOMPARE(confirmed["journal"].toObject()["verified"].toInt(), 1);
+        QVERIFY(confirmed["result"].toBool());
+        QVERIFY(!confirmed["pending"].toBool());
+
+        const auto stockUnchanged = stamina_actions_test::cube<true>(22, 60);
+        QCOMPARE(stockUnchanged["confirmations"].toInt(), 1);
+        QCOMPARE(stockUnchanged["stock"].toInt(), 2);
+        QVERIFY(stockUnchanged["pending"].toBool());
+        QVERIFY(stockUnchanged["error"].toString().contains("库存变化未确认"));
+
+        const auto insufficientGain = stamina_actions_test::cube<true>(6, 59);
+        QCOMPARE(insufficientGain["confirmations"].toInt(), 1);
+        QVERIFY(insufficientGain["pending"].toBool());
+        QVERIFY(insufficientGain["error"].toString().contains("体力变化未确认"));
+    }
     void rewardActions() {
         QFETCH(int, scene);
         const auto expected = stamina_actions_test::claim(scene, false),

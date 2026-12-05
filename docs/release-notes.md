@@ -1,3 +1,19 @@
+# 0.2.0-beta.130
+
+[首次安装：下载固定环境包](https://github.com/xueyuannnn/okww-dualpc/releases/tag/environment-win10-11-x64-67a1e8aae098)
+
+- 角色工坊与内置共用战斗画面识别。统一锁定、敌人血条、协奏和通用技能状态，切人时短暂掉帧会等待队伍栏恢复。
+
+# 0.2.0-beta.129
+
+[首次安装：下载固定环境包](https://github.com/xueyuannnn/okww-dualpc/releases/tag/environment-win10-11-x64-67a1e8aae098)
+
+- 每日任务遇到体力魔方识别失败时会先尝试恢复，并在确认补充后核对体力和库存。
+
+## 0.2.0-beta.128
+
+- 每日任务消耗体力后，如果进度暂未更新，会先刷新并复查，确认进度后再继续刷取。
+
 # 0.2.0-beta.127
 
 [首次安装：下载固定环境包](https://github.com/xueyuannnn/okww-dualpc/releases/tag/environment-win10-11-x64-67a1e8aae098)

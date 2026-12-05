@@ -133,6 +133,8 @@ def install_native_io(channel, direct_input=False):
             self._closed = True
             self.native_party_hud = None
             self.native_desktop_capture = False
+            self.shared_combat_vision = False
+            self.combat_vision_samples = {}
 
         def start(self, timeout=5):
             state = channel.request("state")
@@ -151,12 +153,19 @@ def install_native_io(channel, direct_input=False):
             if meta is None:
                 self.native_party_hud = None
                 self.native_desktop_capture = False
+                self.shared_combat_vision = False
+                self.combat_vision_samples.clear()
                 return None
             image = decode_frame(meta, raw)
             self.native_party_hud = native_party_hud(meta)
             self.native_desktop_capture = meta.get('desktop_capture') is True
             self.raw_size = (meta["width"], meta["height"])
-            self.sequence = int(meta["sequence"])
+            sequence = int(meta["sequence"])
+            shared_vision = meta.get('shared_combat_vision') is True
+            if sequence != self.sequence or shared_vision != self.shared_combat_vision:
+                self.combat_vision_samples.clear()
+            self.sequence = sequence
+            self.shared_combat_vision = shared_vision
             self.actual = dict(channel.state.get("actual", {}), frame_width=meta["width"], frame_height=meta["height"])
             if self.settings.crop:
                 x, y, w, h = self.settings.crop
@@ -167,6 +176,24 @@ def install_native_io(channel, direct_input=False):
                 raise ValueError("采集画面与识别画面比例不同，请设置裁剪")
             size = (self.settings.output_width, self.settings.output_height)
             return cv2.resize(image, size, interpolation=cv2.INTER_AREA) if image.shape[1::-1] != size else image
+
+        def read_combat_vision(self, group, freezes=()):
+            if self._closed or not self.shared_combat_vision:
+                return None
+            snapshot = tuple(tuple(entry) for entry in freezes)
+            cached = self.combat_vision_samples.get(group)
+            read_at = time.monotonic()
+            if cached is None or cached[0] != snapshot or (group == 'skills' and read_at - cached[2] >= .1):
+                now = time.time()
+                values = {'freezes': [dict(age=max(0., now - start), duration=duration, threshold=threshold)
+                                      for start, duration, threshold in snapshot]} if group == 'skills' else {}
+                result = channel.request('combat_vision', group=group, sequence=str(self.sequence), **values)
+                sample = result if result.get('sequence') == str(self.sequence) else None
+                self.combat_vision_samples[group] = snapshot, sample, read_at
+            return self.combat_vision_samples[group][1]
+
+        def reset_combat_vision(self):
+            self.combat_vision_samples.clear()
 
         def close(self):
             self._closed = True

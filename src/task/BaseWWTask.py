@@ -14,6 +14,21 @@ from src.Labels import Labels
 from src.scene.WWScene import WWScene
 
 logger = Logger.get_logger(__name__)
+
+
+def read_native_combat_vision(task, group):
+    manager = getattr(getattr(task, 'executor', None), 'device_manager', None)
+    reader = getattr(getattr(manager, 'capture_method', None), 'reader', None)
+    read = getattr(reader, 'read_combat_vision', None)
+    if callable(read):
+        # The executor may have invalidated its previous image since the last read.
+        if task.frame is not None:
+            if group == 'skills':
+                return read(group, getattr(task, 'freeze_durations', ()))
+            return read(group)
+    return None
+
+
 number_re = re.compile(r'(\d+)')
 stamina_re = re.compile(r'(\d+)/(\d+)')
 LOGIN_TEXTS = ["登录", re.compile('Log|点击连接|Click to Connect', re.IGNORECASE), '登入']

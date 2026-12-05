@@ -106,8 +106,9 @@ class CombatSession final : public CombatHost {
     void preciseWait(double seconds) override { context_.execution.wait(seconds); }
     void workshopCheckpoint() override;
     QJsonObject workshopTaskConfig() const override;
+    QJsonObject workshopVisionObservation(const QString &group, const QJsonArray &animationFreezes) override;
     QJsonObject workshopVisionConfig() const override {
-        return {{"cloud", context_.cloudGame()}, {"streamed", context_.streamedImage()},
+        return {{"shared_combat_vision", true}, {"cloud", context_.cloudGame()}, {"streamed", context_.streamedImage()},
                 {"desktop", context_.streamedCapture},
                 {"capture_card", !context_.streamedCapture && !context_.browserCapture},
                 {"local_game", context_.localDesktopGame},
