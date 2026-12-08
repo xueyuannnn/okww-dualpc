@@ -8,10 +8,61 @@
 #include "garden.hpp"
 #include "daily.hpp"
 #include "stamina.hpp"
+#include "navigation.hpp"
 #include <iostream>
 #include <optional>
 using namespace okww;
 using namespace okww::runtime;
+namespace {
+QJsonObject compareRgb(const cv::Mat &image, const cv::Mat &reference, const QString &region) {
+    if (image.size() != reference.size() || image.type() != CV_8UC3 || reference.type() != CV_8UC3)
+        fail("RGB 对比需要两张尺寸相同、已经对齐的图像");
+    cv::Rect area(0, 0, image.cols, image.rows);
+    if (!region.isEmpty()) {
+        const auto fields = region.split(',');
+        if (fields.size() != 4) fail("RGB 对比区域格式为 x,y,w,h");
+        std::array<int, 4> values{};
+        for (int i = 0; i < 4; ++i) {
+            bool ok = false;
+            values[i] = fields[i].toInt(&ok);
+            if (!ok) fail("RGB 对比区域坐标必须为整数");
+        }
+        const auto [x,y,w,h] = values;
+        if (x < 0 || y < 0 || w < 1 || h < 1 || x > image.cols - w || y > image.rows - h)
+            fail("RGB 对比区域超出画面");
+        area = {x,y,w,h};
+    }
+    std::array<std::array<uint64_t, 256>, 3> histogram{};
+    uint64_t exact = 0;
+    for (int y = area.y; y < area.y + area.height; ++y) {
+        const auto *received = image.ptr<cv::Vec3b>(y), *original = reference.ptr<cv::Vec3b>(y);
+        for (int x = area.x; x < area.x + area.width; ++x) {
+            exact += received[x] == original[x];
+            for (int channel = 0; channel < 3; ++channel)
+                ++histogram[channel][std::abs(int(received[x][channel]) - int(original[x][channel]))];
+        }
+    }
+    const uint64_t count = uint64_t(area.width) * area.height;
+    QJsonArray mean, p95, peak;
+    for (int channel : {2, 1, 0}) {
+        uint64_t total = 0, seen = 0;
+        int percentile = -1, maximum = 0;
+        for (int delta = 0; delta < 256; ++delta) {
+            const auto frequency = histogram[channel][delta];
+            total += frequency * delta;
+            seen += frequency;
+            if (percentile < 0 && seen * 100 >= count * 95) percentile = delta;
+            if (frequency) maximum = delta;
+        }
+        mean.append(double(total) / count);
+        p95.append(percentile);
+        peak.append(maximum);
+    }
+    return {{"region", QJsonArray{area.x, area.y, area.width, area.height}}, {"pixels", double(count)},
+            {"exact_pixel_percent", 100. * exact / count}, {"mean_absolute_difference_rgb", mean},
+            {"p95_absolute_difference_rgb", p95}, {"max_absolute_difference_rgb", peak}};
+}
+}
 int main(int argc, char **argv) {
     QCoreApplication app(argc, argv);
     QCommandLineParser parser;
@@ -34,9 +85,13 @@ int main(int argc, char **argv) {
          {"cloud", "Use browser-cloud visual rules for offline combat analysis"},
          {"streamed", "Use compressed desktop visual rules for offline combat analysis"},
          {"local-game", "Use native local desktop game recognition (saved images only)"},
+         {"rgb24-card", "Use capture-card RGB24 visual rules (saved images only)"},
          {"garden", "Analyze saved weekly overview without issuing input"},
          {"daily", "Analyze saved daily overview without issuing input"},
          {"stamina", "Analyze saved resource counters without issuing input"}});
+    parser.addOption({"weekly-level", "Analyze a saved weekly challenge difficulty and solo button", "level"});
+    parser.addOption({"rgb-reference", "Compare --image with an aligned reference; channel results are R, G, B", "path"});
+    parser.addOption({"rgb-region", "Only compare this RGB region", "x,y,w,h"});
     parser.process(app);
     QJsonObject report{{"runtime", "Rust"}, {"frontend", "Qt / C++"}, {"hardware_input_sent", false}};
     try {
@@ -154,6 +209,8 @@ int main(int argc, char **argv) {
         } else {
             auto image = readImage(parser.value("image"));
             report["image_size"] = QJsonArray{image.cols, image.rows};
+            if (parser.isSet("rgb-reference"))
+                report["rgb_comparison"] = compareRgb(image, readImage(parser.value("rgb-reference")), parser.value("rgb-region"));
             if (parser.isSet("hud-probe")) {
                 Templates templates(root + "/assets/coco_annotations.json");
                 QJsonArray probes;
@@ -225,7 +282,7 @@ int main(int argc, char **argv) {
                 report["ocr_ms"] = timer.elapsed();
                 report["lines"] = lines;
             }
-            if (parser.isSet("daily") || parser.isSet("stamina")) {
+            if (parser.isSet("daily") || parser.isSet("stamina") || parser.isSet("weekly-level")) {
                 if (!ocr) fail("离线页面检查需要 --models");
                 Templates templates(root + "/assets/coco_annotations.json");
                 QTemporaryDir directory;
@@ -241,6 +298,7 @@ int main(int argc, char **argv) {
                 TaskContext context(execution,input,templates,profile,[&] { return image; },
                     [&](const auto &frame,auto area,double threshold) { return ocr->read(frame,area,threshold); });
                 context.streamedCapture = parser.isSet("streamed") || parser.isSet("local-game");
+                if (parser.isSet("rgb24-card")) context.cardFrameFormat = PixelFormat::BGR24;
                 context.browserCapture = parser.isSet("cloud");
                 if(parser.isSet("local-game")) {
                     context.desktopRecognitionMode="local";context.observeDesktopImage({});
@@ -256,6 +314,14 @@ int main(int argc, char **argv) {
                 if (parser.isSet("stamina")) {
                     const auto values=readStamina(context);
                     report["stamina"]=QJsonObject{{"current",values.current},{"reserve",values.reserve},{"total",values.total}};
+                }
+                if (parser.isSet("weekly-level")) {
+                    const auto level = parser.value("weekly-level");
+                    const auto match = domainDifficulty(context.text(.030, .113, .323, .660), level);
+                    const auto button = soloDomainButton(context, level);
+                    report["weekly_level"] = QJsonObject{{"label", match ? match->text : QString{}},
+                        {"selected", match && selectedDomainDifficulty(context.frame, *match)},
+                        {"solo_allowed", bool(button)}};
                 }
             }
             if (parser.isSet("garden")) {
@@ -316,6 +382,7 @@ int main(int argc, char **argv) {
                 context.refresh();
                 CombatVision vision(context, root + "/native/resources/characters.json");
                 context.streamedCapture = parser.isSet("streamed") || parser.isSet("local-game");
+                if (parser.isSet("rgb24-card")) context.cardFrameFormat = PixelFormat::BGR24;
                 context.browserCapture = parser.isSet("cloud");
                 if(parser.isSet("local-game")) {
                     context.desktopRecognitionMode="local";context.observeDesktopImage({});

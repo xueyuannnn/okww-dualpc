@@ -176,6 +176,9 @@ def main():
                 dict.__setitem__(task.config, key, value)
         task.use_liberation = q.get('use_liberation', True)
         task._native_vision = q.get('vision', {})
+        # Rust is the single owner of combat state: 0 OUT / 1 UNCERTAIN / 2 IN.
+        # Kept for diagnostics and future consumers; legacy in_combat remains for one cycle.
+        task._native_combat_state = q.get('combat_state')
         task._in_combat = q.get('in_combat', False)
         task.has_lavitator = q.get('has_levitator', False)
         if op == 'load':

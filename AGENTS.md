@@ -24,6 +24,27 @@
 - Wait for an explicit publication command for that build before pushing to GitHub, creating or pushing tags, uploading release assets, or publishing a release. Approval for an earlier build does not authorize publication of a later build.
 - Keep existing published versions unchanged unless the user explicitly requests a change or removal.
 
+## Language responsibility boundaries (release acceptance gate)
+
+These layers are fixed for all future versions, not just for one fix:
+
+- **Rust (`crates/`)** owns task scheduling, state, business flow, decisions and rotation sequencing. It may decide when an observation is needed, pass standard recognition parameters through the typed bridge, and act on the returned result. Holding standard range constants as call arguments is allowed; deriving or adjusting them per device is not. Rust must NOT implement pixel processing (`cv::*`, `inRange`, `cvtColor`, mask statistics), colour-space conversion, or a second colour-calibration/threshold algorithm, and must not depend on image/input/UI crates.
+- **C++ (`native/`)** owns capture, image processing, hardware input, UI and the low-level bridge. Every shared image capability has exactly one C++ implementation exposed through a typed bridge interface (`CombatHost::segmentedGauge`, `CombatHost::whiteRatio`, `CombatVision`, `character_bridge`).
+- **Python (`workshop/`, `src/char/`, imported teams)** executes workshop/team scripts and user logic only. Capture and input go through the bridge, never through OS or hardware APIs directly.
+
+Adding a cross-language capability means one C++ implementation plus a typed bridge interface. Never reimplement the same low-level capability in a second language. Changes that move image processing into Rust or Python, add an image/input/UI dependency to Rust, remove a C++ central entry, or add a second colour calibration are rejected.
+
+Frozen legacy exceptions: `src/task/MouseResetTask.py` and `src/task/MultiAccountDailyTask.py` are original single-PC Python tasks that call Win32 directly. Do not add new files to this set; new code must route through C++.
+
+Before every build and release, run:
+
+```powershell
+.\.venv\Scripts\python.exe tools_release\check_architecture_boundaries.py
+.\.venv\Scripts\python.exe tools_release\check_architecture_boundaries.py --self-test
+```
+
+A non-zero exit code is an acceptance failure; do not deliver that build. `run_tests.ps1` executes the first check automatically. See `docs/development.md` for the Chinese description.
+
 ## Environment and cumulative updates
 
 - Default public delivery is a fixed environment archive plus one cumulative application archive per version. Compare against the environment, not the preceding application release; users must be able to skip intermediate releases.

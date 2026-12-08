@@ -59,7 +59,7 @@ bool isBookTitle(const QString &text) {
 QVector<BookRow> readBookRows(TaskContext &c) {
     const auto area=gameBox(c.frame,.82,.205,.97,.88);
     auto buttons=c.templates.find(c.frame,"boss_proceed",{.threshold=.76,.search=area,.limit=0});
-    if(c.streamedImage()) {
+    if(c.streamedImage() || c.nativeRgbImage()) {
         buttons+=c.templates.find(c.frame,"boss_proceed",{.threshold=.72,.search=area,.grayscale=true,.limit=0,.blurSigma=.55});
     }
     cv::Mat grayFrame;

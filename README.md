@@ -4,14 +4,14 @@
 
 双机模式通过采集卡读取画面、KMBox Net 发送键鼠操作；也可使用本机 DXGI 截图搭配 SendInput，也支持网页云·鸣潮。业务内核使用 Rust，负责内置任务、角色连招、识别策略和设备控制；C++ 保留 Qt 界面及底层 SDK 适配，工坊、通用脚本和活动流程使用独立 Python 环境。
 
-基于 [OK-WW](https://github.com/ok-oldking/ok-wuthering-waves)、[OK-WW Enhanced](https://github.com/zzc-tongji/ok-ww-enhanced) 和 [ok-script](https://github.com/ok-oldking/ok-script) 开发。当前版本为 **0.2.0-beta.130**，支持 Windows 10／11 x64。
+基于 [OK-WW](https://github.com/ok-oldking/ok-wuthering-waves)、[OK-WW Enhanced](https://github.com/zzc-tongji/ok-ww-enhanced) 和 [ok-script](https://github.com/ok-oldking/ok-script) 开发。当前版本为 **0.2.0-beta.48**，支持 Windows 10／11 x64。
 
 ## 下载与安装
 
 | 下载 | 用途 |
 | --- | --- |
 | **[① 固定环境包](https://github.com/xueyuannnn/okww-dualpc/releases/tag/environment-win10-11-x64-67a1e8aae098)** · 约 625 MB | 首次安装下载一次，包含运行库、Python 和识别模型 |
-| **[② beta.130 累计增量包](https://github.com/xueyuannnn/okww-dualpc/releases/tag/v0.2.0-beta.130)** · 约 21 MB | 程序、脚本和界面资源；每个版本只需安装这一份 |
+| **[② beta.48 累计增量包](https://github.com/xueyuannnn/okww-dualpc/releases/tag/v0.2.0-beta.48)** · 约 21 MB | 程序、脚本和界面资源；每个版本只需安装这一份 |
 | [其他版本](https://github.com/xueyuannnn/okww-dualpc/releases) · [使用说明](docs/usage.md) · [问题反馈](https://github.com/xueyuannnn/okww-dualpc/issues) | 源码和校验文件在对应版本的 Assets 中 |
 
 **首次安装**：下载①和②，将两个 ZIP 内的 `OKWW-DualPC-full` 文件夹合并解压到同一个位置，运行其中的 `OKWW-DualPC-Native-Dev.exe`，无需另装 Python。
@@ -44,7 +44,7 @@
 按上方步骤合并环境包与增量包后运行。GitHub 提供的是普通包，不含个人配置；首次启动会创建 `native-full-data`。源码 ZIP 用于开发，不能直接运行。
 
 1. 在游戏机打开鸣潮，确认采集卡能收到游戏画面。
-2. 打开「双机设置」，点击「检测设备与参数」，选择采集卡、分辨率和帧率，采集格式固定为 NV12。
+2. 打开「双机设置」，点击「检测设备与参数」，选择采集卡、图像格式、分辨率和帧率。默认使用 NV12，驱动支持时也可选择 RGB24。
 3. 选择输入方式。使用 KMBox Net 时填写地址、端口和 UUID；使用 SendInput 时，运行时保持目标窗口在前台。连接后可点击「测试移动」检查鼠标输出。
 4. 在「实时触发」启用需要的功能，再点击「双机设置」右上角的「开始」。也可以在「任务」页直接开始指定任务，软件会先连接设备。
 5. 按 **F9** 全局暂停或继续自动操作。普通任务完成，或在任务页点击「暂停」「停止」后，已启用的实时触发继续运行；双机设置右上角「停止」才结束线程并断开设备。准备期间可点击「取消启动」。
@@ -69,7 +69,7 @@ DXGI 默认采集主显示器，可在视频采集的高级设置中选择显示
 
 在采集方式中直接选择「DXGI 单机模式」或「DXGI 远程模式」，启动时不再弹窗。单机模式使用清晰画面参数，远程模式保留压缩容错；内置连招和 Python 工坊共用这项设置。
 
-SendInput 默认向当前前台窗口发送输入，运行时将游戏或远程窗口放在前台即可；指定窗口放在高级设置中，选定后该窗口需保持前台。配合远程窗口使用时，输入能否传到游戏机由远程软件决定。程序权限需与目标一致，部分游戏可能不接收软件输入。KMBox Net 的设置与使用方式保持原样。采集卡仅支持 NV12，暂不支持 FFmpeg 采集。
+SendInput 默认向当前前台窗口发送输入，运行时将游戏或远程窗口放在前台即可；指定窗口放在高级设置中，选定后该窗口需保持前台。配合远程窗口使用时，输入能否传到游戏机由远程软件决定。程序权限需与目标一致，部分游戏可能不接收软件输入。采集卡支持 NV12、RGB24 和相应的设备驱动模式。
 
 采集卡列出的帧率是驱动支持的模式，实际收帧率请以软件状态栏为准。预览帧率、采集帧率和游戏帧率分别设置。
 

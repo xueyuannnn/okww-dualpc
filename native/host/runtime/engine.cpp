@@ -661,6 +661,8 @@ void Engine::run(QString selected, uint64_t epoch, QJsonObject options) {
     QString failure;
     QString activeTask = selected, phase = "preparation", diagnosticReport;
     QJsonObject lastCombat;
+    const auto taskState = taskState_;
+    taskState->staminaConfirmation = TaskState::StaminaConfirmation::Ready;
     QJsonArray stepDiagnostics;
     bool completed = false, exitAfter = false, resultRecorded = false;
     const auto recordResult = [&](const QString &task, bool success) {
@@ -911,6 +913,8 @@ void Engine::run(QString selected, uint64_t epoch, QJsonObject options) {
         });
         InferenceFrames inference(config);
         uint64_t captureSequence = 0;
+        i64 capturedAt = 0;
+        std::optional<PixelFormat> captureFormat;
         const auto retryRecognition = [&](auto &&read) {
             return emergency.read(read, [&] {
                 execution.checkpoint();
@@ -922,6 +926,8 @@ void Engine::run(QString selected, uint64_t epoch, QJsonObject options) {
             [&] {
                 auto latest = backend_.latestFrame();
                 captureSequence = latest ? latest->sequence : 0;
+                capturedAt = latest ? latest->captured : 0;
+                captureFormat = latest ? std::optional{latest->format} : std::nullopt;
                 return retryRecognition([&] { return inference.get(latest); });
             },
             [&](const auto &image, auto area, double threshold) {
@@ -932,6 +938,8 @@ void Engine::run(QString selected, uint64_t epoch, QJsonObject options) {
         QJsonObject progressState;
         context.streamedCapture = config.s("capture.source") == "desktop";
         context.browserCapture = config.browserCloud();
+        if (!context.streamedCapture && !context.browserCapture)
+            context.sourceCardFormat = [&] { return captureFormat; };
         context.desktopRecognitionMode=config.s("capture.recognition_mode");
         QJsonObject imageEnvironment;
         i64 environmentRead=0;
@@ -1070,7 +1078,29 @@ void Engine::run(QString selected, uint64_t epoch, QJsonObject options) {
             });
         };
         context.progress = publishProgress;
+        QHash<QString, i64> lastRecognitionSample;
+        context.recognitionMonitorEnabled = [this] { return recognitionMonitor_.load(std::memory_order_relaxed); };
+        context.recognitionSample = [&](QJsonObject readings) {
+            if (!context.recognitionMonitorEnabled()) return;
+            const auto now = nowNs();
+            QJsonObject updates;
+            for (auto it = readings.constBegin(); it != readings.constEnd(); ++it) {
+                auto &previous = lastRecognitionSample[it.key()];
+                if (previous && now - previous < 250'000'000LL) continue;
+                previous = now;
+                updates.insert(it.key(), it.value());
+            }
+            if (updates.isEmpty()) return;
+            QMetaObject::invokeMethod(this, [this, epoch, task = context.task, updates = std::move(updates)] {
+                if (generation_ == epoch && !paused_ && recognitionMonitor_)
+                    emit message({{"event", "recognition_sample"}, {"task", task}, {"data", updates}});
+            }, Qt::QueuedConnection);
+        };
         context.info = [&](auto key, auto value) {
+            if (context.recognitionMonitorEnabled() &&
+                (key == "每日活跃度" || key == "每日体力进度" || key == "当前体力" ||
+                 key == "备用体力" || key == "目标副本"))
+                context.recognitionSample({{key, value}});
             rust::engineRun(
                 rust::EngineMethod::InfoProgress,
                 [&](rust::EngineOp op, const double *a, double *out, const std::exception_ptr &error) {
@@ -1098,6 +1128,7 @@ void Engine::run(QString selected, uint64_t epoch, QJsonObject options) {
                 });
         };
         context.sourceSequence = [&] { return captureSequence; };
+        context.sourceCapturedAt = [&] { return capturedAt; };
         context.sourceRecovering = [&] {
             return backend_.snapshot()["actual"].toObject()["recovering"].toBool();
         };
@@ -1650,6 +1681,8 @@ void Engine::run(QString selected, uint64_t epoch, QJsonObject options) {
                           {"devices", backend_.snapshot()},
                           {"elapsed_seconds", clock.now() - began}};
             errorEvent["step_diagnostics"] = stepDiagnostics;
+            if (taskState->staminaConfirmation == TaskState::StaminaConfirmation::Pending)
+                errorEvent["stamina_confirmation_pending"] = true;
             break;
         }
         case rust::EngineOp::IsExecutionFailure: {

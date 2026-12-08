@@ -25,21 +25,50 @@ impl Host {
             if before[0] >= plan[0] || before[1] < plan[0] - before[0] {
                 self.fail(409.)?;
             }
-            self.action(Op::PrepareReservePoint, &[])?;
+            if !self.wait_for_interval(|| self.flag(Op::PrepareReservePoint, &[]), 4., 0.25)? {
+                self.fail(410.)?;
+            }
             self.action(Op::ClickReservePoint, &[1.])?;
-            self.action(Op::ClickReservePoint, &[1.])?;
-            self.action(Op::Key, &[0., 1.])?;
+            // Wait for the transfer to be visible before attempting the reward again.
+            // A missing reading leaves the first input pending rather than issuing a second transfer.
+            if !self.wait_for_interval(
+                || {
+                    let after = self.call(Op::ReadBeforeStamina, &[])?;
+                    Ok(after[0] >= plan[0] && after[1] >= 0. && after[1] < before[1])
+                },
+                8.,
+                0.25,
+            )? {
+                self.fail(410.)?;
+            }
+            if self.flag(Op::GemStaminaDialog, &[])? {
+                self.action(Op::Key, &[0., 1.])?;
+            }
             if !self.flag(Op::FindRetryReward, &[])? || !self.flag(Op::ClaimSign, &[])? {
                 self.fail(410.)?;
             }
             self.action(Op::ClickRetryReward, &[1.])?;
         }
-        if !self.wait_for(
-            || Ok(!self.flag(Op::ClaimSign, &[])? && !self.flag(Op::GemStaminaDialog, &[])?),
+        let previous_confirmed = Cell::new(false);
+        if !self.wait_for_interval(
+            || {
+                if self.flag(Op::ClaimSign, &[])? || self.flag(Op::GemStaminaDialog, &[])? {
+                    previous_confirmed.set(false);
+                    return Ok(false);
+                }
+                let [receipt, total, fresh] = self.call(Op::ReadRewardSpendEvidence, &[])?;
+                if fresh == 0. {
+                    return Ok(false);
+                }
+                let confirmed = receipt != 0. || (total >= 0. && before[2] - total == plan[0]);
+                Ok(previous_confirmed.replace(confirmed) && confirmed)
+            },
             8.,
+            0.25,
         )? {
             self.fail(411.)?;
         }
+        self.action(Op::RewardSpendConfirmed, &[])?;
         Ok(plan)
     }
     fn cube_dialog(&self) -> Result<bool> {
@@ -140,31 +169,59 @@ impl Host {
         }
         self.action(Op::ReserveCubeBudget, &[])?;
         self.action(Op::ClickCubeConfirm, &[0.5])?;
-        if !self.wait_for(
+        // One solvent adds exactly 60 waveplates to exactly one balance. The
+        // previous check accepted any increase in either balance, so a cube
+        // dialog number (the solvent stock) read as reserve could be mistaken
+        // for a replenishment and leave a pending reservation behind.
+        let replenished = self.wait_for(
             || {
                 self.action(Op::Refresh, &[])?;
                 let after = self.call(Op::ReadAfterStamina, &[])?;
-                // Replenishment can appear in either balance. Still verify the
-                // inventory decreases by exactly one before committing the journal.
-                Ok(after[0] >= before[0] && after[1] >= before[1] && after[2] >= before[2] + 60.)
+                if after[0] < 0. || after[1] < 0. || after[2] < 0. {
+                    return Ok(false);
+                }
+                let main_gain = after[0] - before[0];
+                let reserve_gain = after[1] - before[1];
+                let total_gain = after[2] - before[2];
+                let main_replenished = (main_gain - 60.).abs() < 1.
+                    && reserve_gain.abs() < 1.
+                    && (total_gain - 60.).abs() < 1.;
+                let reserve_replenished = (reserve_gain - 60.).abs() < 1.
+                    && main_gain.abs() < 1.
+                    && (total_gain - 60.).abs() < 1.;
+                Ok(main_replenished || reserve_replenished)
             },
             5.,
-        )? {
-            self.fail(412.)?;
-        }
+        )?;
         if !self.open_cube()? {
             self.fail(413.)?;
         }
         let remaining = self.cube_stock()?;
         self.cancel_cube()?;
-        if remaining != Some(owned - 1) {
-            self.fail(414.)?;
+        if remaining == Some(owned - 1) {
+            // The inventory is the authoritative proof: one solvent is gone.
+            // A stale or missed stamina reading must not strand the journal.
+            self.action(Op::VerifyCubeBudget, &[])?;
+            if self.flag(Op::HasInfo, &[])? {
+                self.action(Op::CubeUsedInfo, &[])?;
+            }
+            return Ok(true);
         }
-        self.action(Op::VerifyCubeBudget, &[])?;
-        if self.flag(Op::HasInfo, &[])? {
-            self.action(Op::CubeUsedInfo, &[])?;
+        if remaining == Some(owned) && !replenished {
+            // Nothing was consumed and the balances did not move. Release the
+            // reservation instead of leaving a same-day pending record that
+            // blocks every later attempt.
+            self.action(Op::ReleaseCubeBudget, &[])?;
+            if self.flag(Op::HasInfo, &[])? {
+                self.action(Op::CubeNoConsumptionInfo, &[])?;
+            }
+            return Ok(false);
         }
-        Ok(true)
+        // Inventory changed by an unexpected amount or could not be read.
+        // Keep the reservation pending for manual verification; do not guess.
+        self.fail(414.)?;
+        #[allow(unreachable_code)]
+        Ok(false)
     }
     fn stamina_counters(&self) -> Result {
         let count = self.scalar(Op::StaminaLineCount, &[])? as usize;
@@ -266,15 +323,23 @@ impl Host {
         if !self.flag(Op::JournalPendingIsBool, &[])? {
             return self.fail(401.);
         }
-        if self.flag(Op::JournalPending, &[])? && !allow_pending {
+        let pending = self.flag(Op::JournalPending, &[])?;
+        let [same_day, older_day, newer_day] = self.call(Op::JournalDayMatches, &[])?;
+        if newer_day != 0. {
+            return self.fail(408.);
+        }
+        if pending && !allow_pending && older_day == 0. {
             return self.fail(402.);
         }
-        if !self.flag(Op::JournalDayMatches, &[])? && !self.flag(Op::JournalPending, &[])? {
+        if same_day == 0. && !pending {
             return self.action(Op::UseFreshCubeJournal, &[]);
         }
         let verified = self.scalar(Op::ValidateVerified, &[4.])?;
         if verified > self.scalar(Op::JournalReserved, &[])? {
             return self.fail(403.);
+        }
+        if older_day != 0. && !allow_pending {
+            return self.action(Op::UseFreshCubeJournal, &[]);
         }
         Ok(())
     }

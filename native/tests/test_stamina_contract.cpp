@@ -8,7 +8,8 @@ template <class Budget> QJsonObject journal(int scene) {
     QTemporaryDir dir;
     const auto path = dir.path() + "/cube.json";
     const QString day = "2026-11-16";
-    QJsonObject data{{"day", scene & 1 ? "2026-11-15" : day},
+    // Cross-day pending records have separate regression coverage below.
+    QJsonObject data{{"day", (scene & 3) == 1 ? "2026-11-15" : day},
                      {"reserved", scene % 5},
                      {"verified", (scene / 5) % 5},
                      {"pending", (scene & 2) != 0}};
@@ -87,7 +88,7 @@ template <class Budget> QJsonObject journal(int scene) {
         case 4:
             op(false);
             try {
-                Budget other(path, 4, QDateTime::fromString("2026-11-17T05:00:00Z", Qt::ISODate));
+                Budget other(path, 4, QDateTime::fromString("2026-11-16T06:00:00Z", Qt::ISODate));
                 events.append("other_loaded");
             } catch (const std::exception &e) {
                 events.append(error(e));
@@ -245,19 +246,86 @@ class StaminaContracts : public QObject {
         QVERIFY(stockUnchanged["pending"].toBool());
         QVERIFY(stockUnchanged["error"].toString().contains("库存变化未确认"));
 
-        const auto insufficientGain = stamina_actions_test::cube<true>(6, 59);
-        QCOMPARE(insufficientGain["confirmations"].toInt(), 1);
-        QVERIFY(insufficientGain["pending"].toBool());
-        QVERIFY(insufficientGain["error"].toString().contains("体力变化未确认"));
+        // A missed stamina reading must not strand the journal when the solvent
+        // stock proves that the cube was actually consumed.
+        const auto missedGain = stamina_actions_test::cube<true>(6, 59);
+        QCOMPARE(missedGain["confirmations"].toInt(), 1);
+        QCOMPARE(missedGain["error"].toString(), QString{});
+        QVERIFY(missedGain["result"].toBool());
+        QVERIFY(!missedGain["pending"].toBool());
+        QCOMPARE(missedGain["journal"].toObject()["verified"].toInt(), 1);
+
+        // The 15:34 incident: a cube dialog number was read as a reserve gain,
+        // but the solvent stock did not move. The reservation must be released
+        // instead of blocking the rest of the day.
+        const auto noConsumption = stamina_actions_test::cube<true>(154);
+        QVERIFY2(noConsumption == stamina_actions_test::cube<false>(154),
+                 qPrintable(QString::fromUtf8(QJsonDocument(QJsonObject{
+                     {"expected", stamina_actions_test::cube<false>(154)}, {"actual", noConsumption}})
+                                                  .toJson(QJsonDocument::Compact))));
+        QCOMPARE(noConsumption["confirmations"].toInt(), 1);
+        QCOMPARE(noConsumption["error"].toString(), QString{});
+        QVERIFY(!noConsumption["result"].toBool());
+        QVERIFY(!noConsumption["pending"].toBool());
+        QCOMPARE(noConsumption["used"].toInt(), 0);
+        QCOMPARE(noConsumption["journal"].toObject()["reserved"].toInt(), 0);
     }
     void rewardActions() {
         QFETCH(int, scene);
         const auto expected = stamina_actions_test::claim(scene, false),
                    actual = stamina_actions_test::claim(scene, true);
+        if (scene % 16 == 13) {
+            // The fixture keeps both balances unchanged after the first transfer click.
+            QCOMPARE(actual["clicks"].toInt(), 2);
+            QCOMPARE(actual["stage"].toString(), QString("refill"));
+            QVERIFY(!actual["error"].toString().isEmpty());
+            return;
+        }
+        if (expected["error"].toString().isEmpty() && expected["result"].toArray().first().toInt() > 0) {
+            const auto inputs = [](const QJsonArray &events) {
+                QJsonArray actions;
+                for (const auto &event : events)
+                    if (event.toObject().contains("op")) actions.append(event);
+                return actions;
+            };
+            QCOMPARE(actual["error"].toString(), QString{});
+            QCOMPARE(actual["result"], expected["result"]);
+            QCOMPARE(inputs(actual["events"].toArray()), inputs(expected["events"].toArray()));
+            QVERIFY(actual["time"].toDouble() >= expected["time"].toDouble());
+            return;
+        }
         QVERIFY2(actual == expected,
                  qPrintable(
                      QString::fromUtf8(QJsonDocument(QJsonObject{{"expected", expected}, {"actual", actual}})
                                            .toJson(QJsonDocument::Compact))));
+    }
+    void reserveTransferIsConfirmedBeforeRetryingTheReward() {
+        const auto actual = stamina_actions_test::claim(13, true, true);
+        QCOMPARE(actual["error"].toString(), QString{});
+        QCOMPARE(actual["clicks"].toInt(), 3);
+        QCOMPARE(actual["stage"].toString(), QString("world"));
+        QVERIFY(actual["transfer_confirmed"].toBool());
+    }
+    void anUndecodedReceiptDoesNotClearThePendingSpend() {
+        using Evidence = stamina_actions_test::ClaimEvidence;
+        for (const auto evidence : {Evidence::Missing, Evidence::OneFrame, Evidence::SettlementTitle}) {
+            const auto result = stamina_actions_test::claim(14, true, false, evidence);
+            QVERIFY(result["error"].toString().contains("体力领奖结果未确认"));
+            QVERIFY(!result["confirmed"].toBool());
+            QCOMPARE(result["clicks_after_retry"].toInt(), 1);
+            QCOMPARE(result["retry_error"], result["error"]);
+        }
+        const auto paid = stamina_actions_test::claim(14, true, false, Evidence::Balance);
+        QCOMPARE(paid["error"].toString(), QString{});
+        QVERIFY(paid["confirmed"].toBool());
+        QCOMPARE(paid["clicks_after_retry"].toInt(), 1);
+    }
+    void continuousChallengeSettlementConfirmsTheSpend() {
+        using Evidence = stamina_actions_test::ClaimEvidence;
+        const auto result = stamina_actions_test::claim(14, true, false, Evidence::Settlement);
+        QCOMPARE(result["error"].toString(), QString{});
+        QVERIFY(result["confirmed"].toBool());
+        QCOMPARE(result["clicks_after_retry"].toInt(), 1);
     }
     void text_data() {
         QTest::addColumn<int>("scene");
@@ -295,6 +363,26 @@ class StaminaContracts : public QObject {
                  qPrintable(
                      QString::fromUtf8(QJsonDocument(QJsonObject{{"expected", expected}, {"actual", actual}})
                                            .toJson(QJsonDocument::Compact))));
+    }
+    void pendingCubeExpiresAtResetAndCannotOverwriteTheNewDay() {
+        QTemporaryDir directory;
+        const auto path = directory.path() + "/DailyStaminaUsage.json";
+        const auto lastMinute = QDateTime::fromString("2026-12-07T03:59:00+08:00", Qt::ISODate);
+        const auto reset = lastMinute.addSecs(60);
+        CubeBudget previousRun(path, 4, lastMinute);
+        previousRun.reserve();
+        QVERIFY_THROWS_EXCEPTION(std::runtime_error, CubeBudget(path, 4, lastMinute));
+
+        CubeBudget afterReset(path, 4, reset);
+        QCOMPARE(afterReset.remaining(), 4);
+        QCOMPARE(readJson(path)["day"].toString(), QString("2026-12-06"));
+        afterReset.reserve();
+        QVERIFY_THROWS_EXCEPTION(std::runtime_error, previousRun.verify());
+        QVERIFY_THROWS_EXCEPTION(std::runtime_error, CubeBudget(path, 4, reset));
+        afterReset.verify();
+        CubeBudget current(path, 4, reset);
+        QCOMPARE(current.remaining(), 3);
+        QVERIFY_THROWS_EXCEPTION(std::runtime_error, CubeBudget(path, 4, lastMinute));
     }
     void reading_data() {
         QTest::addColumn<int>("scene");

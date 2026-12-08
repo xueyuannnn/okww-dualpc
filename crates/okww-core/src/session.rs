@@ -12,12 +12,218 @@ mod helpers;
 mod party;
 mod recovery;
 mod switching;
+pub(crate) use switching::switch_evidence;
+
+const OBSERVE_TARGET: u32 = 1;
+const OBSERVE_HEALTH: u32 = 2;
+const OBSERVE_HEALTH_IF_UNLOCKED: u32 = 4;
+const OBSERVE_SKILLS: u32 = 8;
+const OBSERVE_CONCERTO: u32 = 16;
+
+#[repr(C)]
+#[derive(Default, Clone, Copy)]
+pub struct BattleObservation {
+    pub sequence: u64,
+    pub current: i32,
+    pub party_size: u8,
+    pub hud: u8,
+    pub target: u8,
+    pub health: u8,
+    pub target_extended: u8,
+    pub skill_states: [u8; 4],
+    pub skill_highlighted: u8,
+    pub concerto_known: u8,
+    pub concerto: f32,
+    /// Monotonic clock in nanoseconds, same steady_clock domain as the C++ host.
+    pub ts_ns: u64,
+    /// 1 = usable evidence frame; 0 must never be treated as "out of combat".
+    pub valid: u8,
+    /// Capture session identity; a change resets frame-sequence bookkeeping.
+    pub capture_session_id: u64,
+    /// 1 = authoritative "combat over" signal, may go straight to OUT.
+    pub combat_out_confirmed: u8,
+}
+
+impl BattleObservation {
+    const UNKNOWN: u8 = 0;
+    const ABSENT: u8 = 1;
+    const PRESENT: u8 = 2;
+}
+
+/// One frame's worth of combat evidence, as delivered by the C++ observer.
+/// `valid == false` means "no usable frame", never "out of combat".
+#[derive(Default, Clone, Copy)]
+pub struct CombatEvidence {
+    pub positive: bool,
+    pub sequence: u64,
+    pub valid: bool,
+    pub session_id: u64,
+    pub out_confirmed: bool,
+}
+
 #[repr(C)]
 pub struct Host {
     pub context: *mut c_void,
     pub invoke: unsafe extern "C" fn(*mut c_void, i32, *const f64, usize, *mut f64) -> i32,
+    pub observe: Option<unsafe extern "C" fn(*mut c_void, u32, *mut BattleObservation) -> i32>,
 }
 impl Host {
+    fn observe_frame(&self, request: u32) -> SessionResult<Option<BattleObservation>> {
+        let Some(observe) = self.observe else {
+            return Ok(None);
+        };
+        let mut observation = BattleObservation::default();
+        // SAFETY: the host fills this observation synchronously and catches C++ exceptions.
+        if unsafe { observe(self.context, request, &mut observation) } != 1 {
+            return Err(HOST_ERROR);
+        }
+        Ok(Some(observation))
+    }
+
+    fn observed_hud(&self) -> SessionResult<bool> {
+        if let Some(frame) = self.observe_frame(0)? {
+            return Ok(frame.hud == BattleObservation::PRESENT);
+        }
+        self.flag(Op::InTeam, &[])
+    }
+
+    fn observed_party(&self) -> SessionResult<BattleObservation> {
+        if let Some(frame) = self.observe_frame(0)? {
+            return Ok(frame);
+        }
+        let [visible, size, current] = self.values(Op::ReadHud, &[])?;
+        Ok(BattleObservation {
+            current: current as i32,
+            party_size: size as u8,
+            hud: if visible != 0. {
+                BattleObservation::PRESENT
+            } else {
+                BattleObservation::ABSENT
+            },
+            ..BattleObservation::default()
+        })
+    }
+
+    fn battle_evidence(&self, read_health: bool) -> SessionResult<(bool, bool, CombatEvidence)> {
+        let request = OBSERVE_TARGET
+            | if read_health {
+                OBSERVE_HEALTH_IF_UNLOCKED
+            } else {
+                0
+            };
+        let frame = self.observe_frame(request)?;
+        let mut evidence = CombatEvidence::default();
+        let Some(frame) = frame else {
+            // No typed observer: the legacy flag path is still authoritative evidence,
+            // it simply carries no frame identity (sequence = 0, always usable).
+            let locked = self.flag(Op::TargetLocked, &[])?;
+            if locked || !read_health {
+                evidence.positive = locked;
+                return Ok((locked, false, evidence));
+            }
+            let health = self.flag(Op::SessionHealthBar, &[])?;
+            evidence.positive = health;
+            return Ok((false, health, evidence));
+        };
+        evidence.sequence = frame.sequence;
+        evidence.valid = frame.valid != 0;
+        evidence.session_id = frame.capture_session_id;
+        evidence.out_confirmed = frame.combat_out_confirmed != 0;
+        let locked = self.resolve_target(
+            frame.target == BattleObservation::PRESENT,
+            frame.target_extended != 0,
+        )?;
+        if locked || !read_health {
+            evidence.positive = locked;
+            return Ok((locked, false, evidence));
+        }
+        let health = if frame.health != BattleObservation::UNKNOWN {
+            frame.health == BattleObservation::PRESENT
+        } else if frame.sequence != 0 {
+            match self.observe_frame(OBSERVE_HEALTH)? {
+                Some(next) => {
+                    evidence.sequence = next.sequence;
+                    evidence.valid = next.valid != 0;
+                    next.health == BattleObservation::PRESENT
+                }
+                None => false,
+            }
+        } else {
+            false
+        };
+        evidence.positive = health;
+        Ok((false, health, evidence))
+    }
+
+    /// The single combat state machine. Rust owns IN / UNCERTAIN / OUT, the one
+    /// tolerance timer and the one decision path; C++ only supplies evidence.
+    ///
+    /// Rules:
+    /// - authoritative `out_confirmed` -> OUT immediately;
+    /// - a positive reading on a fresh frame refreshes LastEvidenceAt -> IN;
+    /// - an unusable or empty frame never refreshes the timer and never means OUT;
+    /// - no positive evidence inside the mode's single window -> UNCERTAIN (still
+    ///   counts as in combat), past it -> OUT;
+    /// - OUT is sticky: only new positive evidence can re-enter.
+    pub(super) fn combat_observe(&self, evidence: &CombatEvidence) -> SessionResult<bool> {
+        let session = evidence.session_id as f64;
+        if session != self.time(Time::LastCaptureSession)? {
+            // A restarted capture pipeline invalidates the old frame identity.
+            self.set_time(Time::LastCaptureSession, session)?;
+            self.set_time(Time::LastEvidenceSeq, -1.)?;
+        }
+        if evidence.out_confirmed {
+            if self.call(Op::GetCount, &[Count::CombatState as i32 as f64])? != 0. {
+                self.set_count(Count::CombatState, 0.)?;
+            }
+            if self.time(Time::UncertainSince)? != 0. {
+                self.set_time(Time::UncertainSince, 0.)?;
+            }
+            return Ok(false);
+        }
+        if evidence.positive {
+            let sequence = evidence.sequence as f64;
+            if sequence != 0. {
+                // Only a new frame refreshes the timer: a repeated or stale frame is
+                // not fresh evidence and must not extend the tolerance window.
+                if sequence != self.time(Time::LastEvidenceSeq)? {
+                    self.set_time(Time::LastEvidenceSeq, sequence)?;
+                    self.set_time(Time::LastEvidenceAt, self.now()?)?;
+                }
+            } else {
+                self.set_time(Time::LastEvidenceAt, self.now()?)?;
+            }
+            if self.time(Time::UncertainSince)? != 0. {
+                self.set_time(Time::UncertainSince, 0.)?;
+            }
+            if self.call(Op::GetCount, &[Count::CombatState as i32 as f64])? != 2. {
+                self.set_count(Count::CombatState, 2.)?;
+            }
+            return Ok(true);
+        }
+        if self.call(Op::GetCount, &[Count::CombatState as i32 as f64])? == 0. {
+            return Ok(false);
+        }
+        let last = self.time(Time::LastEvidenceAt)?;
+        let limit = self.call(Op::CombatMaxUncertain, &[])?.clamp(0., 15.);
+        if self.now()? - last <= limit {
+            if self.time(Time::UncertainSince)? == 0. {
+                self.set_time(Time::UncertainSince, self.now()?)?;
+            }
+            self.set_count(Count::CombatState, 1.)?;
+            return Ok(true);
+        }
+        self.set_count(Count::CombatState, 0.)?;
+        if self.time(Time::UncertainSince)? != 0. {
+            self.set_time(Time::UncertainSince, 0.)?;
+        }
+        Ok(false)
+    }
+
+    fn set_count(&self, field: Count, value: f64) -> SessionResult {
+        self.action(Op::SetCount, &[field as i32 as f64, value])
+    }
+
     fn values(&self, op: Op, args: &[f64]) -> SessionResult<[f64; 3]> {
         let mut out = [0.; 3];
         // SAFETY: buffers are live for this synchronous, exception-catching call.
@@ -228,6 +434,21 @@ impl Host {
         )
     }
     fn available(&self, args: &[f64]) -> SessionResult<bool> {
+        if args[2] != 0. {
+            if let Some(frame) = self.observe_frame(OBSERVE_SKILLS)? {
+                let skill = args[0] as usize;
+                if skill >= 4 || frame.hud != BattleObservation::PRESENT || frame.current < 0
+                    || (args[1] >= 0. && f64::from(frame.current) != args[1])
+                {
+                    return Ok(false);
+                }
+                return Ok(if args[3] != 0. {
+                    frame.skill_states[skill] == BattleObservation::PRESENT
+                } else {
+                    frame.skill_highlighted & (1 << skill) != 0
+                });
+            }
+        }
         Ok(
             (args[2] == 0. || self.call(Op::Highlighted, &[args[0]])? > 0.)
                 && (args[3] == 0. || !self.flag(Op::HasCd, &args[..2])?),

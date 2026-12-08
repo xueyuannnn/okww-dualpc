@@ -42,11 +42,14 @@ class Navigation {
     void teleportNearest();
     void healAtBeacon();
     void startChallenge();
-    void selectSoloDomain();
+    void selectSoloDomain(const QString &weeklyLevel = {});
     void waitTravel();
     bool selectBookEntry(int serial, int total, const QVector<int> &structure = {}, bool fromEnd = false,
                          const QString &expectedCategory = {});
 };
 QString normalizeNavigationText(const QString &value);
+std::optional<TextLine> domainDifficulty(const QVector<TextLine> &rows, const QString &level);
+bool selectedDomainDifficulty(const cv::Mat &frame, const TextLine &line);
+std::optional<TextLine> soloDomainButton(TaskContext &context, const QString &weeklyLevel = {});
 double bookScrollPosition(int serial, int total, const QVector<int> &structure, double top);
 } // namespace okww::runtime

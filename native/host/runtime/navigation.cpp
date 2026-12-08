@@ -85,18 +85,27 @@ std::optional<TextLine> challengeButtonText(TaskContext &context) {
     return {};
 }
 
-std::optional<TextLine> soloDomainButton(TaskContext &c) {
+std::optional<TextLine> readSoloDomainButton(TaskContext &c, const QString &weeklyLevel, bool entryProbe = false) {
     const auto footer = c.text(.62, .88, .97, .96, .72);
     const auto solo = matchingText(footer,
         "^(?:单人挑[战戰]|單人挑[战戰]|Solo\\s*Challenge|Single[- ]?Player\\s*Challenge)$");
     const auto multiplayer = matchingText(footer,
         "^(?:多人匹配|Co[- ]?op|Matchmaking|Multiplayer\\s*(?:Match(?:ing)?|Challenge)?)$");
-    if (!solo || !multiplayer || solo->center().x() <= multiplayer->center().x() ||
-        std::abs(solo->center().y() - multiplayer->center().y()) > c.frame.rows * .025)
+    if (!solo || !gameBox(c.frame, .75, .88, .97, .96).contains(solo->center().toPoint()))
         return {};
-    if (!gameBox(c.frame, .79, .88, .97, .96).contains(solo->center().toPoint()))
+    if (multiplayer && solo->center().x() > multiplayer->center().x() &&
+        std::abs(solo->center().y() - multiplayer->center().y()) <= c.frame.rows * .025 &&
+        gameBox(c.frame, .79, .88, .97, .96).contains(solo->center().toPoint()))
+        return solo;
+    if ((!entryProbe && weeklyLevel.isEmpty()) || multiplayer) return {};
+    const auto title = c.text(.62, .13, .96, .19, .68);
+    const auto remaining = c.text(.62, .82, .95, .88, .68);
+    if (!matchingText(title, "[战戰]歌重奏|Weekly\\s+(?:Challenge|Boss)") &&
+        !matchingText(remaining, "本周剩[余餘].*(?:收取|[领領]取)次[数數]|Weekly.*(?:Attempts|Claims)"))
         return {};
-    return solo;
+    if (entryProbe) return solo;
+    const auto chosen = domainDifficulty(c.text(.030, .113, .323, .660), weeklyLevel);
+    return chosen && selectedDomainDifficulty(c.frame, *chosen) ? solo : std::nullopt;
 }
 
 [[noreturn]] void navigationError(int reason, const QString &name = {}) {
@@ -172,6 +181,7 @@ struct NavigationBridge {
     uint64_t guideFrameVersion = 0;
     QJsonObject guideProbe;
     std::optional<bool> lastGuideVisible;
+    bool bookWheelPositioned = false;
     bool nextIsChallenge = false;
     int guideKeyAttempts = 0;
     double nextFailedChallengeProbe = 0.;
@@ -413,7 +423,10 @@ struct NavigationBridge {
                     break;
                 }
                 case rust::WorkflowOp::Scroll: {
-                    c.input.scroll(int(a[0]), QPointF(c.frame.cols * a[1], c.frame.rows * a[2]));
+                    const QPointF point(c.frame.cols * a[1], c.frame.rows * a[2]);
+                    const bool onBookList = a[1] == .53 && a[2] == .55;
+                    c.input.scroll(int(a[0]), onBookList && bookWheelPositioned ? std::nullopt : std::optional(point));
+                    bookWheelPositioned = onBookList;
                     break;
                 }
                 case rust::WorkflowOp::FindConfirm: {
@@ -782,14 +795,12 @@ struct NavigationBridge {
                     }
                     nextIsChallenge = c.find("team_start_challenge").has_value();
                     if (!nextIsChallenge && !bookVisible())
-                        nextIsChallenge = soloDomainButton(c).has_value();
+                        nextIsChallenge = readSoloDomainButton(c, {}, true).has_value();
                     if (!nextIsChallenge && c.find("team_close")) {
                         nextIsChallenge = matchingText(c.text(.63, .85, .96, .96, .65),
                             "^(?:单人挑[战戰]|單人挑[战戰]|Solo\\s*Challenge|Single[- ]?Player\\s*Challenge)$").has_value();
                     }
-                    if (!nextIsChallenge && c.streamedImage() &&
-                        matchingText(c.text(.025, .035, .14, .125, .65),
-                                     "^(?:[队隊]伍|Team)\\s*[0-9]+$")) {
+                    if (!nextIsChallenge && !bookVisible()) {
                         nextIsChallenge = challengeButtonText(c).has_value();
                     }
                     out[0] = nextIsChallenge;
@@ -980,23 +991,44 @@ void Navigation::startChallenge() {
     b.run(rust::WorkflowMethod::StartChallenge);
 }
 
-void Navigation::selectSoloDomain() {
+std::optional<TextLine> domainDifficulty(const QVector<TextLine> &rows, const QString &level) {
+    const QString prefix = "^(?:(?:Lv\\.?|(?:Recommended\\s*)?Level|(?:推荐|推薦)?\\s*等[级級])\\s*[:：]?\\s*)?";
+    return matchingText(rows, prefix + QRegularExpression::escape(level) + "(?:\\s*[级級])?$");
+}
+bool selectedDomainDifficulty(const cv::Mat &frame, const TextLine &line) {
+    const auto band = gameBox(frame, .20, 0., .25, 1.);
+    const int y = qRound(line.center().y());
+    const int half = std::max(1, qRound(frame.rows * .007));
+    const auto strip = band.intersected({band.x(), y - half, band.width(), half * 2});
+    if (strip.isEmpty()) return false;
+    cv::Mat pale;
+    cv::inRange(frame(cv::Rect(strip.x(), strip.y(), strip.width(), strip.height())),
+                cv::Scalar(160, 160, 160), cv::Scalar(255, 255, 255), pale);
+    return cv::countNonZero(pale) >= strip.width() * strip.height() * .70;
+}
+std::optional<TextLine> soloDomainButton(TaskContext &context, const QString &weeklyLevel) {
+    return readSoloDomainButton(context, weeklyLevel);
+}
+void Navigation::selectSoloDomain(const QString &weeklyLevel) {
     const auto teamReady = [&] {
-        return matchingText(c_.text(.025, .035, .18, .10, .68),
-                            "^(?:[队隊]伍|Team)\\s*[0-9]+$").has_value() &&
-               (c_.find("team_start_challenge").has_value() || challengeButtonText(c_).has_value());
+        return !soloDomainButton(c_, weeklyLevel) &&
+               (challengeButtonText(c_).has_value() ||
+                (c_.find("team_start_challenge").has_value() &&
+                 matchingText(c_.text(.025, .035, .18, .10, .68),
+                              "^(?:[队隊]伍|Team)\\s*[0-9]+$")
+                     .has_value()));
     };
     for (int attempt = 0; attempt < 3; ++attempt) {
         std::optional<TextLine> solo;
         bool isTeam = false;
         if (!observe([&] {
-                solo = soloDomainButton(c_);
+                solo = soloDomainButton(c_, weeklyLevel);
                 isTeam = !solo && teamReady();
                 return solo.has_value() || isTeam;
             }, 4., .15))
             break;
         if (isTeam) return;
-        c_.click(*solo, .6);
+        c_.click(*solo, .75);
         if (observe(teamReady, 4., .2)) return;
         // Retry only after re-reading the two buttons in the same difficulty page.
     }

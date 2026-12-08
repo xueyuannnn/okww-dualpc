@@ -489,6 +489,7 @@ class BookNavigationTests final : public QObject {
             QTest::newRow(qPrintable(QString("remote-scroll-rebound-%1").arg(ordinal)))
                 << 1080 << ordinal << true << false << 4;
         QTest::newRow("remote-small-wheel-sixth") << 720 << 6 << true << false << 5;
+        QTest::newRow("weekly-single-player-difficulty-next") << 1080 << 2 << true << false << 6;
     }
     void destination() {
         QJsonObject failure;
@@ -500,7 +501,7 @@ class BookNavigationTests final : public QObject {
         QTemporaryDir data;Templates templates(root+"/assets/coco_annotations.json");
         Profile profile(data.path(),root+"/native/resources/catalog.json");
         BookClock clock;ExecutionGate gate;Execution execution(gate,gate.start(),clock);
-        double offset=height*1.1,scrolledAt=-10;int selected=0,upward=0;QPoint mouse;
+        double offset=height*1.1,scrolledAt=-10;int selected=0,upward=0,wheelPositions=0;QPoint mouse;
         const auto rowY=[&](int index){
             const double rebound=ocrNoise==4 && clock.time-scrolledAt<.6 ? height*.018 : 0.;
             return height*(.29+index*.14+(index/5)*.028)-offset+rebound;
@@ -508,7 +509,10 @@ class BookNavigationTests final : public QObject {
         auto config=Config::defaults();config.set("capture.output_width",size.width());config.set("capture.output_height",height);
         config.set("kmbox.desktop_width",size.width());config.set("kmbox.desktop_height",height);
         Input input(config,size,true,[&](QJsonObject q){
-            if(q["op"]=="absolute")mouse={q["x"].toInt(),q["y"].toInt()};
+            if(q["op"]=="absolute"){
+                mouse={q["x"].toInt(),q["y"].toInt()};
+                if(mouse.x() >= size.width()*.46 && mouse.x() <= size.width()*.61) ++wheelPositions;
+            }
             if(q["op"]=="wheel") {
                 // The rewards strip consumes the wheel; only the name column scrolls the list here.
                 if(mouse.x() < size.width()*.46 || mouse.x() > size.width()*.61)
@@ -528,7 +532,8 @@ class BookNavigationTests final : public QObject {
                 pattern.copyTo(frame(cv::Rect(pos.x(),pos.y(),pattern.cols,pattern.rows)));
             };
             if(selected) {
-                paint("team_start_challenge",templates.box("team_start_challenge",size).topLeft());return frame;
+                if (ocrNoise != 6) paint("team_start_challenge",templates.box("team_start_challenge",size).topLeft());
+                return frame;
             }
             paint("gray_book_boss",templates.box("gray_book_boss",size).topLeft());
             cv::rectangle(frame,cv::Rect(qRound(size.width()*.972),qRound(height*(offset==0?.195:offset>=height*2.361?.817:.4)),
@@ -555,8 +560,14 @@ class BookNavigationTests final : public QObject {
             return frame;
         };
         int observations=0;
-        TaskContext context(execution,input,templates,profile,render,[&](const auto &,QRect,double){
-            QVector<TextLine> text;if(!ocr || selected)return text;
+        TaskContext context(execution,input,templates,profile,render,[&](const auto &,QRect area,double){
+            QVector<TextLine> text;
+            if (selected && ocrNoise == 6) {
+                for (const auto &label : {TextLine{"单人挑战", {qRound(size.width()*.78), qRound(height*.90), 80, 25}, .99},
+                                          TextLine{"战歌重奏 · 天悬烽火", {qRound(size.width()*.64), qRound(height*.14), 150, 25}, .99}})
+                    if (area.contains(label.center().toPoint())) text.append(label);
+            }
+            if(!ocr || selected)return text;
             ++observations;
             for(int i=0;i<21;++i){const auto y=rowY(i);if(y<height*.215 || y>height*.865)continue;
                 const bool typo=ocrNoise==2 && observations%2;
@@ -575,7 +586,9 @@ class BookNavigationTests final : public QObject {
         context.refresh();
         Navigation navigation(context);
         QVERIFY(navigation.selectBookEntry(serial,tail?3:21,{4,5,5,7},tail));
-        QCOMPARE(selected,tail?22-serial:serial);if(!tail)QVERIFY(upward>=1);
+        QCOMPARE(selected,tail?22-serial:serial);
+        if(!tail)QCOMPARE(upward,1);
+        QCOMPARE(wheelPositions,1);
         if(ocrNoise==3)QVERIFY(mouse.x()<size.width()*.92);
         } catch(const std::exception &e) { QFAIL(qPrintable(QString::fromUtf8(e.what())+' '+QString::fromUtf8(QJsonDocument(failure).toJson(QJsonDocument::Compact)))); }
     }

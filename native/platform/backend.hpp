@@ -59,7 +59,7 @@ class Backend {
     QJsonObject snapshot();
     FramePtr latestFrame();
     QJsonObject nativeCommand(QJsonObject command);
-    QImage preview(QSize target, uint64_t &after);
+    QImage preview(QSize target, uint64_t &after, FramePtr *renderedFrame = nullptr);
     QString token() const { return token_; }
     QString mappingName() const { return mappingName_; }
     int port() const { return port_; }

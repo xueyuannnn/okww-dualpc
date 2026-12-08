@@ -293,6 +293,8 @@ void EchoFarm::bossLevel() {
                     fail("Boss 等级无效");
                 case 3:
                     throw NavigationFailure("未找到所选 Boss 等级");
+                case 5:
+                    throw NavigationFailure("已点击所选 Boss 等级，但尚未确认选中");
                 default:
                     fail("声骸刷取失败编号无效");
                 }
@@ -307,8 +309,13 @@ void EchoFarm::bossLevel() {
                 break;
             }
             case rust::WorkflowOp::FindEchoBossLevel: {
-                target = matchingText(c_.text(.030, .113, .323, .660), QRegularExpression::escape(level));
+                target = domainDifficulty(c_.text(.030, .113, .323, .660), level);
                 out[0] = target.has_value();
+                if (target) {
+                    out[1] = target->text.contains("推荐") || target->text.contains("推薦") ||
+                             target->text.contains("Recommended", Qt::CaseInsensitive);
+                    out[2] = selectedDomainDifficulty(c_.frame, *target);
+                }
                 break;
             }
             case rust::WorkflowOp::ClickEchoBossLevel: {
@@ -373,6 +380,12 @@ void EchoFarm::enterFromF() {
                               bossLevel();
                               break;
                           }
+                          case rust::WorkflowOp::ConfirmEchoSoloDomain:
+                              navigation_.selectSoloDomain(config_["Boss Level"].toString("80"));
+                              break;
+                          case rust::WorkflowOp::StartEchoChallenge:
+                              navigation_.startChallenge();
+                              break;
                           case rust::WorkflowOp::EchoSkipConfirm: {
                               out[0] = c_.skipConfirm();
                               break;
@@ -497,6 +510,9 @@ double EchoFarm::rustTravel(int method) {
             bossLevel();
             break;
         }
+        case rust::WorkflowOp::ConfirmEchoSoloDomain:
+            navigation_.selectSoloDomain(config_["Boss Level"].toString("80"));
+            break;
         case rust::WorkflowOp::EchoSkipConfirm: {
             out[0] = c_.skipConfirm();
             break;
@@ -904,6 +920,8 @@ double EchoFarm::rustTravel(int method) {
         }
         case rust::WorkflowOp::EchoDomainRoundOutcome: {
             if (const auto result = combat_.challengeResult()) {
+                out[0] = *result ? 1. : -1.;
+            } else if (const auto result = combat_.observedRoundChallengeResult()) {
                 out[0] = *result ? 1. : -1.;
             } else if (c_.inTeam() && combat_.hasEchoBossHealth()) {
                 out[0] = 2.;

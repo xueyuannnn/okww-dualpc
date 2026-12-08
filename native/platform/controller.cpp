@@ -796,9 +796,18 @@ bool Controller::connected() {
 
 QJsonObject Controller::state() {
     std::lock_guard lock(mutex_);
-    if (browser_) return {{"connected", connected_}, {"absolute", true}, {"keyboard", true},
-                          {"protocol", "browser"}, {"capability", "云游戏网页键盘与鼠标"},
-                          {"dry_run", cfg_.b("kmbox.dry_run")}};
+    if (browser_) {
+        // The workshop bridge reads the flat box state after every key/button
+        // RPC. Browser input must expose the same held-state fields as the
+        // hardware controllers or Python raises KeyError on 'buttons'/'keys'.
+        const auto input = browser_->state();
+        return {{"connected", connected_}, {"absolute", true}, {"keyboard", true},
+                {"protocol", "browser"}, {"capability", "云游戏网页键盘与鼠标"},
+                {"buttons", input.value("buttons").toInt()},
+                {"modifiers", input.value("modifiers").toInt()},
+                {"keys", input.value("keys").toArray()},
+                {"dry_run", cfg_.b("kmbox.dry_run")}};
+    }
     ControllerProtocolSdk sdk{*this};
     rust::platformWorkflowRun(rust::WorkflowMethod::ControllerState, {}, sdk);
     return sdk.value;

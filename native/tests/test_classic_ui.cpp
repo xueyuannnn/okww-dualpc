@@ -25,6 +25,27 @@ struct WindowStartupTestAccess {
     static void restore(Window &window) {
         window.handleEngineMessage({{"event", "ready"}, {"data", window.catalog_}});
     }
+    static void stageRecovery(Window &window, int attempts = 0) {
+        window.recoveryRequest_ = Window::StartRequest{"DailyTask2", false, 0., window.config_};
+        window.recoveryRunClock_.start();
+        window.taskRecoveryAttempts_ = attempts;
+    }
+    static bool scheduleRecovery(Window &window, bool pending = false) {
+        return window.scheduleTaskRecovery({{"phase", "task"}, {"selected_task", "DailyTask2"},
+                                             {"stamina_confirmation_pending", pending}});
+    }
+    static int recoveryDelay(const Window &window) { return window.taskRecoveryTimer_.remainingTime(); }
+    static void cancelRecovery(Window &window) { window.cancelTaskRecovery(); }
+    static void setPreviewFrame(Window &window, FramePtr frame) { window.previewFrame_ = std::move(frame); }
+    static void recognitionSample(Window &window, QJsonObject data) {
+        window.handleEngineMessage({{"event", "recognition_sample"}, {"task", "DailyTask2"}, {"data", data}});
+        window.refreshPreviewRecognition();
+    }
+    static void expireRecognition(Window &window, const QString &key) {
+        window.previewRecognitionValues_[key].second = nowNs() - 16'000'000'000LL;
+        window.refreshPreviewRecognition();
+    }
+    static int recognitionInterval(const Window &window) { return window.recognitionTimer_.interval(); }
 };
 }
 class MailRecorder final : public QObject {
@@ -66,6 +87,83 @@ class ClassicUiTests final : public QObject {
         return runtime::Profile(data.path() + "/configs-dualpc", root + "/native/resources/catalog.json");
     }
   private slots:
+    void previewRecognitionDisplaysValuesAndExpiresOldReadings() {
+        QTemporaryDir data;
+        auto window = create(data);
+        auto *toggle = window->findChild<QCheckBox *>("previewRecognitionToggle");
+        auto *preview = window->findChild<Preview *>("embeddedPreview");
+        QVERIFY(toggle && preview);
+        QVERIFY(!toggle->isChecked());
+        toggle->setChecked(true);
+        QCOMPARE(WindowStartupTestAccess::recognitionInterval(*window), 500);
+        auto *overlay = preview->findChild<QLabel *>("recognitionOverlay");
+        QVERIFY(overlay);
+        QVERIFY(overlay->text().contains("每日活跃度  未识别"));
+        WindowStartupTestAccess::previewState(*window, true);
+        WindowStartupTestAccess::recognitionSample(*window, {{"每日活跃度", "120"}, {"当前体力", "0"}});
+        QVERIFY(overlay->text().contains("每日活跃度  120"));
+        QVERIFY(overlay->text().contains("当前体力  0"));
+        WindowStartupTestAccess::expireRecognition(*window, "每日活跃度");
+        QVERIFY(overlay->text().contains("每日活跃度  未识别"));
+        auto *openFloating = window->findChild<QPushButton *>("floatingPreviewToggle");
+        QVERIFY(openFloating);
+        openFloating->click();
+        Preview *floating = nullptr;
+        for (auto *candidate : QApplication::topLevelWidgets()) {
+            if (auto *view = candidate->findChild<Preview *>("floatingPreview")) floating = view;
+        }
+        QVERIFY(floating);
+        const auto *floatingOverlay = floating->findChild<QLabel *>("recognitionOverlay");
+        QVERIFY(floatingOverlay);
+        QCOMPARE(floatingOverlay->text(), overlay->text());
+        toggle->setChecked(false);
+        QVERIFY(overlay->isHidden());
+        QVERIFY(floatingOverlay->isHidden());
+        QVERIFY(!readJson(data.path() + "/native-preview.json")["recognition_overlay"].toBool(true));
+    }
+    void previewSamplesTheOriginalPixelAndIgnoresLetterbox() {
+        QTemporaryDir data;
+        auto window = create(data);
+        auto preview = window->findChild<Preview *>("embeddedPreview");
+        auto label = window->findChild<QLabel *>("previewRgbSample");
+        QVERIFY(preview && label);
+        auto source = std::make_shared<Frame>();
+        source->format = PixelFormat::BGR24;
+        source->width = 4;
+        source->height = 2;
+        source->stride = 12;
+        source->bytes = QByteArray(24, '\0');
+        source->bytes[18] = char(30);
+        source->bytes[19] = char(20);
+        source->bytes[20] = char(10);
+        WindowStartupTestAccess::setPreviewFrame(*window, source);
+        QImage scaled(2, 1, QImage::Format_RGB32);
+        scaled.fill(Qt::magenta);
+        preview->setFixedSize(200, 200);
+        preview->setImage(scaled);
+        const auto before = label->text();
+        QTest::mouseClick(preview, Qt::LeftButton, Qt::NoModifier, QPoint(5, 5));
+        QCOMPARE(label->text(), before);
+        QTest::mouseClick(preview, Qt::LeftButton, Qt::NoModifier, QPoint(110, 110));
+        QVERIFY(label->text().contains("RGB24 (2, 1) · RGB 10, 20, 30"));
+    }
+    void failedTaskRecoveryHonorsDelayLimitAndPendingSpend() {
+        QTemporaryDir data;
+        auto settings = profile(data);
+        settings.set("Task Recovery", "Failure Restart Limit", 2);
+        settings.set("Task Recovery", "Failure Restart Delay", 3);
+        auto window = create(data);
+        QTRY_VERIFY(WindowStartupTestAccess::ready(*window));
+        WindowStartupTestAccess::stageRecovery(*window);
+        QVERIFY(!WindowStartupTestAccess::scheduleRecovery(*window, true));
+        QVERIFY(WindowStartupTestAccess::scheduleRecovery(*window));
+        QVERIFY(WindowStartupTestAccess::recoveryDelay(*window) > 2700);
+        QVERIFY(WindowStartupTestAccess::recoveryDelay(*window) <= 3000);
+        WindowStartupTestAccess::cancelRecovery(*window);
+        QCOMPARE(WindowStartupTestAccess::recoveryDelay(*window), -1);
+        WindowStartupTestAccess::stageRecovery(*window, 2);
+        QVERIFY(!WindowStartupTestAccess::scheduleRecovery(*window));
+    }
     void cloudStartRequiresTheManualBrowserButtonBeforeConnecting() {
         QTemporaryDir data;int connections=0;
         auto window=create(data,[&](Backend &,const Config &){++connections;});
@@ -860,7 +958,8 @@ class ClassicUiTests final : public QObject {
         const QJsonArray detected{
             QJsonObject{{"name", "Capture A"}, {"path", "card-a"}, {"index", 0},
                 {"modes", QJsonArray{Mode{1280, 720, 60, "YUY2"}.json(), Mode{1920, 1080, 30, "MJPG"}.json(),
-                    Mode{1280, 720, 60, "NV12"}.json(), Mode{1920, 1080, 60, "NV12"}.json()}}},
+                    Mode{1280, 720, 60, "NV12"}.json(), Mode{1920, 1080, 60, "NV12"}.json(),
+                    Mode{1920, 1080, 144, "RGB3"}.json()}}},
             QJsonObject{{"name", "Capture B"}, {"path", "card-b"}, {"index", 1},
                 {"modes", QJsonArray{Mode{1920, 1080, 120, "NV12"}.json(), Mode{1920, 1080, 240, "NV12"}.json(),
                                      Mode{3840, 2160, 60, "NV12"}.json()}}},
@@ -882,21 +981,29 @@ class ClassicUiTests final : public QObject {
         QCOMPARE(device->currentText(), QString("Capture B"));
         QCOMPARE(fps->currentData().toDouble(), 240.);
         QCOMPARE(resolution->currentData().toList(), (QVariantList{1920, 1080}));
-        QCOMPARE(format->count(), 1);
+        QCOMPARE(format->count(), 2);
         QCOMPARE(format->currentText(), QString("NV12"));
-        QVERIFY(!format->isEnabled());
+        QVERIFY(format->isEnabled());
         QVERIFY(!window.findChild<QLineEdit *>("capture.fourcc"));
         device->setCurrentIndex(0);
         QCOMPARE(format->currentText(), QString("NV12"));
         QCOMPARE(fps->currentData().toDouble(), 60.);
         QCOMPARE(fps->findData(30.), -1);
+        format->setCurrentIndex(format->findData("RGB3"));
+        QCOMPARE(resolution->count(), 1);
+        QCOMPARE(fps->currentData().toDouble(), 144.);
+        const auto draft = data.path() + "/native-device-settings.json";
+        QTRY_VERIFY(QFile::exists(draft) &&
+            Config{readJson(draft)["config"].toObject()}.s("capture.fourcc") == "RGB3");
+        QCOMPARE(scans.load(), 1);
+        format->setCurrentIndex(format->findData("NV12"));
         resolution->setCurrentIndex(resolution->findData(QVariantList{1280, 720}));
         QCOMPARE(format->currentText(), QString("NV12"));
         QCOMPARE(fps->currentData().toDouble(), 60.);
         device->setCurrentIndex(3);
         QCOMPARE(resolution->count(), 0);
         QCOMPARE(fps->count(), 0);
-        QCOMPARE(format->count(), 1);
+        QCOMPARE(format->count(), 2);
         QVERIFY(window.findChild<QLabel *>("captureScanStatus")->text().contains("NV12"));
         device->setCurrentIndex(1);
         QVERIFY(fps->findData(240.) >= 0);
@@ -913,11 +1020,11 @@ class ClassicUiTests final : public QObject {
         if (!artifacts.isEmpty()) window.grab().save(artifacts + "/capture-detection.png");
         device->setCurrentIndex(2);
         QCOMPARE(resolution->count(), 0);
-        QCOMPARE(format->count(), 1);
+        QCOMPARE(format->count(), 2);
         QCOMPARE(fps->count(), 0);
         QVERIFY(window.findChild<QLabel *>("captureScanStatus")->text().contains("设备占用"));
         window.findChild<QCheckBox *>("manualCapture")->setChecked(true);
-        QVERIFY(!format->isEnabled());
+        QVERIFY(format->isEnabled());
         QTRY_VERIFY(QFile::exists(data.path()+"/native-device-settings.json") &&
                     readJson(data.path()+"/native-device-settings.json")["manual_capture"].toBool());
         const Config saved{readJson(data.path()+"/native-device-settings.json")["config"].toObject()};

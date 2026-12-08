@@ -29,6 +29,7 @@ class CubeBudget {
     bool pending() const { return data_["pending"].toBool(); }
     void reserve();
     void verify();
+    void release();
 };
 // This is an explicit material action, never wrapped in navigation retries.
 bool useOneDailyCube(TaskContext &context, CubeBudget &budget, bool consume = true);

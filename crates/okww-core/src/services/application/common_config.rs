@@ -73,7 +73,7 @@ impl Host {
                 self.action(Op::CommonConfigReadCapture, &[])?;
                 self.action(Op::CommonConfigRemoveAutoRegion, &[])?;
                 if !self.flag(Op::CommonConfigCaptureIsDesktop, &[])? {
-                    self.action(Op::CommonConfigSetNv12, &[])?;
+                    self.action(Op::CommonConfigNormalizeCardFormat, &[])?;
                 }
                 self.action(Op::CommonConfigStoreCapture, &[])?;
             }
@@ -137,7 +137,7 @@ impl Host {
                 {
                     return self.common_config_fail(7.);
                 }
-                if card && !self.flag(Op::CommonConfigFormatNv12, &[])? {
+                if card && !self.flag(Op::CommonConfigCardFormatSupported, &[])? {
                     return self.common_config_fail(8.);
                 }
                 if self.config_integer(3)? < 1280.

@@ -1,10 +1,11 @@
-param(
+﻿param(
     [Parameter(Mandatory=$true)][string]$QtRoot,
     [Parameter(Mandatory=$true)][string]$OpenCvRoot,
     [Parameter(Mandatory=$true)][string]$OpenVinoRoot,
     [switch]$Test,
     [switch]$Personal,
-    [string]$BuildDirectory = ''
+    [string]$BuildDirectory = '',
+    [string]$ReleaseVersion = ''
 )
 $ErrorActionPreference = 'Stop'
 $projectRoot = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '../..'))
@@ -22,8 +23,21 @@ if (!$vs) { throw '请安装 Visual Studio 2022 的 C++ 桌面开发组件。' }
 $cmake = Join-Path $vs 'Common7/IDE/CommonExtensions/Microsoft/CMake/CMake/bin/cmake.exe'
 $build = if($BuildDirectory) {[IO.Path]::GetFullPath($BuildDirectory)} else {Join-Path $projectRoot 'build-native'}
 $personalBuild = if ($Personal) { 'ON' } else { 'OFF' }
-& $cmake -S (Join-Path $projectRoot 'native') -B $build -G 'Visual Studio 17 2022' -A x64 `
-    "-DCMAKE_PREFIX_PATH=$QtRoot" "-DOpenCV_DIR=$OpenCvRoot" "-DOpenVINO_DIR=$OpenVinoRoot/cmake" '-DOKWW_FULL_NATIVE=ON' '-DOKWW_BUILD_COMPAT=OFF' "-DOKWW_BUILD_PERSONAL=$personalBuild"
+$cmakeArgs = @(
+    "-DCMAKE_PREFIX_PATH=$QtRoot"
+    "-DOpenCV_DIR=$OpenCvRoot"
+    "-DOpenVINO_DIR=$OpenVinoRoot/cmake"
+    '-DOKWW_FULL_NATIVE=ON'
+    '-DOKWW_BUILD_COMPAT=OFF'
+    "-DOKWW_BUILD_PERSONAL=$personalBuild"
+)
+if ($ReleaseVersion) {
+    if ($ReleaseVersion -notmatch '^[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?$') {
+        throw "版本号格式无效：$ReleaseVersion"
+    }
+    $cmakeArgs += "-DOKWW_RELEASE_VERSION_OVERRIDE:STRING=$ReleaseVersion"
+}
+& $cmake -S (Join-Path $projectRoot 'native') -B $build -G 'Visual Studio 17 2022' -A x64 @cmakeArgs
 if ($LASTEXITCODE) { throw 'CMake 配置失败。' }
 if ($Test) { & $cmake --build $build --config Release --parallel 4 }
 else {

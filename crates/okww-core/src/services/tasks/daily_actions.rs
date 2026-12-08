@@ -251,35 +251,32 @@ impl Host {
     fn daily_claim(&self) -> Result {
         self.action(Op::OpenDailyProgress, &[1.])?;
         let before = self.daily_load()?;
-        if before.points <= 0 || before.points <= self.scalar(Op::DailyClaimedPoints, &[])? as i32 {
+        let tier = (before.points / 20).clamp(0, 5);
+        if tier == 0 || tier * 20 <= self.scalar(Op::DailyClaimedPoints, &[])? as i32 {
             return Ok(());
         }
         if self.flag(Op::HasInfo, &[])? {
             self.action(Op::DailyClaimInfo, &[])?;
         }
         self.action(Op::ClickRelative, &[0.5, 0.175, 0.3])?;
-        for tier in 1..=5.min(before.points / 20) {
-            if tier * 20 <= self.scalar(Op::DailyClaimedPoints, &[])? as i32 {
-                continue;
-            }
-            self.action(
-                Op::ClickRelative,
-                &[0.392 + (tier - 1) as f64 * 0.1335, 0.889, 0.7],
-            )?;
-            if self.flag(Op::DailyRewardText, &[])? {
-                self.action(Op::ClickRelative, &[0.5, 0.89, 0.5])?;
-            }
-            self.action(Op::ClickRelative, &[0.5, 0.175, 0.35])?;
-            if !self.wait_for_interval(
-                || {
-                    self.action(Op::ReadDailyPage, &[])?;
-                    Ok(self.daily_load()?.points >= 0)
-                },
-                3.,
-                0.2,
-            )? {
-                self.action(Op::DailyActionFailure, &[4.])?;
-            }
+        // The game claims all available lower milestones with the selected tier.
+        self.action(
+            Op::ClickRelative,
+            &[0.392 + (tier - 1) as f64 * 0.1335, 0.889, 0.7],
+        )?;
+        if self.flag(Op::DailyRewardText, &[])? {
+            self.action(Op::ClickRelative, &[0.5, 0.89, 0.5])?;
+        }
+        self.action(Op::ClickRelative, &[0.5, 0.175, 0.35])?;
+        if !self.wait_for_interval(
+            || {
+                self.action(Op::ReadDailyPage, &[])?;
+                Ok(self.daily_load()?.points >= 0)
+            },
+            3.,
+            0.2,
+        )? {
+            self.action(Op::DailyActionFailure, &[4.])?;
         }
         self.action(Op::OpenDailyProgress, &[0.])?;
         self.action(Op::StoreDailyClaimedPoints, &[before.points as f64])

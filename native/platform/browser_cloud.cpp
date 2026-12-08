@@ -615,4 +615,15 @@ void CloudBrowser::release() noexcept {
     std::lock_guard lock(mutex_);
     if (session_) try { session_->release(); } catch (...) {}
 }
+QJsonObject CloudBrowser::state() {
+    std::lock_guard lock(mutex_);
+    QJsonArray keys;
+    if (!session_)
+        return {{"buttons", 0}, {"modifiers", 0}, {"keys", keys}};
+    for (int code : session_->keys)
+        keys.append(code);
+    return {{"buttons", session_->buttons},
+            {"modifiers", session_->modifiers},
+            {"keys", keys}};
+}
 } // namespace okww

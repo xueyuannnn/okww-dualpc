@@ -2,6 +2,11 @@
 requires = ["setuptools>=77", "cython>=3"]
 build-backend = "setuptools.build_meta"
 
+[tool.pytest.ini_options]
+# Keep pytest temp files inside the repository on Windows profiles whose
+# default %TEMP%\pytest-of-* directory has restrictive ACLs.
+addopts = "--basetemp=.pytest-temp"
+
 [project]
 name = "ok-ww-dualpc"
 version = "0.2.0"

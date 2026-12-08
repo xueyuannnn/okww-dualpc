@@ -1071,6 +1071,11 @@ PythonTeamMacro::WorkshopResult PythonTeamMacro::runWorkshop(int method, std::sp
                 case 5:
                     request["f_age"] = h_.now() - h_.macroRearmAt;
                     break;
+                case 6:
+                    // Unified Rust combat state machine: 0 OUT / 1 UNCERTAIN / 2 IN.
+                    // in_combat stays for one compatibility cycle; new scripts read combat_state.
+                    request["combat_state"] = h_.combatState();
+                    break;
                 }
                 break;
             case rust::WorkflowOp::WorkshopAssignRequestId:

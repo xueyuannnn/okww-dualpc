@@ -6,6 +6,12 @@ $Python = if (Test-Path ".\.venv\Scripts\python.exe") {
   "python"
 }
 
+& $Python -u "tools_release/check_architecture_boundaries.py"
+if ($LASTEXITCODE -ne 0) {
+    Write-Error "Architecture boundary acceptance check failed"
+    exit 1
+}
+
 Get-ChildItem -Path ".\tests\*.py" | ForEach-Object {
   Write-Host "Running tests in $($_.FullName)"
   try {

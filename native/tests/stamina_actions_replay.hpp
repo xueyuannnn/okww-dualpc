@@ -130,7 +130,8 @@ template <bool Rust> QJsonObject cube(int scene, int reserveGain = 0) {
         output["journal"] = readJson(file);
     return output;
 }
-QJsonObject claim(int scene, bool rust) {
+enum class ClaimEvidence { Receipt, Missing, OneFrame, Balance, Settlement, SettlementTitle };
+QJsonObject claim(int scene, bool rust, bool confirmTransfer = false, ClaimEvidence evidence = ClaimEvidence::Receipt) {
     const auto root = QString(OKWW_SOURCE_ROOT);
     QTemporaryDir directory;
     Templates templates(root + "/assets/coco_annotations.json");
@@ -142,7 +143,8 @@ QJsonObject claim(int scene, bool rust) {
     QJsonArray events;
     QString stage = "claim";
     QPointF pointer;
-    int clicks = 0, reads = 0, sources = 0;
+    int clicks = 0, reads = 0, sources = 0, receiptSamples = 0;
+    bool transferred = false;
     QMap<QString, cv::Mat> images;
     const auto frame = [&](QString name, QStringList features) {
         cv::Mat image(1080, 1920, CV_8UC3, cv::Scalar(17, 23, 31));
@@ -172,6 +174,8 @@ QJsonObject claim(int scene, bool rust) {
                 ++clicks;
                 if (stage == "claim")
                     stage = scene & 1 ? "refill" : "world";
+                else if (stage == "refill" && confirmTransfer)
+                    transferred = true;
                 else if (stage == "retry" && !(scene & 32))
                     stage = "world";
             }
@@ -193,8 +197,28 @@ QJsonObject claim(int scene, bool rust) {
             ++reads;
             events.append(QJsonObject{
                 {"read", reads}, {"area", rectangle(area)}, {"threshold", threshold}, {"time", clock.time}});
-            return QVector<TextLine>{{QString("%1/240").arg(current), {1000, 20, 100, 30}, .99},
-                                     {QString::number(reserve), {900, 20, 50, 30}, .99}};
+            if (stage == "refill" && area.y() > 1080 * .14 && area.y() < 1080 * .16)
+                return QVector<TextLine>{{"兑换结晶波片", {360, 194, 170, 30}, .99}};
+            if (stage == "refill" && area.y() > 1080 * .66 && area.y() < 1080 * .68)
+                return QVector<TextLine>{{"确认", {1300, 765, 68, 30}, .99}};
+            if (area.height() > 1080 * .2) {
+                ++receiptSamples;
+                if (stage == "world" && (evidence == ClaimEvidence::Settlement || evidence == ClaimEvidence::SettlementTitle)) {
+                    QVector<TextLine> lines{{"挑战成功", {850, 290, 220, 52}, .99}};
+                    if (evidence == ClaimEvidence::Settlement) {
+                        lines.append({"退出副本", {640, 900, 130, 38}, .99});
+                        lines.append({"重新挑战", {1140, 900, 130, 38}, .99});
+                    }
+                    return lines;
+                }
+                if (stage == "world" && (evidence == ClaimEvidence::Receipt ||
+                    (evidence == ClaimEvidence::OneFrame && receiptSamples == 1)))
+                    return QVector<TextLine>{{"获得物品", {904, 256, 112, 42}, .99}, {"点击空白处关闭", {810, 915, 192, 42}, .99}};
+                return QVector<TextLine>{};
+            }
+            const auto spent = evidence == ClaimEvidence::Balance && stage == "world" ? 60 : 0;
+            return QVector<TextLine>{{QString("%1/240").arg(current + (transferred ? 60 : 0) - spent), {1000, 20, 100, 30}, .99},
+                                     {QString::number(reserve - (transferred ? 60 : 0)), {900, 20, 50, 30}, .99}};
         });
     context.task = "TacetTask2";
     context.taskOverrides = {{"Reward Claim Mode", scene & 2 ? "Single" : "Prefer Double"}};
@@ -226,6 +250,16 @@ QJsonObject claim(int scene, bool rust) {
     output["stage"] = stage;
     output["clicks"] = clicks;
     output["sources"] = sources;
+    if (confirmTransfer)
+        output["transfer_confirmed"] = context.state->staminaConfirmation == TaskState::StaminaConfirmation::Confirmed;
+    if (evidence != ClaimEvidence::Receipt) {
+        if (context.state->staminaConfirmation == TaskState::StaminaConfirmation::Pending) {
+            try { claimStamina(context, 60, remaining, (scene & 8) != 0); }
+            catch (const std::exception &e) { output["retry_error"] = QString::fromUtf8(e.what()); }
+        }
+        output["confirmed"] = context.state->staminaConfirmation == TaskState::StaminaConfirmation::Confirmed;
+        output["clicks_after_retry"] = clicks;
+    }
     return output;
 }
 } // namespace okww::runtime::stamina_actions_test

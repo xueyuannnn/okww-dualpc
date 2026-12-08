@@ -1,5 +1,88 @@
 #include "window.hpp"
 namespace okww {
+namespace {
+QString sampleFormat(PixelFormat format) {
+    return format == PixelFormat::BGR24 ? QStringLiteral("RGB24") : formatName(format);
+}
+constexpr auto sampleHint = "点击画面记录原始坐标的 RGB 值。切换格式后会在同一位置补采一个样本。";
+}
+void Preview::setRecognitionOverlay(const QString &text) {
+    if (!recognitionOverlay_ && !text.isEmpty()) {
+        recognitionOverlay_ = new QLabel(this);
+        recognitionOverlay_->setObjectName("recognitionOverlay");
+        recognitionOverlay_->setAttribute(Qt::WA_TransparentForMouseEvents);
+        recognitionOverlay_->setTextFormat(Qt::PlainText);
+        recognitionOverlay_->setStyleSheet("background: rgba(15, 23, 42, 224); color: #f8fafc;"
+                                         "border: 1px solid #475569; border-radius: 8px; padding: 7px 10px;"
+                                         "font-size: 12px;");
+        recognitionOverlay_->move(10, 10);
+    }
+    if (!recognitionOverlay_) return;
+    const int maxWidth = std::max(1, width() - 20);
+    if (recognitionOverlay_->text() != text || recognitionOverlay_->maximumWidth() != maxWidth) {
+        recognitionOverlay_->setMaximumWidth(maxWidth);
+        recognitionOverlay_->setText(text);
+        recognitionOverlay_->adjustSize();
+    }
+    recognitionOverlay_->setVisible(!text.isEmpty());
+}
+void Window::setPreviewRecognition(bool enabled) {
+    previewRecognition_ = enabled;
+    if (enabled) {
+        recognitionTimer_.start();
+    } else {
+        recognitionTimer_.stop();
+        previewRecognitionValues_.clear();
+    }
+#ifdef OKWW_NATIVE_ONLY
+    if (nativeEngine_) nativeEngine_->setRecognitionMonitorEnabled(enabled);
+#endif
+    refreshPreviewRecognition();
+}
+void Window::refreshPreviewRecognition() {
+    QStringList lines;
+    if (previewRecognition_) {
+        const auto now = nowNs();
+        const QStringList combat{"当前角色", "队伍人数", "锁定目标", "敌人血条", "协奏", "共鸣技能 · E",
+                                  "声骸技能 · Q", "共鸣解放 · R", "额外动作"};
+        const QStringList task{"每日活跃度", "每日体力进度", "当前体力", "备用体力", "目标副本"};
+        const auto append = [&](const QStringList &names, i64 expiry) {
+            for (const auto &name : names) {
+                const auto reading = previewRecognitionValues_.value(name);
+                const bool fresh = automation_ && !reading.first.isEmpty() && now - reading.second < expiry;
+                lines.append(name + "  " + (fresh ? reading.first.left(32) : QStringLiteral("未识别")));
+            }
+        };
+        append(combat, 3'000'000'000LL);
+        append(task, 15'000'000'000LL);
+    }
+    const auto text = lines.join('\n');
+    for (auto *view : {preview_, floatingPreview_})
+        if (view) view->setRecognitionOverlay(text);
+}
+QString Window::previewSampleSource() const {
+    const auto source = config_.s("capture.source");
+    const auto label = source == "card" ? "采集卡" : config_.browserCloud() ? "云游戏"
+                           : config_.s("capture.recognition_mode") == "remote" ? "远程" : "单机";
+    return QString::fromUtf8(label) + " " + sampleFormat(previewFrame_->format);
+}
+void Window::samplePreview(QPointF position, bool reset) {
+    if (!previewFrame_) return;
+    if (reset) previewSamples_.clear();
+    previewSamplePosition_ = position;
+    const auto &frame = *previewFrame_;
+    const auto image = frameImage(frame);
+    if (image.isNull()) return;
+    const int x = std::clamp(int(position.x() * image.width()), 0, image.width() - 1);
+    const int y = std::clamp(int(position.y() * image.height()), 0, image.height() - 1);
+    const auto color = image.pixelColor(x, y);
+    const auto format = previewSampleSource();
+    previewSamples_[format] = QString("%1 (%2, %3) · RGB %4, %5, %6")
+        .arg(format).arg(x).arg(y).arg(color.red()).arg(color.green()).arg(color.blue());
+    const auto summary = QStringList(previewSamples_.values()).join("\n");
+    for (auto label : {previewSampleLabel_, floatingSampleLabel_})
+        if (label) label->setText(summary);
+}
 void Window::updatePreview() {
     if (busy_)
         return;
@@ -18,12 +101,14 @@ void Window::updatePreview() {
     if (target != previewTarget_ || missingImage)
         previewSequence_ = 0;
     previewTarget_ = target;
-    const auto image = backend_.preview(target, previewSequence_);
+    const auto image = backend_.preview(target, previewSequence_, &previewFrame_);
     if (!image.isNull()) {
         ++previewFrames_;
         preview_->setImage(image);
         if (floatingPreview_)
             floatingPreview_->setImage(image);
+        if (previewSamplePosition_ && previewFrame_ && !previewSamples_.contains(previewSampleSource()))
+            samplePreview(*previewSamplePosition_, false);
     }
 }
 void Window::savePreviewPreferences() {
@@ -34,6 +119,7 @@ void Window::savePreviewPreferences() {
         preferences["fps"] = previewFps_;
         preferences["height"] = previewHeight_;
         preferences["topmost"] = previewOnTop_;
+        preferences["recognition_overlay"] = previewRecognition_;
         writeJson(data_ + "/native-preview.json", preferences);
     } catch (const std::exception &e) {
         log(errorText(e));
@@ -46,6 +132,7 @@ QWidget *Window::buildClassicPreview() {
             previewFps_ = prefs["fps"].toInt(60);
             previewHeight_ = prefs["height"].toInt(405);
             previewOnTop_ = prefs["topmost"].toBool();
+            previewRecognition_ = prefs["recognition_overlay"].toBool();
         }
     } catch (...) {
     }
@@ -69,7 +156,10 @@ QWidget *Window::buildClassicPreview() {
     floating->setObjectName("floatingPreviewToggle");
     classic::setFluentIcon(floating, "Link");
     actions->addWidget(floating);
-    connect(floating, &QPushButton::clicked, this, [this] {
+    auto recognition = new QCheckBox("显示识别监控");
+    recognition->setObjectName("previewRecognitionToggle");
+    recognition->setChecked(previewRecognition_);
+    connect(floating, &QPushButton::clicked, this, [this, recognition] {
         if (!floating_) {
             floating_ = new QWidget(nullptr, Qt::Window);
             floating_->setWindowTitle(product::name + " · 画面预览");
@@ -78,9 +168,20 @@ QWidget *Window::buildClassicPreview() {
             floatingPreview_ = new Preview;
             floatingPreview_->setObjectName("floatingPreview");
             content->addWidget(floatingPreview_);
+            floatingSampleLabel_ = new QLabel(previewSampleLabel_->text());
+            floatingSampleLabel_->setWordWrap(true);
+            floatingSampleLabel_->setTextInteractionFlags(Qt::TextSelectableByMouse);
+            content->addWidget(floatingSampleLabel_);
+            auto monitor = new QCheckBox("显示识别监控", floating_);
+            monitor->setChecked(recognition->isChecked());
+            connect(monitor, &QCheckBox::toggled, recognition, &QCheckBox::setChecked);
+            connect(recognition, &QCheckBox::toggled, monitor, &QCheckBox::setChecked);
+            content->addWidget(monitor);
+            connect(floatingPreview_, &Preview::sampleRequested, this, [this](QPointF position) { samplePreview(position, true); });
             floating_->resize(960, 560);
             floating_->setWindowFlag(Qt::WindowStaysOnTopHint, previewOnTop_);
         }
+        refreshPreviewRecognition();
         floating_->show();
         floating_->raise();
     });
@@ -119,6 +220,11 @@ QWidget *Window::buildClassicPreview() {
     top->setChecked(previewOnTop_);
     column("窗口显示", top);
     layout->addLayout(columns);
+    layout->addWidget(recognition);
+    connect(recognition, &QCheckBox::toggled, this, [this](bool enabled) {
+        setPreviewRecognition(enabled);
+        savePreviewPreferences();
+    });
     auto explanation = new QLabel("按窗口大小和屏幕缩放显示清晰画面，最高保留采集原始分辨率。预览帧率独立设置，独立窗口可缩放、置顶。");
     explanation->setObjectName("caption");
     explanation->setWordWrap(true);
@@ -132,9 +238,17 @@ QWidget *Window::buildClassicPreview() {
     previewRate_->setObjectName("caption");
     layout->addWidget(previewRate_);
     previewRate_->hide();
+    previewSampleLabel_ = new QLabel(sampleHint);
+    previewSampleLabel_->setObjectName("previewRgbSample");
+    previewSampleLabel_->setTextInteractionFlags(Qt::TextSelectableByMouse);
+    previewSampleLabel_->setWordWrap(true);
+    layout->addWidget(previewSampleLabel_);
+    previewSampleLabel_->hide();
+    connect(preview_, &Preview::sampleRequested, this, [this](QPointF position) { samplePreview(position, true); });
     connect(show, &QPushButton::toggled, this, [this, show](bool on) {
         preview_->setVisible(on);
         previewRate_->setVisible(on);
+        previewSampleLabel_->setVisible(on);
         show->setText(on ? "关闭画面预览" : "开启画面预览");
     });
     connect(fps, &QComboBox::activated, this, [this, fps] {
@@ -155,6 +269,7 @@ QWidget *Window::buildClassicPreview() {
         }
         savePreviewPreferences();
     });
+    refreshPreviewRecognition();
     return card;
 }
 } // namespace okww

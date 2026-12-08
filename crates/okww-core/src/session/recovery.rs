@@ -140,6 +140,10 @@ impl Host {
         if self.flag(Op::DeathDialog, &[])? {
             self.fail(5.)?;
         }
+        if self.flag(Op::EchoFinishAssist, &[])? {
+            // Save visible settlement before end hooks advance the UI.
+            self.call(Op::ChallengeResult, &[])?;
+        }
         self.action(Op::ReleaseInput, &[])?;
         if self.flag(Op::MacroExists, &[])? {
             self.action(Op::MacroCombatEnd, &[])?;

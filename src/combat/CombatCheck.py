@@ -151,8 +151,13 @@ class CombatCheck(BaseWWTask):
                 return self.scene.in_combat()
             native_vision = getattr(self, '_native_vision', {})
             if native_vision.get('shared_combat_vision'):
-                locked = read_native_combat_vision(self, 'target')
-                health = None if locked and locked['locked'] else read_native_combat_vision(self, 'health')
+                if native_vision.get('shared_battle_observation'):
+                    frame = read_native_combat_vision(self, 'battle')
+                    locked = frame if frame is not None and 'locked' in frame else None
+                    health = frame if frame is not None and 'visible' in frame else None
+                else:
+                    locked = read_native_combat_vision(self, 'target')
+                    health = None if locked and locked['locked'] else read_native_combat_vision(self, 'health')
                 evidence = locked if locked and locked['locked'] else health
                 if evidence and (evidence.get('locked') or evidence.get('visible')):
                     last = self._native_last_combat_observation

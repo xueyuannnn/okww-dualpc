@@ -97,6 +97,9 @@ class CombatHost {
     virtual QJsonObject workshopVisionConfig() const { return {}; }
     virtual QJsonObject workshopVisionObservation(const QString &, const QJsonArray &) { return {}; }
     virtual bool combatEngaged() const { return true; }
+    // Rust-owned combat state machine: 0 = OUT, 1 = UNCERTAIN, 2 = IN.
+    // Hosts without a state machine report OUT (0) and keep combatEngaged() as the legacy path.
+    virtual int combatState() const { return 0; }
     bool wait(const std::function<bool()> &condition, double timeout, const std::function<void()> &post = {},
               double settle = 0, const std::function<void()> &pre = {});
 };

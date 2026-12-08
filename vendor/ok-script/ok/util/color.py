@@ -35,16 +35,14 @@ def is_close_to_pure_color(image, max_colors=5000, percent=0.97):
 
 
 def get_mask_in_color_range(image, color_range):
-    lower_bound, upper_bound = color_range_to_bound(color_range)
-    mask = cv2.inRange(image, lower_bound, upper_bound)
+    mask = mask_in_color_range(image, color_range)
     pixel_count = np.count_nonzero(mask)
 
     return mask, pixel_count
 
 
 def get_connected_area_by_color(image, color_range, connectivity=4, gray_range=0):
-    lower_bound, upper_bound = color_range_to_bound(color_range)
-    mask = cv2.inRange(image, lower_bound, upper_bound)
+    mask = mask_in_color_range(image, color_range)
     if gray_range > 0:
         diff_rg = np.abs(image[:, :, 0] - image[:, :, 1])
         diff_gb = np.abs(image[:, :, 1] - image[:, :, 2])
@@ -108,8 +106,7 @@ def find_color_rectangles(image, color_range, min_width, min_height,
         x_offset = 0
         y_offset = 0
 
-    lower_bound, upper_bound = color_range_to_bound(color_range)
-    mask = cv2.inRange(image, lower_bound, upper_bound)
+    mask = mask_in_color_range(image, color_range)
     contours, _ = cv2.findContours(mask, cv2.RETR_LIST, cv2.CHAIN_APPROX_SIMPLE)
     results = []
 
@@ -160,8 +157,7 @@ def calculate_color_percentage(image, color_ranges, box=None):
     else:
         image = image[:, :, :3]
 
-    mask = cv2.inRange(image, (color_ranges['b'][0], color_ranges['g'][0], color_ranges['r'][0]),
-                       (color_ranges['b'][1], color_ranges['g'][1], color_ranges['r'][1]))
+    mask = mask_in_color_range(image, color_ranges)
     target_pixels = cv2.countNonZero(mask)
     total_pixels = image.size / 3
     percentage = target_pixels / total_pixels
@@ -181,3 +177,64 @@ def create_non_black_mask(image):
     else:
         raise ValueError("Input image must be Grayscale (2D) or BGR/BGRA (3D)")
     return mask
+
+
+def color_range_to_hsv(color_range):
+    """Return the HSV hue/saturation/value of a configured BGR range's midpoint.
+
+    The hue is what a capture pipeline preserves best under level, gamma or
+    white-balance differences, so it is the stable part of a colour definition.
+    """
+    lower_bound, upper_bound = color_range_to_bound(color_range)
+    middle = np.uint8([[[int((int(lower_bound[0]) + int(upper_bound[0])) / 2),
+                         int((int(lower_bound[1]) + int(upper_bound[1])) / 2),
+                         int((int(lower_bound[2]) + int(upper_bound[2])) / 2)]]])
+    hue, saturation, value = cv2.cvtColor(middle, cv2.COLOR_BGR2HSV)[0, 0]
+    return int(hue), int(saturation), int(value)
+
+
+def tolerant_color_mask(image, color_range, hue_tolerance=35):
+    """Mask pixels that match a configured colour in hue, ignoring level shifts.
+
+    A fixed BGR box is destroyed by small capture level or white-balance
+    differences: a higher blue and a lower red push an otherwise identical bar
+    outside the box. Hue survives those shifts, so match on a hue window around
+    the configured colour and use half of the configured saturation and value as
+    floors. The tolerances come from the colour definition itself, so no device
+    or capture-format constant is introduced here.
+    """
+    if image is None or image.size == 0:
+        raise ValueError("Input image cannot be None or empty")
+    hue, saturation, value = color_range_to_hsv(color_range)
+    hsv = cv2.cvtColor(image[:, :, :3], cv2.COLOR_BGR2HSV)
+    hue_channel = hsv[:, :, 0].astype(np.int16)
+    distance = np.abs(hue_channel - hue)
+    distance = np.minimum(distance, 180 - distance)
+    window = (distance <= hue_tolerance) \
+        & (hsv[:, :, 1] >= max(20, saturation // 2)) \
+        & (hsv[:, :, 2] >= max(40, value // 2))
+    return np.where(window, 255, 0).astype(np.uint8)
+
+
+def mask_in_color_range(image, color_range, min_exact_ratio=0.01):
+    """Colour mask that keeps the exact range when it still works.
+
+    A fixed BGR range is correct as long as the capture matches the colour it was
+    tuned on. When level or white-balance drift pushes the same pixels out of the
+    box the mask collapses to a few antialiased pixels and every downstream count
+    reads zero, so fall back to the hue-window mask. Staying exact above the ratio
+    keeps characters and teams that already read correctly byte-identical.
+    """
+    lower_bound, upper_bound = color_range_to_bound(color_range)
+    exact = cv2.inRange(image, lower_bound, upper_bound)
+    total = int(exact.size)
+    if total == 0:
+        return exact
+    exact_count = int(np.count_nonzero(exact))
+    if exact_count >= total * min_exact_ratio:
+        return exact
+    tolerant = tolerant_color_mask(image, color_range)
+    tolerant_count = int(np.count_nonzero(tolerant))
+    if tolerant_count >= max(int(total * 0.02), 10):
+        return tolerant
+    return exact

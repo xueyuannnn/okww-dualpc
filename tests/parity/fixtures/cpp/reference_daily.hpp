@@ -361,7 +361,8 @@ void Daily::farmCount(DomainKind kind) {
 }
 DailyProgress Daily::claim() {
     const auto before=open(true);
-    if (before.points<=0 || before.points<=claimedAtPoints_) {
+    const int tier = std::clamp(before.points / 20, 0, 5);
+    if (tier == 0 || tier * 20 <= claimedAtPoints_) {
         return before;
     }
     if (c_.info) c_.info("当前任务","领取每日奖励");
@@ -369,18 +370,14 @@ DailyProgress Daily::claim() {
     // not contain the full-screen reward text, but consume the next chest click.
     // Dismiss them at a non-interactive gap below the tabs, never at another tier.
     c_.clickRelative(.5, .175, .3);
-    // Claim every unlocked tier. A 20-point reward is available before the
-    // 100-point chest; always clicking the last chest left early rewards behind.
-    for (int tier=1; tier<=std::min(5,before.points/20); ++tier) {
-        if (tier*20<=claimedAtPoints_) continue;
-        c_.clickRelative(.392+(tier-1)*.1335, .889, .7);
-        if (rewardTextConfirmed(c_.text(.2,.12,.8,.96,.7))) {
-            c_.clickRelative(.5,.89,.5);
-        }
-        c_.clickRelative(.5, .175, .35);
-        if (!c_.wait([&] { return reference_observeDailyProgress(c_, &dailyObservation_).points >= 0; }, 3, .2))
-            observationFailure("每日奖励弹层关闭后未确认每日页面，已保存现场，未点击下一档奖励");
+    // The highest unlocked milestone claims the earlier rewards as well.
+    c_.clickRelative(.392+(tier-1)*.1335, .889, .7);
+    if (rewardTextConfirmed(c_.text(.2,.12,.8,.96,.7))) {
+        c_.clickRelative(.5,.89,.5);
     }
+    c_.clickRelative(.5, .175, .35);
+    if (!c_.wait([&] { return reference_observeDailyProgress(c_, &dailyObservation_).points >= 0; }, 3, .2))
+        observationFailure("每日奖励弹层关闭后未确认每日页面，已保存现场，未点击下一档奖励");
     const auto progress = open();
     claimedAtPoints_=before.points;
     return progress;

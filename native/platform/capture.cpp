@@ -110,10 +110,6 @@ static QString fourcc(DWORD value, int bits = 0) {
     const auto length = rust::okww_rs_capture_fourcc(value, bits, text.data());
     return QString::fromLatin1(reinterpret_cast<const char *>(text.data()), length);
 }
-static bool supported(const QString &format) {
-    return rust::okww_rs_capture_format(reinterpret_cast<const uint16_t *>(format.constData()),
-                                        size_t(format.size())) == int(PixelFormat::NV12);
-}
 static PixelFormat pixelFormat(const QString &format) {
     const auto code = rust::okww_rs_capture_format(reinterpret_cast<const uint16_t *>(format.constData()),
                                                    size_t(format.size()));
@@ -584,7 +580,7 @@ struct CaptureModesSdk {
             mode = {b->biWidth, std::abs(b->biHeight), rate(*per), fourcc(b->biCompression, b->biBitCount)};
             break;
         case rust::WorkflowOp::CaptureModesSupported:
-            o[0] = supported(mode.fourcc);
+            o[0] = isCardCaptureFormat(mode.fourcc);
             break;
         case rust::WorkflowOp::CaptureModesAppend:
             out.push_back(mode);
@@ -732,7 +728,7 @@ struct CaptureCapabilitiesSdk {
             out[0] = double(modeList.size());
             break;
         case rust::WorkflowOp::CaptureCapabilitiesSupported:
-            out[0] = supported(modeList.at(size_t(a[0])).fourcc);
+            out[0] = isCardCaptureFormat(modeList.at(size_t(a[0])).fourcc);
             break;
         case rust::WorkflowOp::CaptureCapabilitiesAppendMode:
             parameters.append(modeList.at(size_t(a[0])).json());

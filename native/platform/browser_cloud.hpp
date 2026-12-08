@@ -25,6 +25,7 @@ class CloudBrowser {
     void key(int code, bool down);
     void wheel(int steps);
     void release() noexcept;
+    virtual QJsonObject state();
     bool ready() const { return ready_; }
     bool video() const { return video_; }
 };

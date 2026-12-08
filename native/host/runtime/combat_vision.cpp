@@ -5,7 +5,15 @@
 #include <opencv2/imgproc.hpp>
 namespace okww::runtime {
 namespace {
-TargetRingEvidence targetRingObservation(const cv::Mat &image, const cv::Mat &reference, bool foregroundGold) {
+struct CombatColors {
+    ColorRange normalHealth, bossHealth;
+    bool expandGoldRim;
+};
+const CombatColors standardColors{{{55, 55, 174}, {76, 85, 225}}, {{4, 30, 245}, {75, 185, 255}}, true};
+const CombatColors nativeRgbColors{{{55, 55, 174}, {76, 85, 225}}, {{4, 30, 245}, {75, 185, 255}}, false};
+
+TargetRingEvidence targetRingObservation(const cv::Mat &image, const cv::Mat &reference, bool foregroundGold,
+                                         bool expandGoldRim) {
     if(image.empty() || reference.empty() || image.size()!=reference.size() ||
        image.type()!=CV_8UC3 || reference.type()!=CV_8UC3)return {};
     cv::Mat expected, observed, ring, gold, innerRim, outerRim, neutral, control, corners;
@@ -40,7 +48,7 @@ TargetRingEvidence targetRingObservation(const cv::Mat &image, const cv::Mat &re
         cv::inRange(observed,cv::Scalar(10,90,55),cv::Scalar(48,255,255),gold);
         result=evidence(gold);
     }
-    if(foregroundGold) {
+    if(foregroundGold && expandGoldRim) {
         // Small rims lose colored pixels after chroma subsampling or scaling.
         // Expand the observed mask, then compare both rim and background again.
         cv::dilate(gold,gold,cv::Mat::ones(3,3,CV_8U));
@@ -50,7 +58,7 @@ TargetRingEvidence targetRingObservation(const cv::Mat &image, const cv::Mat &re
 }
 }
 TargetRingEvidence targetRingEvidence(const cv::Mat &image, const cv::Mat &reference) {
-    return targetRingObservation(image,reference,false);
+    return targetRingObservation(image,reference,false,false);
 }
 bool systemRunDialogConfirmed(const QVector<TextLine> &lines) {
     return rust::visionRun(
@@ -709,6 +717,7 @@ bool CombatVision::hasTarget(bool allowShort, bool extended) {
     return targetObservation(allowShort, extended).locked;
 }
 TargetObservation CombatVision::targetObservation(bool allowShort, bool extended) {
+    const auto &colors = context_.nativeRgbImage() ? nativeRgbColors : standardColors;
     QString has, no;
     QStringList names;
     cv::Mat ring, reference;
@@ -831,7 +840,8 @@ TargetObservation CombatVision::targetObservation(bool allowShort, bool extended
             case rust::VisionOp::GoldRatio: {
                 const auto b = raw->box;
                 const auto evidence=targetRingObservation(
-                    context_.frame(cv::Rect(b.x(),b.y(),b.width(),b.height())),reference,!context_.streamedCapture);
+                    context_.frame(cv::Rect(b.x(),b.y(),b.width(),b.height())),reference,!context_.streamedCapture,
+                    colors.expandGoldRim);
                 out[0]=evidence.distinct() ? evidence.ring : 0;
                 break;
             }
@@ -844,7 +854,8 @@ TargetObservation CombatVision::targetObservation(bool allowShort, bool extended
                 if(out[0]!=0) {
                     const auto b=raw->box;
                     out[0]=raw->confidence>=.75 && targetRingObservation(
-                        context_.frame(cv::Rect(b.x(),b.y(),b.width(),b.height())),reference,!context_.streamedCapture).distinct();
+                        context_.frame(cv::Rect(b.x(),b.y(),b.width(),b.height())),reference,!context_.streamedCapture,
+                        colors.expandGoldRim).distinct();
                 }
                 break;
             }
@@ -860,7 +871,8 @@ TargetObservation CombatVision::targetObservation(bool allowShort, bool extended
         targetEvidence_["template"]=raw->name;
         targetEvidence_["box"]=QJsonArray{b.x(),b.y(),b.width(),b.height()};
         if(!reference.empty()) {
-            const auto e=targetRingObservation(context_.frame(cv::Rect(b.x(),b.y(),b.width(),b.height())),reference,!context_.streamedCapture);
+            const auto e=targetRingObservation(context_.frame(cv::Rect(b.x(),b.y(),b.width(),b.height())),reference,
+                                               !context_.streamedCapture,colors.expandGoldRim);
             targetEvidence_["gold_ring"]=e.ring;targetEvidence_["gold_background"]=e.background;
             targetEvidence_["gold_contrast"]=e.ring-e.background;
         }
@@ -869,11 +881,12 @@ TargetObservation CombatVision::targetObservation(bool allowShort, bool extended
 }
 bool CombatVision::healthBar(bool inCombat) {
     const auto &image = context_.frame;
+    const auto &colors = context_.nativeRgbImage() ? nativeRgbColors : standardColors;
     // Desktop frames also contain the player HUD and remote-client chrome.
     // Those red strips cannot count as enemy health, even during a rotation.
     if (context_.streamedCapture) {
         const auto area = gameBox(image, .08, .10, .86, .84);
-        const auto bars = colorRectangles(image, {{55, 55, 174}, {76, 85, 225}},
+        const auto bars = colorRectangles(image, colors.normalHealth,
             std::max(12., image.cols * 40. / 3840.), std::max(2., image.rows * 9. / 2160.),
             std::max(6., image.rows * 27. / 2160.), area, context_.streamedImage() ? .6 : .95);
         for (const auto &bar : bars)
@@ -881,7 +894,7 @@ bool CombatVision::healthBar(bool inCombat) {
                 return true;
         const auto bossArea = Templates::anchored({1269, 58, 1264, 142}, {3840, 2160},
                                                  {image.cols, image.rows}, true, true);
-        const auto bossBars = colorRectangles(image, {{4, 30, 245}, {75, 185, 255}},
+        const auto bossBars = colorRectangles(image, colors.bossHealth,
             std::max(12., image.cols * 40. / 3840.), std::max(2., image.rows * 11.7 / 2160.),
             image.rows * 32. / 2160., bossArea, context_.streamedImage() ? .85 : .95);
         if (std::any_of(bossBars.begin(), bossBars.end(), [](const auto &bar) {
@@ -916,11 +929,11 @@ bool CombatVision::healthBar(bool inCombat) {
                        out[0] = context_.streamedImage();
                        break;
                    case rust::VisionOp::StreamedHealth: {
-                       const auto bars = colorRectangles(image, {{55,55,174},{76,85,225}},a[0],a[1],a[2],{},a[3]);
+                       const auto bars = colorRectangles(image, colors.normalHealth,a[0],a[1],a[2],{},a[3]);
                        out[0] = std::any_of(bars.begin(),bars.end(),[](const auto &b){return b.box.width()>=b.box.height()*3;});
                        if(out[0]==0) {
                            const auto area=Templates::anchored({1269,58,1264,142},{3840,2160},{image.cols,image.rows},true,true);
-                           out[0]=colorRectangles(image,{{4,30,245},{75,185,255}},a[0],a[1]*1.3,-1,area,.85).size()==1;
+                           out[0]=colorRectangles(image,colors.bossHealth,a[0],a[1]*1.3,-1,area,.85).size()==1;
                        }
                        break;
                    }
@@ -930,7 +943,7 @@ bool CombatVision::healthBar(bool inCombat) {
                        break;
                    }
                    case rust::VisionOp::NormalHealth: {
-                       const auto bars=colorRectangles(image, {{55, 55, 174}, {76, 85, 225}}, a[0], a[1], a[2]);
+                       const auto bars=colorRectangles(image, colors.normalHealth, a[0], a[1], a[2]);
                        out[0]=std::any_of(bars.begin(),bars.end(),[&](const auto &bar) {
                            const auto p=bar.box.center();
                            return p.y()<image.rows*.9 &&
@@ -943,7 +956,7 @@ bool CombatVision::healthBar(bool inCombat) {
                        const auto area = Templates::anchored({1269, 58, 1264, 142}, {3840, 2160},
                                                              {image.cols, image.rows}, true, true);
                        out[0] =
-                           double(colorRectangles(image, {{4, 30, 245}, {75, 185, 255}}, a[0], a[1], -1, area)
+                           double(colorRectangles(image, colors.bossHealth, a[0], a[1], -1, area)
                                       .size());
                        break;
                    }
@@ -1187,6 +1200,10 @@ bool CombatVision::forte(Forte kind) {
 }
 double CombatVision::white(const QString &name) {
     QRect area;
+    const bool skillIcon = name == "box_resonance" || name == "box_echo" ||
+                           name == "box_liberation" || name == "edge_levitator";
+    const bool useStrict = skillIcon && (context_.nativeRgbImage() ||
+        ((context_.streamedCapture || context_.cloudGame()) && !context_.streamedImage()));
     return rust::visionRun(
         rust::VisionMethod::White, {}, [&](rust::VisionOp op, const double *a, double *out) {
             switch (op) {
@@ -1195,6 +1212,7 @@ double CombatVision::white(const QString &name) {
                 break;
             }
             case rust::VisionOp::WhiteRatio: {
+                if (a[0] < 244. && useStrict) break;
                 out[0] = colorPercentage(context_.frame, area, {a[0], a[0], a[0]}, {255, 255, 255});
                 break;
             }

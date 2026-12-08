@@ -2,6 +2,7 @@ import time
 import cv2
 import numpy as np
 from ok import color_range_to_bound
+from ok.util.color import tolerant_color_mask
 from src.char.BaseChar import BaseChar, SwitchPriority
 
 
@@ -141,24 +142,28 @@ class Ciaccona(BaseChar):
         return (min_freq <= frequncy <= max_freq) or amplitude >= min_amp
 
     def calculate_forte_num(self, forte_color, box, num=1, min_freq=39, max_freq=41, min_amp=50):
+        """Count filled forte blades from the bar's own pixels.
+
+        A fixed BGR box only survives while the capture matches the colour it was
+        tuned on; a small level or white-balance difference leaves a handful of
+        antialiased pixels and the FFT stripe test then always reports zero, which
+        stops the rotation at normal attacks. Matching in hue and counting how much
+        of each blade is filled keeps the configured colour authoritative while
+        tolerating those shifts. Measured on real frames: filled blades cover 39-87%
+        of their slot, empty blades 0-1%, so 20% separates them with margin.
+        """
         cropped = box.crop_frame(self.task.frame)
-        lower_bound, upper_bound = color_range_to_bound(forte_color)
-        image = cv2.inRange(cropped, lower_bound, upper_bound)
-
-        forte = 0
+        image = tolerant_color_mask(cropped, forte_color)
         height, width = image.shape
-        step = int(width / num)
-
-        forte = num
-        left = step * (forte - 1)
-        while forte > 0:
-            gray = image[:, left:left + step]
-            score = self.judge_frequncy_and_amplitude(gray, min_freq, max_freq, min_amp)
-            if score:
+        step = max(1, int(width / num))
+        forte = 0
+        for index in range(num):
+            segment = image[:, step * index:step * (index + 1)]
+            if float(segment.mean()) / 255 >= 0.2:
+                forte = index + 1
+            else:
                 break
-            left -= step
-            forte -= 1
-        self.logger.info(f'Frequncy analysis with forte {forte}')
+        self.logger.info(f'Forte fill analysis with forte {forte}')
         return forte
 
     def switch_next_char(self, *args, **kwargs):

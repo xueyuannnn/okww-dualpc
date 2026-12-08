@@ -7,6 +7,21 @@
 #include "runtime/diagnostics.hpp"
 #endif
 namespace okww {
+QRect Preview::imageRect() const {
+    auto size = image_.size();
+    size.scale(this->size(), Qt::KeepAspectRatio);
+    return {QPoint((width() - size.width()) / 2, (height() - size.height()) / 2), size};
+}
+void Preview::mousePressEvent(QMouseEvent *event) {
+    const auto imageArea = QRectF(imageRect());
+    if (event->button() != Qt::LeftButton || image_.isNull() || !imageArea.contains(event->position())) {
+        QWidget::mousePressEvent(event);
+        return;
+    }
+    const auto point = event->position() - imageArea.topLeft();
+    emit sampleRequested({point.x() / imageArea.width(), point.y() / imageArea.height()});
+    event->accept();
+}
 void Preview::paintEvent(QPaintEvent *) {
     QPainter p(this);
     p.setRenderHint(QPainter::SmoothPixmapTransform);
@@ -16,9 +31,8 @@ void Preview::paintEvent(QPaintEvent *) {
         p.drawText(rect(), Qt::AlignCenter, "启动连接线程后显示采集画面");
         return;
     }
-    QSize size = image_.size();
-    size.scale(this->size(), Qt::KeepAspectRatio);
-    QRect dst(QPoint((width() - size.width()) / 2, (height() - size.height()) / 2), size);
+    const auto dst = imageRect();
+    const auto size = dst.size();
     const QSize pixels(int(std::ceil(size.width() * devicePixelRatioF())),
                        int(std::ceil(size.height() * devicePixelRatioF())));
     if (image_.width() > pixels.width() || image_.height() > pixels.height()) {
@@ -118,6 +132,9 @@ Window::Window(QString root, QString data, QString python,
     if (!captureScanner_)
         captureScanner_ = [](const Config &config) { return captureCapabilities(config); };
     startupTimer_.setSingleShot(true);
+    taskRecoveryTimer_.setSingleShot(true);
+    taskRecoveryTimer_.setTimerType(Qt::PreciseTimer);
+    connect(&taskRecoveryTimer_, &QTimer::timeout, this, &Window::resumeFailedTask);
     startupTimer_.setInterval(30000);
     connect(&startupTimer_, &QTimer::timeout, this, [this] {
         if (!pendingStart_) return;
@@ -213,6 +230,10 @@ Window::Window(QString root, QString data, QString python,
     previewRateClock_.start();
     connect(&statusTimer_, &QTimer::timeout, this, &Window::updateStatus);
     statusTimer_.start(500);
+    recognitionTimer_.setTimerType(Qt::PreciseTimer);
+    recognitionTimer_.setInterval(500);
+    connect(&recognitionTimer_, &QTimer::timeout, this, &Window::refreshPreviewRecognition);
+    if (previewRecognition_) recognitionTimer_.start();
     RegisterHotKey(reinterpret_cast<HWND>(winId()), 1, MOD_NOREPEAT, VK_F9);
     QTimer::singleShot(0, this, &Window::startEngine);
 #ifdef OKWW_NATIVE_ONLY
@@ -250,6 +271,7 @@ Window::~Window() {
         }
     previewTimer_.stop();
     statusTimer_.stop();
+    recognitionTimer_.stop();
     UnregisterHotKey(reinterpret_cast<HWND>(winId()), 1);
 #ifdef OKWW_NATIVE_ONLY
     nativeEngine_.reset();
@@ -303,6 +325,7 @@ bool Window::nativeEvent(const QByteArray &, void *message, qintptr *result) {
     return false;
 }
 void Window::requestExit() {
+    cancelTaskRecovery();
     closing_ = true;
     close();
 }
@@ -427,6 +450,14 @@ QWidget *Window::devicePage() {
     retryExecution_->setFixedHeight(34);
     retryExecution_->hide();
     pageHeader->addWidget(retryExecution_);
+    cancelRecovery_ = button("取消自动重试", [this] {
+        cancelTaskRecovery();
+        updateStartControl();
+        banner_->setText("已取消自动重试 · " + executionError_);
+    }, this);
+    cancelRecovery_->setFixedHeight(34);
+    cancelRecovery_->hide();
+    pageHeader->addWidget(cancelRecovery_);
     start_ = button("开始(F9)", [this] { toggleDevices(); }, this);
     start_->setObjectName("primary");
     start_->setProperty("automationControl", true);
@@ -573,7 +604,7 @@ QWidget *Window::devicePage() {
     row->addWidget(deviceChoice_, 1);
     row->addWidget(refresh);
     cap->addLayout(row);
-    captureScanStatus_ = new QLabel("点击“检测设备与参数”，一次读取所有设备支持的 NV12 分辨率和帧率。");
+    captureScanStatus_ = new QLabel("点击“检测设备与参数”，一次读取各设备支持的 NV12 和 RGB24 参数。");
     captureScanStatus_->setObjectName("captureScanStatus");
     captureScanStatus_->setProperty("caption", true);
     captureScanStatus_->setWordWrap(true);
@@ -587,8 +618,8 @@ QWidget *Window::devicePage() {
     format_ = new classic::ComboBox;
     format_->setObjectName("captureFormat");
     format_->addItem("NV12", "NV12");
-    format_->setCurrentIndex(0);
-    format_->setEnabled(false);
+    format_->addItem("RGB24", "RGB3");
+    format_->setCurrentIndex(std::max(0, format_->findData(deviceDraftConfig_.s("capture.fourcc"))));
     fps_ = new classic::ComboBox;
     fps_->setObjectName("captureFps");
     fps_->setPlaceholderText("暂无可用帧率");
@@ -596,8 +627,8 @@ QWidget *Window::devicePage() {
     fps_->setCurrentIndex(0);
     auto parameters = new QHBoxLayout;
     parameters->setSpacing(14);
-    for (auto entry : {qMakePair(QString("分辨率"), resolution_), qMakePair(QString("帧率"), fps_),
-                       qMakePair(QString("图像格式"), format_)}) {
+    for (auto entry : {qMakePair(QString("图像格式"), format_), qMakePair(QString("分辨率"), resolution_),
+                       qMakePair(QString("帧率"), fps_)}) {
         auto column = new QVBoxLayout;
         auto caption = new QLabel(entry.first);
         caption->setObjectName("caption");
@@ -606,7 +637,7 @@ QWidget *Window::devicePage() {
         parameters->addLayout(column, 1);
     }
     cap->addLayout(parameters);
-    auto note = new QLabel("采集格式固定为 NV12，列表仅显示驱动支持的 NV12 参数。运行状态显示协商参数与实测帧率；预览帧率独立设置。");
+    auto note = new QLabel("按所选格式显示驱动支持的分辨率和帧率。RGB24 使用独立的战斗颜色识别配置。");
     note->setWordWrap(true);
     cap->addWidget(note);
     captureForms_->addWidget(cardCapture);
@@ -709,7 +740,17 @@ QWidget *Window::devicePage() {
     captureLayout->addWidget(remoteFullscreenHint);
     layout->addWidget(card("01  视频采集", captureLayout));
     connect(resolution_, &QComboBox::currentIndexChanged, this, [this] { filterModes(); });
-    connect(format_, &QComboBox::currentIndexChanged, this, [this] { filterModes(); });
+    connect(format_, &QComboBox::currentIndexChanged, this, [this] {
+        const auto device = QJsonObject::fromVariantMap(deviceChoice_->currentData().toMap());
+        if (!device.isEmpty() && !device.contains("modes")) {
+            const QSignalBlocker resolutionBlock(resolution_), fpsBlock(fps_);
+            resolution_->clear();
+            fps_->clear();
+            captureScanStatus_->setText("请检测设备与参数，或在高级设置手动填写采集参数。");
+            return;
+        }
+        selectCaptureDevice();
+    });
     connect(deviceChoice_, &QComboBox::currentIndexChanged, this, [this] { selectCaptureDevice(); });
     connect(backendChoice_, &QComboBox::currentIndexChanged, this, [this] {
         if (busy_ || backend_.snapshot()["running"].toBool()) {
@@ -794,7 +835,7 @@ QWidget *Window::devicePage() {
     for (const auto &key : {"capture.device_name", "capture.device_index", "capture.width", "capture.height",
                             "capture.fps"})
         settings_[key]->setProperty("manualCaptureField", true);
-    auto manualHint = new QLabel("手动模式使用 NV12 格式，按填写的分辨率和帧率请求采集；实际参数以驱动协商结果为准。");
+    auto manualHint = new QLabel("手动模式使用视频采集区选中的格式；以驱动协商结果为准。");
     manualHint->setWordWrap(true);
     manualHint->setObjectName("caption");
     manualForm->addRow(manualHint);
@@ -1231,8 +1272,9 @@ void Window::scanDevices() {
 void Window::selectCaptureDevice() {
     const auto device = QJsonObject::fromVariantMap(deviceChoice_->currentData().toMap());
     modes_ = {};
+    const auto format = format_->currentData().toString();
     for (const auto &mode : device["modes"].toArray())
-        if (mode.toObject()["fourcc"].toString() == "NV12") modes_.append(mode);
+        if (mode.toObject()["fourcc"].toString() == format) modes_.append(mode);
     // A saved, not-yet-scanned selection keeps its current manual parameters.
     if (!device.isEmpty() && !device.contains("modes"))
         return;
@@ -1240,10 +1282,10 @@ void Window::selectCaptureDevice() {
     const auto saved = resolution_->currentData();
     resolution_->clear();
     if (modes_.isEmpty()) {
-        QSignalBlocker formatBlock(format_), fpsBlock(fps_);
+        const QSignalBlocker fpsBlock(fps_);
         fps_->clear();
         captureScanStatus_->setText(device.isEmpty() ? "未检测到视频设备，请检查连接和驱动后重试。"
-            : device["error"].toString().isEmpty() ? "此设备未报告 NV12 参数，可切换设备或手动输入 NV12 参数。"
+            : device["error"].toString().isEmpty() ? QString("此设备未报告 %1 参数，可切换格式或手动填写参数。").arg(format_->currentText())
                                                   : "此设备参数读取失败：" + device["error"].toString());
         return;
     }
@@ -1258,13 +1300,13 @@ void Window::selectCaptureDevice() {
     }
     resolution_->setCurrentIndex(std::max(0, resolution_->findData(saved)));
     filterModes();
-    captureScanStatus_->setText(QString("已检测 %1 个设备 · 当前设备 %2 组 NV12 参数 · 切换设备无需再次读取")
-                                   .arg(deviceChoice_->count()).arg(modes_.size()));
+    captureScanStatus_->setText(QString("已检测 %1 个设备 · 当前设备 %2 组 %3 参数 · 切换格式无需再次检测")
+                                   .arg(deviceChoice_->count()).arg(modes_.size()).arg(format_->currentText()));
 }
 void Window::filterModes() {
     if (modes_.isEmpty())
         return;
-    QSignalBlocker fb(format_), pb(fps_);
+    const QSignalBlocker pb(fps_);
     auto size = resolution_->currentData().toList();
     if (size.size() != 2)
         return;
@@ -1273,7 +1315,7 @@ void Window::filterModes() {
     for (auto v : modes_) {
         auto m = v.toObject();
         if (m["width"].toInt() == size[0].toInt() && m["height"].toInt() == size[1].toInt() &&
-            m["fourcc"].toString() == format_->currentText() && fps_->findData(m["fps"].toDouble()) < 0)
+            fps_->findData(m["fps"].toDouble()) < 0)
             fps_->addItem(QString::number(m["fps"].toDouble(), 'g', 8), m["fps"].toDouble());
     }
     fps_->setCurrentIndex(std::max(0, fps_->findData(oldFps)));
@@ -1310,7 +1352,7 @@ Config Window::deviceConfiguration(bool requireSelection) const {
     auto size = resolution_->currentData().toList();
     const bool complete = size.size() == 2 && fps_->currentData().isValid() && format_->currentIndex() >= 0;
     if (!cloud && !local && !manualCapture_->isChecked() && !complete && requireSelection)
-        fail("请选择采集设备及 NV12 分辨率和帧率，或使用手动参数");
+        fail("请选择采集设备及所选格式的分辨率和帧率，或使用手动参数");
     if (!manualCapture_->isChecked() && complete) {
         current.set("capture.width", size[0].toInt());
         current.set("capture.height", size[1].toInt());
@@ -1331,7 +1373,7 @@ Config Window::deviceConfiguration(bool requireSelection) const {
         else if (auto w = qobject_cast<QCheckBox *>(it.value()))
             current.set(it.key(), w->isChecked());
     }
-    if (!local) current.set("capture.fourcc", "NV12");
+    current.set("capture.fourcc", format_->currentData().toString());
     const auto inference = inferenceResolution_->currentData().toSize();
     current.set("capture.output_width", inference.width());
     current.set("capture.output_height", inference.height());
@@ -1470,6 +1512,7 @@ void Window::toggleDevices() {
         startTask();
 }
 void Window::stopDevices() {
+    cancelTaskRecovery();
     pendingStart_.reset();
     startupTimer_.stop();
     automation_ = false;
@@ -1508,6 +1551,7 @@ void Window::updateStartControl() {
     start_->setProperty("deviceBusy", busy_);
     start_->setProperty("devicesRunning", devicesRunning_);
     const bool stopping = stopRequested_ || stoppingDevices_;
+    if (cancelRecovery_) cancelRecovery_->setVisible(taskRecoveryTimer_.isActive() && !stopping);
     if (retryExecution_) {
         retryExecution_->setVisible(!executionError_.isEmpty());
         retryExecution_->setText(retryTaskId_.isEmpty() ? "恢复实时触发" : "重试任务");
@@ -1581,11 +1625,64 @@ void Window::finishUnattendedFailure(const QString &error, QJsonObject event) {
     QTimer::singleShot(0, this, &Window::requestExit);
 }
 #endif
+void Window::cancelTaskRecovery() {
+    taskRecoveryTimer_.stop();
+    recoveryRequest_.reset();
+    taskRecoveryAttempts_ = 0;
+    automaticStart_ = false;
+}
+bool Window::scheduleTaskRecovery(const QJsonObject &event) {
+    if (closing_ || !recoveryRequest_ || event["stamina_confirmation_pending"].toBool())
+        return false;
+    const auto phase = event["phase"].toString();
+    if (phase == "task" ? event["selected_task"] != recoveryRequest_->task : phase != "startup" || !automaticStart_)
+        return false;
+
+    bool enabled = true;
+    int limit = 5, delay = 10;
+    for (const auto &value : catalog_["globals"].toArray()) {
+        const auto group = value.toObject();
+        if (group["id"] != "Task Recovery") continue;
+        for (const auto &item : group["fields"].toArray()) {
+            const auto field = item.toObject();
+            if (field["key"] == "Restart Failed Tasks") enabled = field["value"].toBool(true);
+            if (field["key"] == "Failure Restart Limit") limit = std::clamp(field["value"].toInt(5), 0, 100);
+            if (field["key"] == "Failure Restart Delay") delay = std::clamp(field["value"].toInt(10), 1, 3600);
+        }
+        break;
+    }
+    if (!enabled || (limit && taskRecoveryAttempts_ >= limit) ||
+        (recoveryRequest_->limitSeconds > 0 && recoveryRunClock_.elapsed() / 1000. + delay >= recoveryRequest_->limitSeconds))
+        return false;
+    if (!taskRecoveryTimer_.isActive()) {
+        taskRecoveryTimer_.start(delay * 1000);
+        log(QString("任务异常，%1 秒后自动重试第 %2 次。可点击停止取消。").arg(delay).arg(taskRecoveryAttempts_ + 1));
+    }
+    return true;
+}
+void Window::resumeFailedTask() {
+    if (!recoveryRequest_ || closing_ || stoppingDevices_ || stopRequested_ || automation_)
+        return;
+    if (busy_ || teamOperation_ || pendingStart_) {
+        taskRecoveryTimer_.start(250);
+        return;
+    }
+    const auto request = *recoveryRequest_;
+    const double remaining = request.limitSeconds > 0 ? request.limitSeconds - recoveryRunClock_.elapsed() / 1000. : 0;
+    if (request.limitSeconds > 0 && remaining <= 0) {
+        cancelTaskRecovery();
+        showExecutionError("任务达到设定的最长执行时间。", {{"phase", "task"}, {"selected_task", request.task}});
+        return;
+    }
+    ++taskRecoveryAttempts_;
+    startTask(request.task, request.exitAfter, remaining, true);
+}
 void Window::showExecutionError(const QString &error, QJsonObject event) {
     pendingStart_.reset();
     startupTimer_.stop();
+    const bool retryScheduled = scheduleTaskRecovery(event);
 #ifdef OKWW_NATIVE_ONLY
-    if (unattendedClock_.isValid()) {
+    if (unattendedClock_.isValid() && !retryScheduled) {
         finishUnattendedFailure(error, std::move(event));
         return;
     }
@@ -1593,11 +1690,15 @@ void Window::showExecutionError(const QString &error, QJsonObject event) {
     pauseExecution();
     executionError_ = error;
     retryTaskId_ = event["task"].toString(currentTask_);
-    if (taskStatus_) taskStatus_->setText("异常已暂停 · 可重试任务");
+    if (retryScheduled && recoveryRequest_) retryTaskId_ = recoveryRequest_->task;
+    const QString status = retryScheduled
+        ? QString("异常已暂停 · %1 秒后自动重试").arg((taskRecoveryTimer_.remainingTime() + 999) / 1000)
+        : "异常已暂停 · 可重试任务";
+    if (taskStatus_) taskStatus_->setText(status);
     updateStartControl();
     refreshTaskInfo();
     log(error);
-    banner_->setText("异常已暂停：" + error);
+    banner_->setText(status + "\n" + error);
     banner_->show();
     if (closing_) return;
 #ifdef OKWW_NATIVE_ONLY
@@ -1610,6 +1711,8 @@ void Window::showExecutionError(const QString &error, QJsonObject event) {
         event = runtime::saveDiagnostic(data_, event);
     }
 #endif
+    if (retryScheduled) return;
+    cancelTaskRecovery();
     if (runtimeErrorDialog_) {
         runtimeErrorDialog_->raise();
         runtimeErrorDialog_->activateWindow();
@@ -1739,6 +1842,7 @@ void Window::pauseExecution() {
     updateStartControl();
 }
 void Window::stopTask() {
+    cancelTaskRecovery();
     if (pendingStart_) {
         // Cancel the selected task, not the device session being connected.
         pendingStart_->task.clear();
@@ -1758,6 +1862,7 @@ void Window::stopTask() {
     log("当前任务已停止，实时触发继续运行；停止线程请到双机设置点击“停止”。");
 }
 void Window::pause() {
+    cancelTaskRecovery();
     if (pendingStart_) {
         pendingStart_.reset();
         startupTimer_.stop();
@@ -1770,7 +1875,8 @@ void Window::pause() {
     }
     pauseExecution();
 }
-void Window::startTask(QString id, bool exitAfter, double limitSeconds) {
+void Window::startTask(QString id, bool exitAfter, double limitSeconds, bool automatic) {
+    if (!automatic) cancelTaskRecovery();
     if (teamOperation_) {
         log("正在切换队伍代码，请等待完成后启动。");
         return;
@@ -1799,6 +1905,11 @@ void Window::startTask(QString id, bool exitAfter, double limitSeconds) {
         return;
     }
     pendingStart_ = StartRequest{id, exitAfter, limitSeconds, config_};
+    automaticStart_ = automatic;
+    if (!automatic && !id.isEmpty()) {
+        recoveryRequest_ = pendingStart_;
+        recoveryRunClock_.start();
+    }
 #ifdef OKWW_NATIVE_ONLY
     if (!engineReady_ && !engineLoadError_.isEmpty()) startEngine();
 #endif
@@ -1903,6 +2014,7 @@ void Window::startEngine() {
         errorCallbacks_.clear();
         const int generation = ++nativeGeneration_;
         nativeEngine_ = std::make_unique<runtime::Engine>(backend_, root_, data_);
+        nativeEngine_->setRecognitionMonitorEnabled(previewRecognition_);
         connect(nativeEngine_.get(), &runtime::Engine::message, this, [this, generation](auto message) {
             if (generation == nativeGeneration_)
                 handleEngineMessage(message);
@@ -2003,6 +2115,7 @@ void Window::handleEngineMessage(const QJsonObject &o) {
     } else if (event == "input_recovered") {
         if(executionError_.isEmpty())banner_->hide();
     } else if (event == "task_done") {
+        if (recoveryRequest_ && recoveryRequest_->task == o["task"].toString()) cancelTaskRecovery();
         log("任务执行完毕：" + o["task"].toString());
         if (taskProgress_["task"] != o["task"]) taskProgress_ = {};
         taskProgress_["task"] = o["task"];
@@ -2036,22 +2149,33 @@ void Window::handleEngineMessage(const QJsonObject &o) {
             taskProgress_ = progress;
             refreshTaskInfo();
         }
+    } else if (event == "recognition_sample") {
+        if (!previewRecognition_ || !automation_ ||
+            (!currentTask_.isEmpty() && o["task"].toString() != currentTask_)) return;
+        const auto readings = o["data"].toObject();
+        const auto stamp = nowNs();
+        for (auto it = readings.constBegin(); it != readings.constEnd(); ++it)
+            previewRecognitionValues_.insert(it.key(), {it.value().toString(), stamp});
     } else if (event == "combat_info") {
         combatInfo_ = o["data"].toObject();
         refreshTaskInfo();
     } else if (event == "party_invalidated") {
         combatInfo_ = {{"code_state", "pending"}};
+        previewRecognitionValues_.clear();
         refreshTaskInfo();
     } else if (event == "status") {
         auto s = o["data"].toObject();
         automation_ = !s["paused"].toBool(true);
-        currentTask_ = s["current"].toString();
+        const auto task = s["current"].toString();
+        if (!automation_ || task != currentTask_) previewRecognitionValues_.clear();
+        currentTask_ = task;
         refreshTaskActions();
         updateStartControl();
         taskStatus_->setText(
             stopRequested_ || stoppingDevices_ ? "正在停止并断开设备…"
             : pendingStart_ ? pendingStart_->waitingForEngine ? "设备已连接，正在载入任务引擎与脚本… 可取消"
                                                                   : "正在连接视频与键鼠… 可取消"
+            : taskRecoveryTimer_.isActive() ? "异常已暂停 · 等待自动重试"
             : !executionError_.isEmpty() ? "异常已暂停 · 修正问题后可直接重试任务"
             : automation_
                 ? "正在运行：" + (s["current"].toString().isEmpty() ? "实时触发" : s["current"].toString())
@@ -2114,7 +2238,8 @@ void Window::updateStatus() {
         captured ? QString("%1 × %2 · %3\n%4 %5 FPS")
                        .arg(actual["width"].toInt())
                        .arg(actual["height"].toInt())
-                       .arg(actual["fourcc"].toString())
+                       .arg(config_.s("capture.source") == "card" && actual["fourcc"] == "RGB3"
+                            ? QStringLiteral("RGB24") : actual["fourcc"].toString())
                        .arg(QStringList{"DXGI","WIN32","WEBRTC"}.contains(actual["backend"].toString()) ? "上限" : "协商")
                        .arg(actual["negotiated_fps"].toDouble(actual["requested_fps"].toDouble()))
                  : "—");
@@ -2126,6 +2251,7 @@ void Window::updateStatus() {
     connectionTaskStatus_->setText(
         pendingStart_ ? pendingStart_->waitingForEngine ? "设备已连接，正在载入任务引擎与脚本… 可取消"
                                                         : "正在连接视频与键鼠… 可取消"
+        : taskRecoveryTimer_.isActive() ? "异常已暂停 · 等待自动重试。点击停止可取消。"
         : !executionError_.isEmpty() ? "异常已暂停 · 设备保持连接。修正问题后点击“重试任务”，无需终止线程。"
         : automation_ ? "自动任务正在运行。"
         : running && taskStopped_ ? "当前任务已停止，设备保持连接。可开始新任务，或点击右上角“停止”释放设备。"
@@ -2150,6 +2276,7 @@ void Window::updateStatus() {
                                              .arg(actual["measured_fps"].toDouble(), 0, 'f', 1)
                                        : "预览等待画面");
     if (!captured) {
+        previewFrame_.reset();
         preview_->setImage({});
         if (floating_)
             floatingPreview_->setImage({});

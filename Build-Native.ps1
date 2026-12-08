@@ -1,10 +1,11 @@
-param(
+﻿param(
     [string]$QtRoot = $env:OKWW_QT_ROOT,
     [string]$OpenCvRoot = $env:OKWW_OPENCV_ROOT,
     [string]$OpenVinoRoot = $env:OKWW_OPENVINO_ROOT,
     [switch]$Test,
     [switch]$Full,
-    [string]$BuildDirectory = ''
+    [string]$BuildDirectory = '',
+    [string]$ReleaseVersion = ''
 )
 $ErrorActionPreference = 'Stop'
 $projectRoot = $PSScriptRoot
@@ -20,4 +21,5 @@ $arguments = @{
     Test = $Test
 }
 if ($BuildDirectory) { $arguments.BuildDirectory = $BuildDirectory }
+if ($ReleaseVersion) { $arguments.ReleaseVersion = $ReleaseVersion }
 & (Join-Path $projectRoot 'native/tools/Build-PortableSource.ps1') @arguments

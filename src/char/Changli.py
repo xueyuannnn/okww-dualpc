@@ -3,6 +3,7 @@ import cv2
 import numpy as np
 
 from ok import color_range_to_bound
+from ok.util.color import mask_in_color_range
 from src.char.BaseChar import BaseChar, SwitchPriority, forte_white_color
 
 
@@ -192,8 +193,7 @@ class Changli(BaseChar):
 
     def calculate_forte_num(self, forte_color, box, num=1, min_freq=39, max_freq=41, min_amp=50):
         cropped = box.crop_frame(self.task.frame)
-        lower_bound, upper_bound = color_range_to_bound(forte_color)
-        image = cv2.inRange(cropped, lower_bound, upper_bound)
+        image = mask_in_color_range(cropped, forte_color)
 
         forte = 0
         height, width = image.shape

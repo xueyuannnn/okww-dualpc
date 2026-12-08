@@ -95,12 +95,20 @@ EchoDetector &detector() {
     static EchoDetector d(QString(OKWW_SOURCE_ROOT) + "/assets/echo_model/echo.onnx");
     return d;
 }
-template <class Farm> QJsonObject trace(int operation, int scene) {
+template <class Farm> QJsonObject trace(int operation, int scene, const QString &captureMode = {}) {
     Scenes s({640, 360});
     s.profile.set("Monthly Card Config", "Check Monthly Card", false);
     s.clock.minimumStep = .02;
     s.frame("interact", {"pick_up_f_hcenter_vcenter"});
     s.frame("level", {});
+    if (!captureMode.isEmpty()) {
+        s.frame("selected", {});
+        s.frames["selected"](cv::Rect(128, 95, 32, 25)).setTo(cv::Scalar(225, 225, 225));
+        s.frame("formation", {"team_start_challenge"});
+        s.c.browserCapture = captureMode == "cloud";
+        s.c.streamedCapture = captureMode == "remote" || captureMode == "desktop";
+        s.c.localDesktopGame = captureMode == "desktop";
+    }
     s.show((operation == 5 || operation == 6) && (scene & 1) ? "interact" : "blank");
     s.c.task = "FarmEchoTask2";
     if (operation == 10)
@@ -116,12 +124,27 @@ template <class Farm> QJsonObject trace(int operation, int scene) {
             return QVector<TextLine>{
                 s.word(QStringList{"伪作的神王", "加尔古耶", "荣耀狮像", "夜之女皇", "other"}.at(scene % 5),
                        .4, .03)};
+        if (!captureMode.isEmpty()) {
+            if (s.scene == "selected" && area.y() > s.size.height() * .85)
+                return QVector<TextLine>{s.word("单人挑战", .80, .91)};
+            if (s.scene == "selected" && area.x() > s.size.width() * .6)
+                return QVector<TextLine>{s.word("战歌重奏 · 天悬烽火", .73, .16)};
+            if (s.scene == "formation") return QVector<TextLine>{s.word("队伍 1", .07, .06)};
+            if (s.scene == "level" || s.scene == "selected")
+                return QVector<TextLine>{s.word("推荐等级80", .13, .30), s.word("推荐等级90", .13, .40)};
+        }
         return QVector<TextLine>{s.word("80", .1, .3), s.word("50", .1, .4)};
     };
+    QJsonArray phaseTimes;
     s.action = [&](QJsonObject event) {
         if (s.keyUp(event, Input::keyCode("f")))
             s.scene = operation == 5 ? "level" : "blank";
-        if (operation == 5 && s.leftUp(event) && s.pointer.x() > .9 * s.size.width() &&
+        if (!captureMode.isEmpty() && s.leftUp(event)) {
+            if (s.scene == "level") s.scene = "selected";
+            else if (s.scene == "selected") s.scene = "formation";
+            else if (s.scene == "formation") s.scene = "world";
+            phaseTimes.append(s.clock.time);
+        } else if (operation == 5 && s.leftUp(event) && s.pointer.x() > .9 * s.size.width() &&
             s.pointer.y() > .9 * s.size.height())
             s.scene = "world";
     };
@@ -135,6 +158,7 @@ template <class Farm> QJsonObject trace(int operation, int scene) {
     out["reads"] = reads;
     out["time"] = s.clock.time;
     out["idle"] = s.input.idle();
+    if (!captureMode.isEmpty()) out["phase_times"] = phaseTimes;
     return out;
 }
 } // namespace
@@ -452,12 +476,35 @@ class EchoContracts : public QObject {
         try {
             const auto expected = trace<reference_echo_farm::EchoFarm>(operation, scene),
                        actual = trace<EchoFarm>(operation, scene);
+            if (operation == 1 && scene % 5 != 0) {
+                QCOMPARE(actual["events"], expected["events"]);
+                QCOMPARE(actual["error"].toString(), QString{});
+                QVERIFY(actual["time"].toDouble() > expected["time"].toDouble());
+                return;
+            }
+            if (operation == 5 && scene % 5 != 0 && (scene & 1)) {
+                QVERIFY(actual["error"].toString().contains("单人挑战"));
+                const auto events = actual["events"].toArray();
+                QCOMPARE(std::count_if(events.begin(), events.end(), [](const auto &event) {
+                    return event.toObject()["op"] == "button" && event.toObject()["down"].toBool();
+                }), 1);
+                return;
+            }
             QVERIFY2(actual == expected,
                      qPrintable(QString::fromUtf8(
                          QJsonDocument(QJsonObject{{"actual", actual}, {"expected", expected}})
                              .toJson(QJsonDocument::Compact))));
         } catch (const std::exception &e) {
             QFAIL(qPrintable(errorText(e)));
+        }
+    }
+    void weeklyDifficultyWaitsForConfirmedPages() {
+        for (const auto &mode : QStringList{"card", "desktop", "remote", "cloud"}) {
+            const auto result = trace<EchoFarm>(5, 41, mode);
+            const auto times = result["phase_times"].toArray();
+            QCOMPARE(times.size(), 3);
+            QVERIFY(times[1].toDouble() - times[0].toDouble() >= .65);
+            QVERIFY(times[2].toDouble() - times[1].toDouble() >= .75);
         }
     }
 };

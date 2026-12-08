@@ -10,6 +10,30 @@ template<class H> bool restoreCondition(H &h){
     }
     return false;
 }
+// Single combat state machine: Rust owns IN / UNCERTAIN / OUT, the one tolerance
+// timer and the one decision path. Only write operations are observable, so this
+// must mirror crates/okww-core/src/session.rs::combat_observe op for op.
+template<class H> bool combatObserve(H &h,bool positive){
+    using O=rust::SessionOp;
+    const double session=0; // The replay host carries no typed frame identity.
+    if(session!=h.get(Time::LastCaptureSession)){h.set(Time::LastCaptureSession,session);h.set(Time::LastEvidenceSeq,-1);}
+    if(positive){
+        h.set(Time::LastEvidenceAt,h.now());
+        if(h.get(Time::UncertainSince)!=0)h.set(Time::UncertainSince,0);
+        if(h.value(O::GetCount,double(Count::CombatState))!=2)h.pair(O::SetCount,double(Count::CombatState),2);
+        return true;
+    }
+    if(h.value(O::GetCount,double(Count::CombatState))==0)return false;
+    const double last=h.get(Time::LastEvidenceAt);
+    const double limit=std::clamp(h.value(O::CombatMaxUncertain),0.,15.);
+    if(h.now()-last<=limit){
+        if(h.get(Time::UncertainSince)==0)h.set(Time::UncertainSince,h.now());
+        h.pair(O::SetCount,double(Count::CombatState),1);return true;
+    }
+    h.pair(O::SetCount,double(Count::CombatState),0);
+    if(h.get(Time::UncertainSince)!=0)h.set(Time::UncertainSince,0);
+    return false;
+}
 template<class H> bool combatActive(H &h){
     using O=rust::SessionOp;if(h.get(Bool::InLiberation))return true;
     if(h.get(Bool::Engaged)){
@@ -21,11 +45,17 @@ template<class H> bool combatActive(H &h){
         h.action(O::CheckBreak);const bool current=h.flag(O::CurrentExists),python=h.flag(O::PythonMacro);
         if(current&&(python?h.flag(O::PythonSkipCombatCheck):h.flag(O::BuiltinSkipCombatCheck)))return true;
         if(h.flag(O::HasOnCombatCheck)&&!h.flag(O::OnCombatCheck)){h.action(O::ResetCombat);return false;}
-        if(h.flag(O::TargetLocked)){h.action(O::SetCheckedVersionFrame);return true;}
-        if(h.flag(O::SessionHealthBar)){h.action(O::SetLastHealthSeen,h.now());h.action(O::SetCheckedVersionFrame);return true;}
+        const bool locked=h.flag(O::TargetLocked);
+        const bool health=locked?false:h.flag(O::SessionHealthBar);
+        const bool inCombat=combatObserve(h,locked||health);
+        if(locked||health){h.action(O::SetCheckedVersionFrame);return true;}
+        if(inCombat)return true;
         if(h.flag(O::HasEndCondition)&&h.flag(O::EndCondition)){h.action(O::ResetCombat);return false;}
-        if(h.flag(O::TargetEnemy)){h.action(O::SetCheckedVersionFrame);return true;}
+        const bool local=h.flag(O::LocalDesktopGame);
+        const bool retarget=!local||!h.flag(O::AutoTask)||h.flag(O::AutoTargetSetting);
+        if(retarget&&h.flag(O::TargetEnemy)){if(local)h.action(O::SetLastHealthSeen,h.now());h.action(O::SetCheckedVersionFrame);return true;}
         if(h.flag(O::MonthlyCard))return true;
+        if(local)h.action(O::ReleaseInput);
         h.action(O::ResetCombat);return false;
     }
     if(!h.flag(O::LoadParty))return false;

@@ -404,6 +404,13 @@ class BaseCombatTask(CombatCheck):
         Returns:
             bool: 如果可用则返回 True, 否则 False。
         """
+        if (getattr(self, '_native_vision', {}).get('shared_switch_confirmation') and self.in_liberation
+                and name in ('resonance', 'echo', 'liberation')):
+            return False
+        if check_color and check_cd and name in ('resonance', 'echo', 'liberation'):
+            sample = read_native_combat_vision(self, 'skills')
+            if sample is not None and 'states' in sample:
+                return sample['states'].get(name) is True
         if check_color:
             current = self.box_highlighted(name)
         else:
@@ -675,6 +682,13 @@ class BaseCombatTask(CombatCheck):
         # if self.debug:
         #     self.screenshot(f'switch_next_char_{current_con}')
         from src.char.ShoreKeeper import ShoreKeeper
+        capture = getattr(getattr(self.executor, 'device_manager', None), 'capture_method', None)
+        reader = getattr(capture, 'reader', None)
+        verify_switch = (getattr(reader, 'verify_switch', None)
+                         if getattr(self, '_native_vision', {}).get('shared_switch_confirmation') else None)
+        sent_frame = first_target_frame = first_previous_frame = 0
+        other_actor = None
+        expected_size = None
         last_click = 0
         start = time.time()
         hud_missing_since = None
@@ -682,6 +696,7 @@ class BaseCombatTask(CombatCheck):
             if getattr(self, '_native_vision', {}).get('shared_combat_vision'):
                 visible, _, _ = self.in_team()
                 if not visible:
+                    first_target_frame = first_previous_frame = 0
                     now = time.monotonic()
                     if hud_missing_since is None:
                         hud_missing_since = now
@@ -694,8 +709,45 @@ class BaseCombatTask(CombatCheck):
             if not (isinstance(switch_to, ShoreKeeper) and has_intro):
                 self.check_combat()
             now = time.time()
-            _, current_index, _ = self.in_team()
-            if current_index == current_char.index:
+            _, current_index, size = self.in_team()
+            if verify_switch:
+                if now - start > 10:
+                    self.load_chars()
+                    return
+                if expected_size is None:
+                    expected_size = size
+                if size != expected_size:
+                    first_target_frame = first_previous_frame = 0
+                    other_actor = None
+                    self.next_frame()
+                    continue
+                if current_index == switch_to.index:
+                    first_previous_frame = 0
+                    result = verify_switch(switch_to.index, size, sent_frame, first_target_frame)
+                    if result['state'] != 2:
+                        if result['state'] == 1 and not first_target_frame:
+                            first_target_frame = result['sequence']
+                        self.next_frame()
+                        continue
+                elif current_index != current_char.index:
+                    first_target_frame = first_previous_frame = 0
+                    if other_actor and other_actor[0] == current_index and other_actor[1] != reader.sequence:
+                        self.load_chars()
+                        return
+                    other_actor = current_index, reader.sequence
+                    self.next_frame()
+                    continue
+                else:
+                    first_target_frame = 0
+                    other_actor = None
+                    if sent_frame:
+                        result = verify_switch(current_char.index, size, sent_frame, first_previous_frame, arrival=False)
+                        if result['state'] == 1 and not first_previous_frame:
+                            first_previous_frame = result['sequence']
+                        if result['state'] != 2 or now - last_click < .45:
+                            self.next_frame()
+                            continue
+            if current_index == current_char.index and (not verify_switch or not sent_frame):
                 self.update_lib_portrait_icon()
                 refreshed_has_intro = has_intro or current_char.is_con_full()
                 if refreshed_has_intro != has_intro:
@@ -712,11 +764,19 @@ class BaseCombatTask(CombatCheck):
                 self._apply_intro_flags(current_char, switch_to, has_intro)
                 if has_intro:
                     current_char.f_break(check_f_on_switch=True)
-            if switch_to.wait_switch():
+            if (not verify_switch or current_index != switch_to.index) and switch_to.wait_switch():
                 self.click()
                 self.sleep(0.1)
                 continue
-            if now - last_click > 0.1:
+            if verify_switch and current_index != switch_to.index:
+                sent_frame = reader.sequence
+                first_previous_frame = 0
+                reader.mark_switch()
+                self.send_key(switch_to.index + 1, down_time=.05)
+                last_click = now
+                self.next_frame()
+                continue
+            if not verify_switch and now - last_click > 0.1:
                 self.send_key(switch_to.index + 1)
                 self.sleep(0.001)
                 last_click = now
@@ -1058,8 +1118,11 @@ class BaseCombatTask(CombatCheck):
             float: 协奏值百分比 (0.0 到 1.0)。只有整圈都被覆盖时才返回 1。
         """
         shared = read_native_combat_vision(self, 'concerto')
-        if shared is not None:
-            return shared['value']
+        if shared is not None and 'value' in shared:
+            value = shared['value']
+            if value is not None:
+                return value
+            return 0.0  # The legacy character API returns a number even when the observation is unavailable.
         box = self.get_con_box()
         target_index = self._ensure_ring_index()
         percent = self.measure_con_arc(box.crop_frame(self.frame), target_index)

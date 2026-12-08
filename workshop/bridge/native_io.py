@@ -195,6 +195,13 @@ def install_native_io(channel, direct_input=False):
         def reset_combat_vision(self):
             self.combat_vision_samples.clear()
 
+        def verify_switch(self, target, size, sent, first, *, arrival=True):
+            return channel.request('verify_switch', target=target, size=size, sent=str(sent),
+                                   first=str(first), sequence=str(self.sequence), arrival=arrival)
+
+        def mark_switch(self):
+            channel.request('mark_switch', sequence=str(self.sequence))
+
         def close(self):
             self._closed = True
 
@@ -238,13 +245,32 @@ def install_native_io(channel, direct_input=False):
             channel.request("absolute", x=int(x), y=int(y), width=int(width), height=int(height))
 
         def key(self, code, down):
-            state = channel.request("key", code=int(code), down=bool(down))
-            self.keys = set(state["keys"])
-            self.modifiers = state["modifiers"]
+            code, down = int(code), bool(down)
+            state = channel.request("key", code=code, down=down)
+            # Older browser-cloud hosts omitted held-state fields. Keep the
+            # local mirror authoritative in that case instead of raising
+            # KeyError in the middle of a combat segment.
+            if "modifiers" in state:
+                self.modifiers = state["modifiers"]
+            elif 0xE0 <= code <= 0xE7:
+                bit = 1 << (code - 0xE0)
+                self.modifiers = self.modifiers | bit if down else self.modifiers & ~bit
+            if "keys" in state:
+                self.keys = set(state["keys"])
+            elif not 0xE0 <= code <= 0xE7:
+                if down:
+                    self.keys.add(code)
+                else:
+                    self.keys.discard(code)
 
         def button(self, name, down):
             state = channel.request("button", name=name, down=bool(down))
-            self.buttons = state["buttons"]
+            if "buttons" in state:
+                self.buttons = state["buttons"]
+                return
+            bit = {"left": 1, "right": 2, "middle": 4, "x1": 8, "x2": 16}.get(name)
+            if bit:
+                self.buttons = self.buttons | bit if down else self.buttons & ~bit
 
         def wheel(self, count):
             channel.request("wheel", steps=int(count))

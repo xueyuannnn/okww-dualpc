@@ -31,6 +31,7 @@ class CubeBudget {
     bool pending() const { return data_["pending"].toBool(); }
     void reserve();
     void verify();
+    void release();
 };
 // This is an explicit material action, never wrapped in navigation retries.
 bool reference_useOneDailyCube(TaskContext &context, CubeBudget &budget, bool consume = true);
@@ -215,6 +216,26 @@ void CubeBudget::verify() {
     writeJson(path_, data_);
     owned_ = false;
 }
+void CubeBudget::release() {
+    if (!owned_)
+        fail("当前执行没有可核实的魔方操作");
+    QLockFile lock(path_ + ".lock");
+    if (!lock.tryLock(0))
+        fail("体力魔方记录正在使用");
+    const auto current = readJson(path_);
+    const auto reserved = current["reserved"];
+    const auto verified = current["verified"];
+    const bool reservedOk = reserved.isDouble() && reserved.toInt() >= 1 && reserved.toInt() <= limit_;
+    const bool verifiedOk = verified.isDouble() && verified.toInt() >= 0 && verified.toInt() <= reserved.toInt();
+    if (current["day"].toString() != day_ || !current["pending"].toBool() || !reservedOk || !verifiedOk ||
+        current != data_)
+        fail("魔方操作记录已变化，需要核对");
+    data_ = current;
+    data_["reserved"] = reserved.toInt() - 1;
+    data_["pending"] = false;
+    writeJson(path_, data_);
+    owned_ = false;
+}
 bool reference_useOneDailyCube(TaskContext &c, CubeBudget &budget, bool consume) {
     if (!budget.remaining() || budget.pending())
         return false;
@@ -295,25 +316,41 @@ bool reference_useOneDailyCube(TaskContext &c, CubeBudget &budget, bool consume)
     }
     budget.reserve();
     c.click(*confirm, .5);
+    bool replenished = false;
     StaminaValues after;
-    if (!c.wait(
-            [&] {
-                c.refresh();
-                after = reference_readStamina(c);
-                return after.current >= before.current + 60 && after.reserve == before.reserve;
-            },
-            5))
-        fail("魔方操作后体力变化未确认，已保留次数记录并停止继续消耗");
+    c.wait(
+        [&] {
+            c.refresh();
+            after = reference_readStamina(c);
+            if (after.current < 0 || after.reserve < 0 || after.total < 0)
+                return false;
+            const int mainGain = after.current - before.current;
+            const int reserveGain = after.reserve - before.reserve;
+            const int totalGain = after.total - before.total;
+            replenished = (std::abs(mainGain - 60) <= 1 && std::abs(reserveGain) <= 1 &&
+                           std::abs(totalGain - 60) <= 1) ||
+                          (std::abs(reserveGain - 60) <= 1 && std::abs(mainGain) <= 1 &&
+                           std::abs(totalGain - 60) <= 1);
+            return replenished;
+        },
+        5);
     if (!open())
         fail("魔方操作后无法核对库存，已保留次数记录");
     const auto remaining = stock();
     cancel();
-    if (!remaining || *remaining != *owned - 1)
-        fail("魔方库存变化未确认，已保留次数记录并停止继续消耗");
-    budget.verify();
-    if (c.info)
-        c.info("今日体力魔方", QString("%1/%2").arg(budget.used()).arg(budget.limit()));
-    return true;
+    if (remaining && *remaining == *owned - 1) {
+        budget.verify();
+        if (c.info)
+            c.info("今日体力魔方", QString("%1/%2").arg(budget.used()).arg(budget.limit()));
+        return true;
+    }
+    if (remaining && *remaining == *owned && !replenished) {
+        budget.release();
+        if (c.info)
+            c.info("今日体力魔方", QString("未消耗，已恢复今日次数 %1/%2").arg(budget.used()).arg(budget.limit()));
+        return false;
+    }
+    fail("魔方库存变化未确认，已保留次数记录并停止继续消耗");
 }
 
 }

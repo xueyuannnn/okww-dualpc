@@ -28,11 +28,11 @@ struct Probe {
     bool imageExtracted=false,combatLogged=false;
     bool resultChecked=false;
     double resultCheckedAt=-1;
-    std::array<int,2> counters{};
+    std::array<int,3> counters{};
     std::array<bool,3> memberCurrent{},liberation{};
     double time=10;
     std::array<bool,15> booleans{};
-    std::array<double,10> times{};
+    std::array<double,14> times{};
     uint64_t observed,revision;
     QJsonArray events;
     explicit Probe(int input,int selectedMethod=-1):scene(input),method(selectedMethod),observed((uint64_t(1)<<60)+input),revision(observed-((input&2)?1:0)){
@@ -60,6 +60,8 @@ struct Probe {
         case O::GetCount:out[0]=counters.at(int(a[0]));break;
         case O::SetCount:counters.at(int(a[0]))=int(a[1]);events.append(QJsonArray{int(op),a[0],a[1],time});break;
         case O::Now:out[0]=time;break;
+        case O::CombatMaxUncertain:out[0]=.9;break; // One window per mode; replay uses the desktop default.
+        case O::CombatState:out[0]=counters[2];break;
         case O::Checkpoint:++checks;event(op);if(scene%17==0)throw Cancelled();break;
         case O::Wait:time+=a[0];event(op,a[0]);break;
         case O::Refresh:++frames;event(op);if(scene%29==0)throw CombatEnded("refresh interruption");break;
@@ -293,6 +295,134 @@ QJsonObject replay(int method,int scene,bool migrated){
 class SessionContractTests final:public QObject {
     Q_OBJECT
   private slots:
+    void typedBattleObservationKeepsHudAndEvidenceOnOneFrame() {
+        using Signal = rust::BattleSignal;
+        for (const auto [target, health] : {std::pair{Signal::Present, Signal::Unknown},
+                                          std::pair{Signal::Absent, Signal::Present},
+                                          std::pair{Signal::Absent, Signal::Absent}}) {
+            Probe probe(2, int(rust::SessionMethod::CombatActive));
+            probe.booleans.fill(false);
+            probe.booleans[int(B::Engaged)] = true;
+            QVector<uint32_t> reads;
+            const auto active = rust::sessionRun(rust::SessionMethod::CombatActive, {},
+                [&](O op, const double *args, double *out, const std::exception_ptr &error) {
+                    switch (op) {
+                    case O::InTeam:
+                    case O::TargetLocked:
+                    case O::SessionHealthBar:
+                        fail("Battle evidence was read through a legacy operation");
+                    case O::CheckedVersionMatches:
+                    case O::HasEndCondition:
+                    case O::CurrentExists:
+                    case O::HasOnCombatCheck:
+                    case O::TargetEnemy:
+                    case O::MonthlyCard:
+                        out[0] = false;
+                        break;
+                    case O::CheckBreak:
+                        break;
+                    default:
+                        probe.invoke(op, args, out, error);
+                    }
+                }, [&](uint32_t request) {
+                    reads.append(request);
+                    return rust::BattleObservation{.sequence = (uint64_t(1) << 60) + 7, .current = 1,
+                        .partySize = 3, .hud = Signal::Present,
+                        .target = request ? target : Signal::Unknown,
+                        .health = request ? health : Signal::Unknown};
+                });
+            QCOMPARE(active != 0., target == Signal::Present || health == Signal::Present);
+            QCOMPARE(reads, QVector<uint32_t>({rust::ReadBattleHud, rust::ReadBattleTarget | rust::ReadBattleHealthIfUnlocked}));
+            Probe legacy(2, int(rust::SessionMethod::CombatActive));
+            legacy.booleans.fill(false);
+            legacy.booleans[int(B::Engaged)] = true;
+            int legacyReads = 0;
+            const auto legacyActive = rust::sessionRun(rust::SessionMethod::CombatActive, {},
+                [&](O op, const double *args, double *out, const std::exception_ptr &error) {
+                    switch (op) {
+                    case O::InTeam: ++legacyReads; out[0] = true; break;
+                    case O::TargetLocked: ++legacyReads; out[0] = target == Signal::Present; break;
+                    case O::SessionHealthBar: ++legacyReads; out[0] = health == Signal::Present; break;
+                    case O::CheckedVersionMatches:
+                    case O::HasEndCondition:
+                    case O::CurrentExists:
+                    case O::HasOnCombatCheck:
+                    case O::TargetEnemy:
+                    case O::MonthlyCard:
+                        out[0] = false;
+                        break;
+                    case O::CheckBreak:
+                        break;
+                    default:
+                        legacy.invoke(op, args, out, error);
+                    }
+                });
+            QCOMPARE(active, legacyActive);
+            QCOMPARE(legacyReads, target == Signal::Present ? 2 : 3);
+        }
+    }
+    void actionUsesTheActorFromTypedHud() {
+        Probe probe(3, int(rust::SessionMethod::PerformCurrent));
+        probe.memberCurrent = {true, false, false};
+        int performed = -1;
+        rust::sessionRun(rust::SessionMethod::PerformCurrent, {},
+            [&](O op, const double *args, double *out, const std::exception_ptr &error) {
+                switch (op) {
+                case O::ReadHud: fail("Actor was read through a legacy operation");
+                case O::ActorPerform:
+                    performed = int(std::find(probe.memberCurrent.begin(), probe.memberCurrent.end(), true)
+                                    - probe.memberCurrent.begin());
+                    break;
+                default: probe.invoke(op, args, out, error); break;
+                }
+            }, [](uint32_t) {
+                return rust::BattleObservation{.sequence = (uint64_t(1) << 60) + 7, .current = 2,
+                    .partySize = 3, .hud = rust::BattleSignal::Present};
+            });
+        QCOMPARE(performed, 2);
+    }
+    void switchRetriesOnlyAfterTwoNewFramesStillShowThePreviousActor() {
+        const auto method = rust::SessionMethod::SwitchNext;
+        Probe probe(2, int(method));
+        const std::array<double, 2> args{1., 0.};
+        constexpr uint64_t base = uint64_t(1) << 60;
+        const QVector<std::pair<uint64_t, int>> frames{
+            {base, 2}, {base, 2}, {base + 1, 2}, {base + 1, 2}, {base + 2, 2},
+            {base + 3, 0}, {base + 3, 0}, {base + 4, 0}};
+        QVector<uint64_t> sent;
+        uint64_t confirmed = 0;
+        rust::sessionRun(method, args,
+            [&](O op, const double *values, double *out, const std::exception_ptr &error) {
+                const auto [sequence, actor] = frames.at(std::min(probe.frames, int(frames.size()) - 1));
+                if (op == O::TapTargetIndex) sent.append(sequence);
+                if (op == O::SetTargetCurrent) confirmed = sequence;
+                probe.invoke(op, values, out, error);
+            }, [&](uint32_t) {
+                const auto [sequence, actor] = frames.at(std::min(probe.frames, int(frames.size()) - 1));
+                return rust::BattleObservation{.sequence = sequence, .current = actor,
+                    .partySize = 3, .hud = rust::BattleSignal::Present};
+            });
+        QCOMPARE(sent, QVector<uint64_t>({base, base + 2}));
+        QCOMPARE(confirmed, base + 4);
+        QCOMPARE(probe.choices, 1);
+    }
+    void skillAvailabilityDistinguishesCooldownFromAnUnreadableFrame() {
+        const std::array<double, 4> args{2., 1., 1., 1.};
+        using Signal = rust::BattleSignal;
+        for (const auto state : {Signal::Present, Signal::Absent, Signal::Unknown}) {
+            uint32_t requested = 0;
+            const auto result = rust::sessionRun(rust::SessionMethod::Available, args,
+                [](O, const double *, double *, const std::exception_ptr &) { fail("Expected typed skill observation"); },
+                [&](uint32_t request) {
+                    requested = request;
+                    rust::BattleObservation frame{.sequence = 10, .current = 1, .partySize = 3, .hud = Signal::Present};
+                    frame.skillStates[2] = state;
+                    return frame;
+                });
+            QCOMPARE(requested, uint32_t(rust::ReadBattleSkills));
+            QCOMPARE(result != 0., state == Signal::Present);
+        }
+    }
     void workshopResetsOnlyAtConfirmedCombatEntry() {
         using Method = rust::SessionMethod;
         test::PartyProbe<Probe> probe(223, int(Method::LoadParty));
@@ -362,6 +492,13 @@ class SessionContractTests final:public QObject {
         QCOMPARE(resets, 1);
 
         target = false;
+        // The single state machine holds combat inside one bounded window
+        // (CombatMaxUncertain, 0.9s on desktop) instead of dropping on the first
+        // frame without a lock-on. Only past the window is the exit confirmed.
+        for (int frame = 0; frame < 4; ++frame)
+            QVERIFY(active());
+        QCOMPARE(resets, 1);
+        probe.time += 1.0; // still no fresh evidence, now past the window
         for (int frame = 0; frame < 8; ++frame)
             QVERIFY(!active());
         QCOMPARE(resets, 1);

@@ -99,11 +99,38 @@ impl Host {
         if !self.flag(Op::EchoBossLevelValid, &[])? {
             self.action(Op::EchoFarmFailure, &[2.])?;
         }
-        if !self.wait_for(|| self.flag(Op::FindEchoBossLevel, &[]), 10.)? {
+        self.action(Op::Sleep, &[0.5])?;
+        let observation = Cell::new([0.; 3]);
+        if !self.wait_for_interval(|| {
+            let value = self.call(Op::FindEchoBossLevel, &[])?;
+            observation.set(value);
+            Ok(value[0] != 0.)
+        }, 10., 0.2)? {
             self.action(Op::EchoFarmFailure, &[3.])?;
         }
-        self.action(Op::Sleep, &[1.])?;
-        self.action(Op::ClickEchoBossLevel, &[])
+        let [_, recommended, selected] = observation.get();
+        if recommended != 0. && selected != 0. {
+            return Ok(());
+        }
+        for _ in 0..2 {
+            self.action(Op::ClickEchoBossLevel, &[])?;
+            self.action(Op::Sleep, &[0.65])?;
+            if recommended == 0. {
+                return Ok(());
+            }
+            if self.wait_for_interval(|| {
+                let value = self.call(Op::FindEchoBossLevel, &[])?;
+                observation.set(value);
+                Ok(value[0] != 0. && value[1] != 0. && value[2] != 0.)
+            }, 3., 0.2)? {
+                return Ok(());
+            }
+            let [found, same_layout, _] = observation.get();
+            if found == 0. || same_layout == 0. {
+                break;
+            }
+        }
+        self.action(Op::EchoFarmFailure, &[5.])
     }
     fn echo_enter_f(&self) -> Result {
         if !self.wait_for(|| self.flag(Op::EchoHasInteract, &[]), 2.)? {
@@ -111,10 +138,8 @@ impl Host {
         }
         self.action(Op::EchoKeyF, &[3.])?;
         self.action(Op::SelectEchoBossLevel, &[])?;
-        self.action(Op::Sleep, &[1.])?;
-        self.action(Op::ClickRelative, &[0.880, 0.911, 2.])?;
-        self.wait_for(|| self.flag(Op::EchoSkipConfirm, &[]), 1.)?;
-        self.action(Op::ClickRelative, &[0.908, 0.919, 5.])?;
+        self.action(Op::ConfirmEchoSoloDomain, &[])?;
+        self.action(Op::StartEchoChallenge, &[])?;
         self.action(Op::EchoWaitTeam, &[120.])?;
         self.action(Op::StoreEchoRealm, &[1.])?;
         self.action(Op::StoreEchoWorldMode, &[0.])?;

@@ -2,7 +2,7 @@ use super::*;
 impl Host {
     pub(super) fn restore_condition(&self) -> SessionResult<bool> {
         self.action(Op::Watchdog, &[])?;
-        if self.flag(Op::InTeam, &[])? {
+        if self.observed_hud()? {
             return Ok(true);
         }
         if !self.flag(Op::ResultChecked, &[])?
@@ -27,7 +27,7 @@ impl Host {
             if self.flag(Op::CheckedVersionMatches, &[])? {
                 return Ok(true);
             }
-            if !self.flag(Op::InTeam, &[])? {
+            if !self.observed_hud()? {
                 self.action(Op::ReleaseInput, &[])?;
                 self.action(Op::Log, &[2.])?;
                 let timeout = if self.flag(Op::AutoTask, &[])? {
@@ -64,57 +64,17 @@ impl Host {
                 self.action(Op::ResetCombat, &[])?;
                 return Ok(false);
             }
-            if self.flag(Op::TargetLocked, &[])? {
-                if echo_farm
-                    || local
-                    || self.flag(Op::CloudMode, &[])?
-                    || self.flag(Op::StreamedImage, &[])?
-                {
-                    self.action(Op::SetLastHealthSeen, &[self.now()?])?;
-                }
+            let (locked, health, evidence) = self.battle_evidence(true)?;
+            let in_combat = self.combat_observe(&evidence)?;
+            if locked || health {
                 self.action(Op::SetCheckedVersionFrame, &[])?;
                 return Ok(true);
             }
-            if self.flag(Op::SessionHealthBar, &[])? {
-                self.action(Op::SetLastHealthSeen, &[self.now()?])?;
-                self.action(Op::SetCheckedVersionFrame, &[])?;
+            // One bounded tolerance window for every mode. The per-mode holds that
+            // used to be layered here (echo 1.4s / local 0.8s / cloud grace / streamed
+            // 0.9s) now collapse into CombatMaxUncertain inside the single state machine.
+            if in_combat {
                 return Ok(true);
-            }
-            if echo_farm || local {
-                let last = self.call(Op::LastHealthSeen, &[])?;
-                let grace = if echo_farm { 1.4 } else { 0.8 };
-                if last >= 0. && self.now()? - last < grace {
-                    if self.flag(Op::HasEndCondition, &[])? && self.flag(Op::EndCondition, &[])? {
-                        self.action(Op::ReleaseInput, &[])?;
-                        self.action(Op::ResetCombat, &[])?;
-                        return Ok(false);
-                    }
-                    // Recheck time even on an unchanged frame. Only a real
-                    // target or health bar can renew this hold.
-                    return Ok(true);
-                }
-            }
-            if self.flag(Op::CloudMode, &[])? {
-                let last = self.call(Op::LastHealthSeen, &[])?;
-                let grace = self.call(Op::CloudHealthGrace, &[])?.clamp(0., 5.);
-                if last >= 0. && self.now()? - last < grace {
-                    self.action(Op::SetCheckedVersionFrame, &[])?;
-                    return Ok(true);
-                }
-            }
-            if self.flag(Op::StreamedImage, &[])? && !self.flag(Op::CloudMode, &[])? {
-                if self.flag(Op::HasEndCondition, &[])? && self.flag(Op::EndCondition, &[])? {
-                    self.action(Op::ResetCombat, &[])?;
-                    return Ok(false);
-                }
-                // Compression can hide both target and enemy HP briefly.
-                // This is a bounded hold, not fresh evidence: never extend its
-                // timestamp without observing a target/health bar again.
-                let last = self.call(Op::LastHealthSeen, &[])?;
-                if last >= 0. && self.now()? - last < 0.9 {
-                    self.action(Op::SetCheckedVersionFrame, &[])?;
-                    return Ok(true);
-                }
             }
             if self.flag(Op::HasEndCondition, &[])? && self.flag(Op::EndCondition, &[])? {
                 self.action(Op::ResetCombat, &[])?;

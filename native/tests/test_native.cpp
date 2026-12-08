@@ -787,7 +787,7 @@ class NativeTests : public QObject {
         QTemporaryDir directory;
         const auto path = directory.filePath("dualpc.json");
         auto config = Config::defaults();
-        for (const auto &format : {"", "YUY2", "UYVY", "MJPG", "RGB3", "RGB4", "I420", "IYUV", "P010"}) {
+        for (const auto &format : {"", "YUY2", "UYVY", "MJPG", "RGB4", "I420", "IYUV", "P010"}) {
             config.set("capture.fourcc", format);
             QVERIFY_THROWS_EXCEPTION(std::runtime_error, config.validateCapture());
             writeJson(path, config.json); // An old profile predating the NV12-only setting.
@@ -798,6 +798,16 @@ class NativeTests : public QObject {
             QCOMPARE(loaded.d("capture.fps"), config.d("capture.fps"));
             loaded.validateCapture();
         }
+        for (const auto &format : {"RGB3", "RGB24", "BGR24"}) {
+            config.set("capture.fourcc", format);
+            writeJson(path, config.json);
+            const auto loaded = Config::load(path);
+            QCOMPARE(loaded.s("capture.fourcc"), QString("RGB3"));
+            loaded.validateCapture();
+        }
+        QVERIFY(isCardCaptureFormat("NV12"));
+        QVERIFY(isCardCaptureFormat("RGB3"));
+        QVERIFY(!isCardCaptureFormat("RGB4"));
     }
     void previewKeepsPublishedFramesImmutableAndHonorsPaddedRows() {
         Frame frame;

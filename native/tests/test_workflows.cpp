@@ -795,7 +795,11 @@ class WorkflowTests : public QObject {
         Scenes s;
         s.c.task="TacetTask2"; s.c.taskOverrides={{"Reward Claim Mode",mode}};
         s.frame("claim",{"claim_stamina_sign","cancel_button_hcenter_vcenter","confirm_btn_hcenter_vcenter"});
+        s.frame("world",{});
         s.words["claim"]={s.word(QString("%1/240").arg(available),.7,.03)};
+        // Spend confirmation now requires a receipt or a balance change. The
+        // offline world scene has no stamina counters, so give it a receipt.
+        s.words["world"]={s.word("获得物品",.5,.25),s.word("点击空白处关闭",.45,.85)};
         const auto wanted=s.templates.box(expected==120?"confirm_btn_hcenter_vcenter":"cancel_button_hcenter_vcenter",s.size).center();
         int claims=0;
         s.action=[&](auto event) {
@@ -1029,8 +1033,10 @@ class WorkflowTests : public QObject {
         CombatSession combat(s.c, s.root, s.directory.path());
         EchoDetector detector(s.root + "/assets/echo_model/echo.onnx");
         QVERIFY_THROWS_EXCEPTION(Cancelled, Daily(s.c, combat, detector, s.root, s.directory.path()).run(true));
-        QCOMPARE(claimed, QVector<int>({20, 40}));
-        QCOMPARE(dismissals, 2);
+        // 40 points selects the second milestone; one click claims that tier
+        // and all lower rewards in the current game UI.
+        QCOMPARE(claimed, QVector<int>({40}));
+        QCOMPARE(dismissals, 1);
         QCOMPARE(topScrolls, 1);
         QCOMPARE(downScrolls, 0);
         QVERIFY(!stamina.isEmpty());
@@ -1670,8 +1676,9 @@ class WorkflowTests : public QObject {
             if (closeMenu && (s.pointer - gamePoint(s.size, .17, .12)).manhattanLength() < 8) {
                 closeMenu = false; s.scene = "world";
             }
-            for (int tier = 0; tier < 5; ++tier)
-                if ((s.pointer - gamePoint(s.size, .392 + tier * .1335, .889)).manhattanLength() < 8) ++claims;
+            // 100 points selects the highest milestone; a single click claims
+            // this tier and every lower reward.
+            if ((s.pointer - gamePoint(s.size, .392 + 4 * .1335, .889)).manhattanLength() < 8) ++claims;
         };
         s.profile.set("DailyTask2", "Additional Tasks to Run After Daily Task", QJsonArray{});
         s.show("world");
@@ -1679,7 +1686,7 @@ class WorkflowTests : public QObject {
         EchoDetector detector(s.root + "/assets/echo_model/echo.onnx");
         QVERIFY_THROWS_EXCEPTION(Cancelled, Daily(s.c, combat, detector, s.root, s.directory.path()).run(true));
         QCOMPARE(opens, expectedOpens);
-        QCOMPARE(claims, 5);
+        QCOMPARE(claims, 1);
         QVERIFY(!QFile::exists(s.directory.path() + "/configs-dualpc/DailyStaminaUsage.json"));
     }
     void challengeResultsRequireTitleAndActionAndInterruptOnlyConfirmedOutcomes_data() {
@@ -3075,11 +3082,12 @@ class WorkflowTests : public QObject {
                 throw Cancelled();
             }
         };
+        const int tier = qMin(5, points / 20);
         s.action=[&](auto e) {
             if (s.keyUp(e,Input::keyCode("f2"))) s.scene="book";
             if (s.keyUp(e,Input::keyCode("esc"))) s.scene="world";
             if (s.leftUp(e) && s.scene=="book" &&
-                (s.pointer-gamePoint(s.size,.392,.889)).manhattanLength()<10) ++claims;
+                (s.pointer-gamePoint(s.size,.392 + (tier - 1) * .1335,.889)).manhattanLength()<10) ++claims;
         };
         s.show("world");
         CombatSession combat(s.c,s.root,s.directory.path());

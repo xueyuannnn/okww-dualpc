@@ -72,6 +72,7 @@ struct Frame {
 };
 using FramePtr = std::shared_ptr<const Frame>;
 QString formatName(PixelFormat f);
+bool isCardCaptureFormat(const QString &fourcc);
 QImage frameImage(const Frame &f);
 QImage previewImage(const Frame &f, QSize target = QSize(960, 640));
 QJsonObject readJson(const QString &path);

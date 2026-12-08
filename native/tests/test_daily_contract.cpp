@@ -95,6 +95,35 @@ QJsonObject observation(int scene, bool rust) {
 class DailyContracts : public QObject {
     Q_OBJECT
   private slots:
+    void dailyRewardClicksOnlyHighestEarnedTier() {
+        struct Scenario { int activity, claimed; double expected; };
+        const Scenario scenarios[]{{19, 0, 0.}, {20, 0, .392}, {60, 0, .659},
+                                   {65, 0, .659}, {65, 60, 0.}, {120, 0, .926}};
+        for (const auto scene : scenarios) {
+            QVector<double> rewardClicks;
+            int claimed = scene.claimed;
+            for (int run = 0; run < 2; ++run) {
+                rust::workflowRun(rust::WorkflowMethod::DailyClaim, {},
+                    [&](rust::WorkflowOp op, const double *a, double *out) {
+                        using Op = rust::WorkflowOp;
+                        switch (op) {
+                        case Op::OpenDailyProgress: case Op::ReadDailyPage: case Op::Now:
+                        case Op::Checkpoint: case Op::Refresh: case Op::HasInfo: case Op::DailyRewardText:
+                            break;
+                        case Op::LoadDailyProgress: out[0] = scene.activity; break;
+                        case Op::DailyClaimedPoints: out[0] = claimed; break;
+                        case Op::StoreDailyClaimedPoints: claimed = int(a[0]); break;
+                        case Op::ClickRelative:
+                            if (a[1] == .889) rewardClicks.append(a[0]);
+                            break;
+                        default: fail("Unexpected daily reward operation");
+                        }
+                    });
+            }
+            QCOMPARE(rewardClicks.size(), scene.expected == 0. ? 0 : 1);
+            if (scene.expected != 0.) QVERIFY(std::abs(rewardClicks.constFirst() - scene.expected) < .0001);
+        }
+    }
     void streamedPageEvidence_data() {
         QTest::addColumn<QString>("heading");
         QTest::addColumn<QString>("label");

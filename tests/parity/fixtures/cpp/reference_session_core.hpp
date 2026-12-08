@@ -1,5 +1,6 @@
 #pragma once
 #include "runtime/session_abi.hpp"
+#include <algorithm>
 namespace okww::runtime::reference_session {
 enum class Bool:int {
 #define OKWW_SESSION_BOOL(name,id,field) name=id,
@@ -14,6 +15,15 @@ enum class Time:int {
 #define OKWW_SESSION_BOOL(name,id,field)
 #define OKWW_SESSION_TIME(name,id,field) name=id,
 #define OKWW_SESSION_COUNT(name,id,field)
+#include "session_state.def"
+#undef OKWW_SESSION_COUNT
+#undef OKWW_SESSION_TIME
+#undef OKWW_SESSION_BOOL
+};
+enum class Count:int {
+#define OKWW_SESSION_BOOL(name,id,field)
+#define OKWW_SESSION_TIME(name,id,field)
+#define OKWW_SESSION_COUNT(name,id,field) name=id,
 #include "session_state.def"
 #undef OKWW_SESSION_COUNT
 #undef OKWW_SESSION_TIME

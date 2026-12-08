@@ -82,14 +82,19 @@ impl Host {
         }
         if self.scalar(Op::ConcertoRingIndex, &[])? < 0. {
             let mut best = 0.;
-            self.action(Op::ConcertoSetRingIndex, &[0.])?;
+            let mut element = None;
             for index in 0..6 {
                 let p = self.scalar(Op::ConcertoColorRatio, &[f64::from(index)])?;
                 if p > best {
                     best = p;
-                    self.action(Op::ConcertoSetRingIndex, &[f64::from(index)])?;
+                    element = Some(index);
                 }
             }
+            let Some(element) = element else {
+                self.action(Op::ConcertoSetCurrent, &[0.])?;
+                return Ok(0.);
+            };
+            self.action(Op::ConcertoSetRingIndex, &[f64::from(element)])?;
         }
         if self.scalar(Op::ConcertoRingIndex, &[])? >= 6. {
             self.action(Op::ConcertoInvalidIndex, &[])?;

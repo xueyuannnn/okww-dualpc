@@ -140,10 +140,16 @@ class CombatImageContracts : public QObject {
             pattern(scene + step, box.width(), box.height(), ink)
                 .copyTo(frame(cv::Rect(box.x(), box.y(), box.width(), box.height())));
             double x = -7, y = -7;
+            const int previousElement = b.ringIndex;
             const auto expected = failure([&] { x = old.detect(frame, a); });
             const auto actual = failure([&] { y = candidate.detect(frame, b); });
             QCOMPARE(actual, expected);
-            QCOMPARE(a.ringIndex, b.ringIndex);
+            if (b.ringIndex < 0) {
+                QCOMPARE(y, 0.);
+                QCOMPARE(b.currentCon, 0.);
+            } else if (previousElement >= 0) {
+                QCOMPARE(b.ringIndex, previousElement);
+            }
             if (actual.isEmpty()) {
                 QVERIFY(y >= 0. && y <= 1.);
                 QCOMPARE(b.currentCon, y);
@@ -174,6 +180,20 @@ class CombatImageContracts : public QObject {
             QCOMPARE(detector.detect(frame, state), 1.);
             QCOMPARE(detector.fullAreas()[0], 2000.);
         }
+    }
+    void blankConcertoDoesNotChooseAnElement() {
+        cv::Mat frame = cv::Mat::zeros(1080, 1920, CV_8UC3);
+        Concerto detector;
+        CharacterState state;
+        QCOMPARE(detector.detect(frame, state), 0.);
+        QCOMPARE(state.ringIndex, -1);
+        const auto box = Concerto::region({frame.cols, frame.rows});
+        auto crop = frame(cv::Rect(box.x(), box.y(), box.width(), box.height()));
+        const auto &green = concertoColors()[1];
+        cv::circle(crop, {crop.cols / 2, crop.rows / 2}, qRound(crop.rows * .386),
+                   (green.lower + green.upper) * .5, qRound(crop.rows * .09));
+        QVERIFY(detector.detect(frame, state) > .9);
+        QCOMPARE(state.ringIndex, 1);
     }
     void gauges_data() {
         QTest::addColumn<int>("scene");

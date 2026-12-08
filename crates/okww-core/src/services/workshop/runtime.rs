@@ -173,7 +173,7 @@ impl Host {
         let busy = self.scalar(Op::WorkshopReadBusy, &[])?;
         self.action(Op::WorkshopSetBusy, &[1.])?;
         let call = (|| {
-            for i in 0..6 {
+            for i in 0..7 {
                 self.action(Op::WorkshopFillTaskContext, &[f64::from(i)])?;
             }
             self.action(Op::WorkshopAssignRequestId, &[])?;

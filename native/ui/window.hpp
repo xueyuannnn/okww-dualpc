@@ -11,7 +11,10 @@
 #endif
 namespace okww {
 class Preview final : public QWidget {
+    Q_OBJECT
     QImage image_, reduced_;
+    QLabel *recognitionOverlay_ = nullptr;
+    QRect imageRect() const;
 
   public:
     explicit Preview(QWidget *parent = nullptr) : QWidget(parent) {
@@ -24,10 +27,14 @@ class Preview final : public QWidget {
         update();
     }
     QSize imageSize() const { return image_.size(); }
+    void setRecognitionOverlay(const QString &text);
     QSize pixelSize() const {
         return {int(std::ceil(width() * devicePixelRatioF())), int(std::ceil(height() * devicePixelRatioF()))};
     }
     void paintEvent(QPaintEvent *) override;
+    void mousePressEvent(QMouseEvent *) override;
+  signals:
+    void sampleRequested(QPointF position);
 };
 class NoWheel final : public QObject {
   public:
@@ -59,6 +66,7 @@ class Window final : public QMainWindow {
     QString executionError_, retryTaskId_;
     QString engineLoadError_, teamWarningSummary_;
     QPushButton *retryExecution_ = nullptr;
+    QPushButton *cancelRecovery_ = nullptr;
     QWidget *deviceSettings_ = nullptr;
     QLabel *deviceSaveStatus_ = nullptr;
     QTimer deviceSaveTimer_;
@@ -76,6 +84,14 @@ class Window final : public QMainWindow {
         bool waitingForEngine = false;
     };
     std::optional<StartRequest> pendingStart_;
+    std::optional<StartRequest> recoveryRequest_;
+    QTimer taskRecoveryTimer_;
+    QElapsedTimer recoveryRunClock_;
+    int taskRecoveryAttempts_ = 0;
+    bool automaticStart_ = false;
+    void cancelTaskRecovery();
+    bool scheduleTaskRecovery(const QJsonObject &event);
+    void resumeFailedTask();
     QTimer startupTimer_, closeRetryTimer_;
 #ifdef OKWW_NATIVE_ONLY
     QString unattendedTask_;
@@ -126,6 +142,16 @@ class Window final : public QMainWindow {
     QElapsedTimer previewRateClock_;
     int previewFrames_ = 0;
     double actualPreviewFps_ = 0;
+    FramePtr previewFrame_;
+    std::optional<QPointF> previewSamplePosition_;
+    QMap<QString, QString> previewSamples_;
+    bool previewRecognition_ = false;
+    QMap<QString, QPair<QString, i64>> previewRecognitionValues_;
+    void setPreviewRecognition(bool enabled);
+    void refreshPreviewRecognition();
+    QLabel *previewSampleLabel_ = nullptr, *floatingSampleLabel_ = nullptr;
+    void samplePreview(QPointF position, bool reset);
+    QString previewSampleSource() const;
     std::array<QWidget *, 2> taskInfoPanels_{};
     std::array<std::array<QLabel *, 3>, 2> taskInfoValues_{};
     qint64 taskInfoElapsedSeconds_ = 0;
@@ -227,7 +253,7 @@ class Window final : public QMainWindow {
     QHash<QString, QWidget *> settings_;
     Preview *preview_ = nullptr, *floatingPreview_ = nullptr;
     QWidget *floating_ = nullptr;
-    QTimer previewTimer_, statusTimer_;
+    QTimer previewTimer_, statusTimer_, recognitionTimer_;
     uint64_t previewSequence_ = 0;
     QSize previewTarget_;
     void updatePreview();
@@ -269,7 +295,7 @@ class Window final : public QMainWindow {
     void pauseExecution();
     void stopTask();
     void pause();
-    void startTask(QString id = {}, bool exitAfter = false, double limitSeconds = 0);
+    void startTask(QString id = {}, bool exitAfter = false, double limitSeconds = 0, bool automatic = false);
 #ifdef OKWW_NATIVE_ONLY
     void editSchedules(const QString &task = {}, const QString &label = {}, QJsonObject existing = {});
 #endif

@@ -10,6 +10,8 @@ struct TaskState {
     bool loggedIn = false;
     bool inCombat = false, retryingStep = false;
     std::atomic<uint64_t> combatEnableRevision{0};
+    enum class StaminaConfirmation { Ready, Pending, Confirmed };
+    StaminaConfirmation staminaConfirmation = StaminaConfirmation::Ready;
     QString monthlyWindowHandled;
 };
 struct PartyHud {
@@ -40,17 +42,23 @@ class TaskContext {
     Profile &profile;
     cv::Mat frame;
     uint64_t frameVersion = 0;
+    i64 frameCapturedAt = 0;
     QString task;
     QString gameLanguage = "zh_CN";
     bool streamedCapture = false;
     bool browserCapture = false;
     bool localDesktopGame = false;
+    std::optional<PixelFormat> cardFrameFormat;
     QString desktopRecognitionMode = "local";
     QJsonObject recognitionEnvironment;
     std::function<QJsonObject()> desktopEnvironment;
     void observeDesktopImage(const QJsonObject &environment);
     QJsonObject partyObservation;
     bool cloudGame() const { return browserCapture; }
+    bool rgb24CardImage() const {
+        return !streamedCapture && !browserCapture && cardFrameFormat == PixelFormat::BGR24;
+    }
+    bool nativeRgbImage() const { return rgb24CardImage() || (streamedCapture && localDesktopGame); }
     bool streamedImage() const {
         return ((streamedCapture && !localDesktopGame) || cloudGame()) && profile.value("Cloud Game", "Compressed Image Tolerance", true).toBool();
     }
@@ -62,8 +70,12 @@ class TaskContext {
     void beginWorkflow(QJsonArray steps, QString timingPath = {});
     void workflowStep(const QString &id, const QString &state, const QString &detail = {});
     std::function<uint64_t()> sourceSequence;
+    std::function<i64()> sourceCapturedAt;
+    std::function<std::optional<PixelFormat>()> sourceCardFormat;
     std::function<bool()> sourceRecovering;
     std::function<void(QJsonObject)> combatInfo;
+    std::function<bool()> recognitionMonitorEnabled;
+    std::function<void(QJsonObject)> recognitionSample;
     std::function<void(QString, QString, bool)> notify;
     std::function<void(QString, QJsonObject)> diagnostic;
     std::function<bool()> physicalFDown;

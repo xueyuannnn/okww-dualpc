@@ -25,8 +25,7 @@ impl Host {
         if team {
             if category == 0 {
                 self.action(Op::SelectEchoBossLevel, &[])?;
-                self.action(Op::ClickRelative, &[0.880, 0.911, 2.])?;
-                self.wait_for(|| self.flag(Op::EchoSkipConfirm, &[]), 1.)?;
+                self.action(Op::ConfirmEchoSoloDomain, &[])?;
             }
             self.action(Op::StartEchoChallenge, &[])?;
             self.action(Op::StoreEchoJustEntered, &[1.])?;

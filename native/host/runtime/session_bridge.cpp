@@ -115,6 +115,25 @@ bool CombatSession::rustAccess(rust::SessionOp op, const double *a, double *out,
 #undef OKWW_SESSION_BOOL
         }
         break;
+    case O::CombatState:
+        out[0] = double(combatState_);
+        return true;
+    case O::CombatMaxUncertain: {
+        // One tolerance window per capture mode (the same idea as per-mode colour
+        // tolerances): the Rust state machine owns a single timer and consumes this
+        // one number, so modes never stack extra, independent waits on top of it.
+        const double base =
+            context_.profile.value("AutoCombatTask", "Combat Max Uncertain", .9).toDouble();
+        const double limit =
+            context_.cloudGame()
+                ? context_.profile.value("Cloud Game", "Health Lost Grace", 3.).toDouble()
+                : echoFinishAssist() ? 1.4
+                : (context_.streamedCapture && context_.localDesktopGame) ? .8
+                : context_.streamedImage() ? .9
+                : base;
+        out[0] = std::clamp(limit, 0., 15.);
+        return true;
+    }
     case O::Now:
         out[0] = now();
         return true;
@@ -272,6 +291,7 @@ bool CombatSession::rustAccess(rust::SessionOp op, const double *a, double *out,
         out[0] = context_.monthlyCard();
         return true;
     case O::ResetCombat:
+        combatOutConfirmed_ = 0;
         resetCombat();
         return true;
     case O::LoadParty:
@@ -332,13 +352,6 @@ bool CombatSession::rustAccess(rust::SessionOp op, const double *a, double *out,
     case O::BuiltinShortTarget:
         out[0] = partyDefinitions_[actor->state.index].shortTarget;
         return true;
-    case O::ObserveTarget: {
-        const auto target = vision_.targetObservation(a[0] != 0, true);
-        out[0] = target.locked;
-        out[1] = target.extended;
-        out[2] = target.matched;
-        return true;
-    }
     case O::TapEscape:
         tap("esc", a[0]);
         return true;
@@ -542,6 +555,11 @@ bool CombatSession::rustAccess(rust::SessionOp op, const double *a, double *out,
         return true;
     case O::ChallengeResult: {
         const auto result = vision_.challengeResult();
+        if (result && combatScope_ && echoFinishAssist())
+            roundChallengeResult_ = result;
+        // A recognized challenge result screen is authoritative: the fight is over.
+        if (result)
+            combatOutConfirmed_ = 1;
         out[0] = result ? (*result ? 2 : 1) : 0;
         return true;
     }

@@ -1,6 +1,7 @@
 import time
 from decimal import Decimal, ROUND_HALF_UP, ROUND_DOWN, ROUND_UP
 from ok import color_range_to_bound
+from ok.util.color import mask_in_color_range
 from src.char.BaseChar import BaseChar, SwitchPriority
 import cv2
 import numpy as np
@@ -142,8 +143,7 @@ class Camellya(BaseChar):
         if free_space == 0:
             return 0.0
 
-        lower_bound, upper_bound = color_range_to_bound(target_color)
-        gray = cv2.inRange(masked_image, lower_bound, upper_bound)
+        gray = mask_in_color_range(masked_image, target_color)
         colored_pixels = np.count_nonzero(gray == 255)
 
         color_percent = colored_pixels / free_space
@@ -263,8 +263,7 @@ class Camellya(BaseChar):
 
     def calculate_forte_percent(self, forte_color, box):
         cropped = box.crop_frame(self.task.frame)
-        lower_bound, upper_bound = color_range_to_bound(forte_color)
-        gray = cv2.inRange(cropped, lower_bound, upper_bound)
+        gray = mask_in_color_range(cropped, forte_color)
         start_x, end_x = self.detect_stripe_region(gray)
         if start_x == -2:
             self.logger.debug(f'calculate_forte_percent failed due to interference')

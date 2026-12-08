@@ -6,7 +6,8 @@ import pytest
 from ok import Box
 from src.task.RahaiBlocksTask import RahaiBlocksTask
 from src.task.rahai_blocks import (
-    BOARD_X, BOARD_Y, CELL, HEIGHT, TILE, TRAY_X, WIDTH, Board, Move, Piece, _read_piece, preview_matches,
+    BOARD_X, BOARD_Y, CELL, HEIGHT, TILE, TRAY_X, WIDTH, Board, Move, Piece, _read_piece,
+    clear_lines, preview_matches,
 )
 
 
@@ -85,6 +86,7 @@ def test_scroll_detects_a_new_stage_at_the_same_position():
     interaction = SimpleNamespace(clickable=lambda: True, swipe=lambda *args: swipes.append(args))
     task = SimpleNamespace(width=1920, height=1080, sleep=lambda _: None, _stage_list=lambda: current,
                            wait_until=lambda condition, **_: condition())
+    task._swipe_stage_list = RahaiBlocksTask._swipe_stage_list.__get__(task)
 
     assert RahaiBlocksTask._scroll_stages(task, interaction, 1, previous) == (current, True)
     assert RahaiBlocksTask._scroll_stages(task, interaction, 1, current) == (current, False)
@@ -95,7 +97,7 @@ def test_scroll_detects_a_new_stage_at_the_same_position():
 def test_single_difficulty_stage_starts_without_selecting_a_difficulty_tab():
     actions = []
     title = Box(1330, 586, 165, 30, name="向天空瞭望")
-    status = Box(1367, 810, 153, 29, name="进行中(0/1)")
+    start = Box(1200, 900, 100, 40, name="开始挑战")
 
     def click(*args, **kwargs):
         actions.append(args)
@@ -103,18 +105,25 @@ def test_single_difficulty_stage_starts_without_selecting_a_difficulty_tab():
     task = SimpleNamespace(
         click=click,
         wait_until=lambda condition, **kwargs: condition(),
-        _stage_details=lambda: len(actions) == 1,
-        ocr=lambda _, y, *_args, **_kwargs: y == .48,
-        _challenge_button=lambda: True,
+        _open_stage=lambda interaction, stage, completed, total: actions.append(
+            ("open", stage, completed, total)),
+        _detail_heading=lambda: "向天空瞭望",
+        ocr=lambda *args, **kwargs: [Box(0, 0, 1, 1, name="ok")],
+        _challenge_button=lambda: start,
+        _stage_details=lambda: False,
         _ready_board=lambda: True,
         next_frame=lambda: None,
         log_info=lambda _: None,
-        _play_and_claim=lambda _, score_mode: actions.append(("play", score_mode)),
+        _play_and_claim=lambda _, score_mode, stage_name=None: actions.append(
+            ("play", score_mode, stage_name)),
     )
 
-    RahaiBlocksTask._challenge(task, None, title, status, completed=0, total=1)
+    RahaiBlocksTask._challenge(task, None, title, 0, 1)
 
-    assert actions == [(status,), (.825, .917), ("play", True)]
+    assert actions[0] == ("open", "向天空瞭望", 0, 1)
+    assert actions[1][0] is start
+    assert actions[2] == ("play", True, "向天空瞭望")
+    assert not any(len(action) > 1 and action[0] == .085 for action in actions)
 
 
 def test_restart_on_reward_continues_scanning_after_dismissing_it():
@@ -143,14 +152,18 @@ def test_restart_on_reward_continues_scanning_after_dismissing_it():
 def test_reset_round_takes_an_alternate_move_if_the_initial_board_repeats(monkeypatch):
     piece = Piece(0, ((0, 0),), (1800, 450))
     initial = Board(0, (piece,))
-    rest = Board(1, ())
     first = Move(0, 0, 0, 0, piece.cells, 1)
     alternate = Move(0, 0, 0, 1, piece.cells, 2)
+    expected_first, _ = clear_lines(initial.mask | first.mask, initial.fixed)
+    expected_alternate, _ = clear_lines(initial.mask | alternate.mask, initial.fixed)
+    first_board = Board(expected_first, (), initial.fixed)
+    alternate_board = Board(expected_alternate, (), initial.fixed)
     confirm = Box(1231, 664, 60, 29, name="确认")
     sent = []
     moves = []
-    board_reads = iter((initial, None, initial, None))
-    masks = iter((rest, Board(2, ())))
+    board_reads = iter((initial, None, None))
+    retry_boards = iter((initial,))
+    read_boards = iter((first_board, alternate_board))
     states = iter((("reset", None), ("reward", None)))
 
     def choose(board, excluded):
@@ -160,19 +173,16 @@ def test_reset_round_takes_an_alternate_move_if_the_initial_board_repeats(monkey
     monkeypatch.setattr("src.task.RahaiBlocksTask.choose_move", choose)
 
     def wait(condition, time_out, **_):
-        if condition.__name__ == "_board_or_reward":
+        if condition.__name__ == "outcome":
             return next(states)
         if time_out == 8:
-            return next(board_reads)
+            return next(retry_boards)
         return None
-
-    def _board_or_reward():
-        raise AssertionError("The wait stub supplies the next frame")
 
     task = SimpleNamespace(
         _playable_board=lambda: next(board_reads),
-        _board_or_reward=_board_or_reward,
-        _read_board=lambda: next(masks),
+        _cleared_repeat_detail=lambda *_: False,
+        _read_board=lambda: next(read_boards),
         _place=lambda _, board, move: moves.append(move) or True,
         ocr=lambda *_, match: [confirm] if match.search(confirm.name) else [],
         click=lambda box, **_: sent.append(box),

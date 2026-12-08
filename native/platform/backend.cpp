@@ -538,11 +538,12 @@ void Backend::disarmFaultLocked(const QString &reason, const QString &message) {
     sdk.message = &message;
     rust::platformWorkflowRun(rust::WorkflowMethod::BackendDisarmFault, {}, sdk);
 }
-QImage Backend::preview(QSize size, uint64_t &after) {
+QImage Backend::preview(QSize size, uint64_t &after, FramePtr *renderedFrame) {
     BackendFramesSdk sdk{*this};
     sdk.size = size;
     sdk.after = &after;
     rust::platformWorkflowRun(rust::WorkflowMethod::BackendPreview, {}, sdk);
+    if (renderedFrame && !sdk.image.isNull()) *renderedFrame = sdk.frame;
     return sdk.image;
 }
 

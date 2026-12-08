@@ -97,7 +97,7 @@ inline QJsonObject saveDiagnostic(const QString &data, QJsonObject event) {
         rust::WorkflowMethod::SaveDiagnostic, {},
         [&](rust::WorkflowOp op, const double *a, double *out, const std::exception_ptr &error) {
             switch (op) {
-            case rust::WorkflowOp::DiagnosticMetadata:
+            case rust::WorkflowOp::DiagnosticMetadata: {
                 id = QDateTime::currentDateTime().toString("yyyyMMdd-HHmmss-zzz") + '-' +
                      QUuid::createUuid().toString(QUuid::Id128).left(8);
                 folder = data + "/logs/diagnostics/" + id;
@@ -105,9 +105,11 @@ inline QJsonObject saveDiagnostic(const QString &data, QJsonObject event) {
                 event["diagnostic_directory"] = folder;
                 event["diagnostic_report"] = folder + "/report.json";
                 event["timestamp"] = QDateTime::currentDateTime().toString(Qt::ISODateWithMs);
-                event["version"] = product::releaseVersion;
+                const auto runningVersion = QCoreApplication::applicationVersion();
+                event["version"] = runningVersion.isEmpty() ? product::releaseVersion : runningVersion;
                 event["os"] = QSysInfo::prettyProductName();
                 break;
+            }
             case rust::WorkflowOp::DiagnosticMemoryStatus:
                 out[0] = GlobalMemoryStatusEx(&memory);
                 break;

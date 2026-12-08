@@ -14,6 +14,8 @@ enum AccountScenario {
     StaminaCubes = 4096,
     CurrentAccountUnreadable = 8192,
     DailyFailed = 16384,
+    WrongAccountOnSelect = 32768,
+    WrongAccountAfterLogout = 65536,
 };
 
 template <class AccountTask> QJsonObject trace(int scene) {
@@ -33,6 +35,8 @@ template <class AccountTask> QJsonObject trace(int scene) {
     for (int i = 0; i < count; ++i)
         names.append(QString(" User%1****@M0IL.Con ").arg(i));
     int current = 0, completed = 0, scroll = 0, logouts = 0, logins = 0;
+    qsizetype inputCountAtMismatch = -1;
+    QJsonArray dailyAccounts;
     const auto loginWords = [&] {
         s.words["account-login"] = {s.word(names[current], .4, .42, .2),
                                     s.word(scene & 8 ? "Log In" : "登录", .45, scene & 4 ? .56 : .68)};
@@ -84,6 +88,10 @@ template <class AccountTask> QJsonObject trace(int scene) {
             s.scene = "confirm-logout";
         else if (s.scene == "confirm-logout") {
             ++logouts;
+            if ((scene & WrongAccountAfterLogout) && completed == 2 && current == 1) {
+                current = 2;
+                inputCountAtMismatch = s.events.size();
+            }
             loginWords();
             s.scene = "account-login";
         } else if (s.scene == "account-login") {
@@ -103,6 +111,10 @@ template <class AccountTask> QJsonObject trace(int scene) {
             } else {
                 current = std::clamp(int(std::round((double(s.pointer.y()) / s.size.height() - .315) / .08)),
                                      0, count - 1);
+                if ((scene & WrongAccountOnSelect) && completed == 1 && current == 1) {
+                    current = 2;
+                    inputCountAtMismatch = s.events.size();
+                }
                 loginWords();
             }
             s.scene = "account-login";
@@ -115,6 +127,7 @@ template <class AccountTask> QJsonObject trace(int scene) {
     try {
         AccountTask task(s.c);
         task.run([&] {
+            dailyAccounts.append(current);
             if constexpr (std::is_same_v<AccountTask, MultiAccountDaily>) {
                 if (scene & (IndependentConfig | StaminaCubes))
                     dailyIdentifiedCurrent = task.activeAccount() == names.front();
@@ -135,6 +148,8 @@ template <class AccountTask> QJsonObject trace(int scene) {
     for (auto e : s.events)
         events.append(e);
     result["events"] = events;
+    result["daily_accounts"] = dailyAccounts;
+    result["input_count_at_mismatch"] = double(inputCountAtMismatch);
     result["notes"] = notes;
     result["reads"] = reads;
     result["completed"] = completed;
@@ -249,6 +264,34 @@ class AccountContracts : public QObject {
             QCOMPARE(actual["scene"].toString(), QStringLiteral("account-login"));
             QVERIFY(actual["idle"].toBool());
         }
+    }
+    void wrongAccountStopsBeforeFurtherInput_data() {
+        QTest::addColumn<int>("fault");
+        QTest::addColumn<QJsonArray>("expectedDailyAccounts");
+        QTest::addColumn<QString>("expectedError");
+        QTest::newRow("second-selection-shows-third")
+            << int(WrongAccountOnSelect) << QJsonArray{0}
+            << QStringLiteral("选择后显示的账号不一致，已停止以免重复执行");
+        QTest::newRow("second-logout-shows-third")
+            << int(WrongAccountAfterLogout) << QJsonArray{0, 1}
+            << QStringLiteral("日常完成后登录框显示的账号发生变化，已停止");
+    }
+    void wrongAccountStopsBeforeFurtherInput() {
+        QFETCH(int, fault);
+        QFETCH(QJsonArray, expectedDailyAccounts);
+        QFETCH(QString, expectedError);
+        // Three saved accounts, with the account limit high enough to allow all three.
+        const auto actual = trace<MultiAccountDaily>(2 | fault);
+        QCOMPARE(actual["error"].toString(), expectedError);
+        QCOMPARE(actual["daily_accounts"].toArray(), expectedDailyAccounts);
+        QCOMPARE(actual["logins"].toInt(), int(expectedDailyAccounts.size()) - 1);
+        QCOMPARE(actual["logouts"].toInt(), int(expectedDailyAccounts.size()));
+        QCOMPARE(actual["scene"].toString(), QStringLiteral("account-login"));
+        QCOMPARE(actual["current"].toInt(), 2);
+        const auto inputAtMismatch = actual["input_count_at_mismatch"].toInteger();
+        QVERIFY(inputAtMismatch > 0);
+        QCOMPARE(actual["events"].toArray().size(), inputAtMismatch);
+        QVERIFY(actual["idle"].toBool());
     }
     void singleAccountKeepsSession() {
         for (const int options : {0, int(IndependentConfig), int(StaminaCubes)}) {

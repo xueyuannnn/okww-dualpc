@@ -1,4 +1,5 @@
 #include "combat_session.hpp"
+#include "common.hpp"
 #include "diagnostics.hpp"
 #include "interaction.hpp"
 #include "workshop.hpp"
@@ -8,6 +9,9 @@ namespace {
 
 QString skillName(Skill skill) {
     return QStringList{"resonance", "echo", "liberation", "extra_action"}[int(skill)];
+}
+QString skillMonitorName(Skill skill) {
+    return QStringList{"共鸣技能 · E", "声骸技能 · Q", "共鸣解放 · R", "额外动作"}[int(skill)];
 }
 } // namespace
 CombatSession::CombatSession(TaskContext &context, const QString &resources, const QString &directory,
@@ -231,6 +235,24 @@ void CombatSession::publishParty(const QString &codeState) {
                         {"configured",context_.desktopRecognitionMode},
                         {"compressed_tolerance",context_.streamedImage()},
                         {"environment",context_.recognitionEnvironment}};
+                    if (context_.cardFrameFormat)
+                        report["recognition"] = QJsonObject{{"mode", "card"},
+                            {"capture_format", formatName(*context_.cardFrameFormat)},
+                            {"color_profile", context_.rgb24CardImage() ? "rgb24" : "nv12"}};
+                    QJsonObject timing;
+                    const auto p95 = [](QList<double> samples) -> QJsonValue {
+                        if (samples.isEmpty()) return {};
+                        std::sort(samples.begin(), samples.end());
+                        return samples[qsizetype(std::ceil(samples.size() * .95)) - 1];
+                    };
+                    for (size_t i = 0; i < switchConfirm_.size(); ++i)
+                        if (!switchFrameInput_[i].isEmpty() || !switchConfirm_[i].isEmpty())
+                            timing[i ? "python" : "builtin"] = QJsonObject{
+                                {"capture_to_switch_input_p95_ms", p95(switchFrameInput_[i])},
+                                {"capture_to_switch_input_samples", switchFrameInput_[i].size()},
+                                {"input_to_confirmed_switch_p95_ms", p95(switchConfirm_[i])},
+                                {"input_to_confirmed_switch_samples", switchConfirm_[i].size()}};
+                    if (!timing.isEmpty()) report["switch_timing"] = timing;
                     report["target_observation"] = vision_.targetEvidence();
                     break;
                 }
@@ -525,26 +547,170 @@ double CombatSession::whiteRatio(QSize reference, QRect area, cv::Scalar lower, 
 }
 bool CombatSession::available(Skill skill, int index, bool checkColor, bool checkCd) {
     const std::array args{double(int(skill)), double(index), double(checkColor), double(checkCd)};
-    return rustRun(rust::SessionMethod::Available, args) != 0;
+    const bool ready = rustRun(rust::SessionMethod::Available, args) != 0;
+    if (checkColor && checkCd && index < 0 && context_.recognitionMonitorEnabled && context_.recognitionMonitorEnabled())
+        context_.recognitionSample({{skillMonitorName(skill), ready ? QStringLiteral("可用") : QString{}}});
+    return ready;
 }
 double CombatSession::highlighted(Skill skill) { return vision_.white("box_" + skillName(skill)); }
-QJsonObject CombatSession::workshopVisionObservation(const QString &group, const QJsonArray &animationFreezes) {
-    const auto hud = vision_.party();
-    if (group == "target") {
-        const auto *python = dynamic_cast<PythonTeamMacro *>(macro_.get());
-        const bool allowShort = hud.current >= 0 && hud.current < int(party_.size()) &&
-            (python ? python->usesShortTarget(*party_[size_t(hud.current)])
-                    : partyDefinitions_.value(hud.current).shortTarget);
-        const auto target = vision_.targetObservation(allowShort, true);
-        return {{"locked", target.locked}};
-    }
-    if (group == "health")
-        return {{"visible", healthBar()}};
-    if (!hud.visible || hud.current < 0 || hud.current >= int(party_.size()))
+void CombatSession::recordSwitchInput(size_t mode) {
+    const auto sent = nowNs();
+    switchSentAt_[mode] = sent;
+    if (context_.frameCapturedAt <= 0 || context_.frameCapturedAt > sent) return;
+    auto &samples = switchFrameInput_[mode];
+    samples.append((sent - context_.frameCapturedAt) / 1e6);
+    if (samples.size() > 128) samples.removeFirst();
+}
+void CombatSession::recordSwitchConfirmation(size_t mode) {
+    auto &sent = switchSentAt_[mode];
+    if (!sent || context_.frameCapturedAt < sent) return;
+    auto &samples = switchConfirm_[mode];
+    samples.append((context_.frameCapturedAt - sent) / 1e6);
+    if (samples.size() > 128) samples.removeFirst();
+    sent = 0;
+}
+QJsonObject CombatSession::workshopCommand(QJsonObject command) {
+    if (command["op"] == "mark_switch") {
+        if (command["sequence"].toString() == QString::number(context_.frameVersion))
+            workshopSwitchMarked_ = context_.frameVersion;
         return {};
+    }
+    if (command["op"] != "verify_switch") {
+        if (command["op"] == "key" && command["down"].toBool()) {
+            if (workshopSwitchMarked_ && workshopSwitchMarked_ == context_.frameVersion) recordSwitchInput(1);
+            workshopSwitchMarked_ = 0;
+        }
+        return context_.input.workshopCommand(std::move(command));
+    }
+    const auto sample = observeBattle(rust::ReadBattleHud);
+    const auto sequence = QString::number(sample.sequence);
+    if (sample.hud != rust::BattleSignal::Present || sample.partySize != command["size"].toInt()
+        || sample.current != command["target"].toInt(-1) || command["sequence"] != sequence)
+        return {{"state", 0}};
+    const auto state = rust::okww_rs_switch_evidence(command["sent"].toString().toULongLong(),
+        command["first"].toString().toULongLong(), sample.sequence);
+    if (state == 2 && command["arrival"].toBool(true)) recordSwitchConfirmation(1);
+    return {{"state", int(state)}, {"sequence", sequence}};
+}
+rust::BattleObservation CombatSession::observeBattle(uint32_t request, const FreezeTimeline *timeline) {
+    using Signal = rust::BattleSignal;
+    rust::BattleObservation result;
+    std::array<double, 4> cooldownSeconds{};
+    if (context_.frame.empty())
+        return result;
+    result.sequence = context_.frameVersion;
+    // Evidence provenance: monotonic timestamp and usability flag for the Rust state machine.
+    result.ts_ns = uint64_t(nowNs());
+    result.valid = context_.frameVersion != 0 ? 1 : 0;
+    // A capture restart resets the frame counter. Hand the new pipeline its own id so
+    // Rust can drop sequence bookkeeping that belongs to the previous session.
+    if (context_.frameVersion < lastObservedFrameVersion_)
+        ++captureSessionId_;
+    lastObservedFrameVersion_ = context_.frameVersion;
+    result.captureSessionId = captureSessionId_;
+    result.combatOutConfirmed = combatOutConfirmed_;
+    const auto signal = [](bool present) { return present ? Signal::Present : Signal::Absent; };
+    const auto hud = vision_.party();
+    result.hud = signal(hud.visible);
+    result.current = hud.current;
+    result.partySize = uint8_t(hud.size);
+    if (request & rust::ReadBattleTarget) {
+        const auto selected = std::find_if(party_.cbegin(), party_.cend(),
+                                           [](const auto &member) { return member->state.current; });
+        const auto *python = dynamic_cast<PythonTeamMacro *>(macro_.get());
+        const bool allowShort = selected != party_.cend() &&
+            (python ? python->usesShortTarget(**selected) : partyDefinitions_.value((*selected)->state.index).shortTarget);
+        const auto target = vision_.targetObservation(allowShort, true);
+        result.target = signal(target.locked);
+        result.targetExtended = target.extended;
+    }
+    if ((request & rust::ReadBattleHealth) ||
+        ((request & rust::ReadBattleHealthIfUnlocked) && result.target != Signal::Present))
+        result.health = signal(healthBar());
+    if (hud.visible && hud.current >= 0 && hud.current < int(party_.size()) && (timeline || !inLiberation)) {
+        if (request & rust::ReadBattleConcerto) {
+            result.concerto = float(concerto(*party_[size_t(hud.current)]));
+            // A blank, obscured, or unrecognized ring cannot establish a zero reading.
+            result.concertoKnown = result.concerto > 0;
+        }
+        if (request & rust::ReadBattleSkills) {
+            vision_.refreshCooldowns(hud.current);
+            const auto nowSeconds = now();
+            for (const auto skill : {Skill::Resonance, Skill::Echo, Skill::Liberation, Skill::ExtraAction}) {
+                const auto index = size_t(skill);
+                const bool lit = highlighted(skill) > 0;
+                if (lit) result.skillHighlighted |= uint8_t(1 << index);
+                if (skill != Skill::ExtraAction)
+                    cooldownSeconds[index] = vision_.cooldown(skill, hud.current, timeline ? *timeline : freezes, nowSeconds);
+                const bool cooling = cooldownSeconds[index] > 0;
+                if (cooling || lit) result.skillStates[index] = signal(!cooling);
+            }
+        }
+    }
+    if (context_.recognitionMonitorEnabled && context_.recognitionMonitorEnabled()) {
+        auto current = hud.visible && hud.current >= 0 && hud.current < int(party_.size())
+            ? party_[size_t(hud.current)]->state.name : QString{};
+        if (current == "unknown") current.clear();
+        QJsonObject values{{"当前角色", current}, {"队伍人数", hud.visible ? QString::number(hud.size) : QString{}}};
+        if (request & rust::ReadBattleTarget)
+            values["锁定目标"] = result.target == Signal::Present ? QStringLiteral("已锁定") : QString{};
+        if ((request & rust::ReadBattleHealth) ||
+            ((request & rust::ReadBattleHealthIfUnlocked) && result.target != Signal::Present))
+            values["敌人血条"] = result.health == Signal::Present ? QStringLiteral("已识别") : QString{};
+        if (request & rust::ReadBattleConcerto)
+            values["协奏"] = result.concertoKnown ? QString::number(qRound(result.concerto * 100)) + "%" : QString{};
+        if (request & rust::ReadBattleSkills) {
+            for (const auto skill : {Skill::Resonance, Skill::Echo, Skill::Liberation, Skill::ExtraAction}) {
+                const auto state = result.skillStates[size_t(skill)];
+                values[skillMonitorName(skill)] = state == Signal::Unknown ? QString{} :
+                    state == Signal::Present ? QStringLiteral("可用") :
+                    QString::number(cooldownSeconds[size_t(skill)], 'f', 1) + " 秒";
+            }
+        }
+        context_.recognitionSample(std::move(values));
+    }
+    return result;
+}
+
+QJsonObject CombatSession::workshopVisionObservation(const QString &group, const QJsonArray &animationFreezes) {
+    using Signal = rust::BattleSignal;
+    if (group == "skill_white") {
+        QJsonObject ratios;
+        for (const auto *name : {"box_resonance", "box_echo", "box_liberation", "edge_levitator"})
+            ratios[name] = vision_.white(name);
+        return ratios;
+    }
+    if (group == "target" || group == "health" || group == "battle") {
+        const auto frame = observeBattle(group == "target" ? rust::ReadBattleTarget :
+            group == "health" ? rust::ReadBattleHealth : rust::ReadBattleTarget | rust::ReadBattleHealthIfUnlocked);
+        QJsonObject result;
+        // Evidence provenance for the Rust-owned combat state machine:
+        // sequence = capture frame id, ts_ns = monotonic clock (ns), valid = frame usable.
+        // valid=false must never be read as "out of combat"; it only means "no usable frame".
+        result["sequence"] = QString::number(frame.sequence);
+        result["frame_seq"] = QString::number(frame.sequence);
+        result["ts_ns"] = double(frame.ts_ns);
+        result["valid"] = frame.sequence != 0;
+        result["capture_session_id"] = QString::number(frame.captureSessionId);
+        result["combat_out_confirmed"] = frame.combatOutConfirmed != 0;
+        if (frame.target != Signal::Unknown)
+            result["locked"] = frame.target == Signal::Present;
+        if (frame.health != Signal::Unknown)
+            result["visible"] = frame.health == Signal::Present;
+        return result;
+    }
+    const auto hud = vision_.party();
+    if (!hud.visible || hud.current < 0 || hud.current >= int(party_.size())) {
+        if (group == "concerto") return {{"index", -1}, {"value", QJsonValue()}};
+        if (group != "skills") return {};
+        return {{"index", -1}, {"states", QJsonObject{}}, {"cooldowns", QJsonObject{}},
+                {"highlighted", QJsonObject{{"resonance", 0}, {"echo", 0}, {"liberation", 0}, {"extra_action", 0}}}};
+    }
     if (group == "concerto") {
-        auto &actor = *party_[size_t(hud.current)];
-        return {{"index", hud.current}, {"value", concerto(actor)}};
+        const auto observation = observeBattle(rust::ReadBattleConcerto);
+        if (observation.concertoKnown)
+            return {{"index", observation.current}, {"value", observation.concerto}};
+        return {{"index", observation.current}, {"value", QJsonValue()}};
     }
     if (group != "skills" || animationFreezes.size() > 2048)
         return {};
@@ -558,11 +724,15 @@ QJsonObject CombatSession::workshopVisionObservation(const QString &group, const
             return {};
         workshopTimeline.add(capturedAt, capturedAt - age, duration, threshold.toDouble());
     }
-    vision_.refreshCooldowns(hud.current);
-    QJsonObject highlightedValues, cooldownValues;
+    const auto sample = observeBattle(rust::ReadBattleSkills | rust::ReadBattleConcerto, &workshopTimeline);
+    QJsonObject highlightedValues, cooldownValues, states;
     const auto &observed = vision_.cooldowns();
-    for (const auto skill : {Skill::Resonance, Skill::Echo, Skill::Liberation, Skill::ExtraAction})
-        highlightedValues[skillName(skill)] = highlighted(skill);
+    for (const auto skill : {Skill::Resonance, Skill::Echo, Skill::Liberation, Skill::ExtraAction}) {
+        const auto index = size_t(skill);
+        highlightedValues[skillName(skill)] = (sample.skillHighlighted & (1 << index)) != 0 ? 1 : 0;
+        const auto state = sample.skillStates[index];
+        states[skillName(skill)] = state == Signal::Unknown ? QJsonValue() : QJsonValue(state == Signal::Present);
+    }
     const double readyAt = now();
     for (auto it = observed.cbegin(); it != observed.cend(); ++it) {
         QJsonObject member;
@@ -570,7 +740,8 @@ QJsonObject CombatSession::workshopVisionObservation(const QString &group, const
             member[skillName(skill)] = vision_.cooldown(skill, it.key(), workshopTimeline, readyAt);
         cooldownValues[QString::number(it.key())] = member;
     }
-    return {{"index", hud.current}, {"highlighted", highlightedValues}, {"cooldowns", cooldownValues}};
+    return {{"index", hud.current}, {"highlighted", highlightedValues}, {"cooldowns", cooldownValues},
+            {"states", states}, {"concerto", sample.concertoKnown ? QJsonValue(double(sample.concerto)) : QJsonValue()}};
 }
 cv::Mat CombatSession::imageRegion(QSize reference, QRect area, bool hc) {
     const auto r = Templates::anchored(area, reference, {context_.frame.cols, context_.frame.rows}, hc);
@@ -627,7 +798,7 @@ double CombatSession::concerto(Character &character) {
     std::array<double, 6> before{};
     double cached = 0;
     QJsonObject saved;
-    return rustRun(rust::SessionMethod::Concerto, {},
+    const auto value = rustRun(rust::SessionMethod::Concerto, {},
                    [&](rust::SessionOp op, const double *a, double *out, const std::exception_ptr &) {
                        switch (op) {
                        case rust::SessionOp::CaptureConcertoState: {
@@ -663,6 +834,9 @@ double CombatSession::concerto(Character &character) {
                            fail("Rust Concerto 宿主操作无效");
                        }
                    });
+    if (character.state.current && context_.recognitionMonitorEnabled && context_.recognitionMonitorEnabled())
+        context_.recognitionSample({{"协奏", value > 0 ? QString::number(qRound(value * 100)) + "%" : QString{}}});
+    return value;
 }
 bool CombatSession::healthBar() { return rustRun(rust::SessionMethod::HealthBar) != 0; }
 double CombatSession::concertoAreaRatio(Character &character) {
@@ -847,6 +1021,7 @@ void CombatSession::switchNext(Character &previous, bool freeIntro, bool targetL
                     break;
                 }
                 case rust::SessionOp::TapTargetIndex: {
+                    recordSwitchInput(0);
                     tap(QString::number(target->state.index + 1), 0., -1., a[0]);
                     break;
                 }
@@ -869,6 +1044,7 @@ void CombatSession::switchNext(Character &previous, bool freeIntro, bool targetL
                     break;
                 }
                 case rust::SessionOp::SetTargetCurrent: {
+                    recordSwitchConfirmation(0);
                     target->state.current = true;
                     break;
                 }
@@ -934,6 +1110,7 @@ void CombatSession::recoverStartingPopup(bool realmEntryAtHealPoint) {
     rustRecover(rust::SessionMethod::RecoverStartingPopup, realmEntryAtHealPoint);
 }
 bool CombatSession::combatOnce(const CombatOptions &options) {
+    roundChallengeResult_.reset();
     const std::array args{options.waitSeconds,           double(options.required),
                           double(options.target),        double(options.realmEntryAtHealPoint),
                           double(options.useLiberation), options.maximumSeconds};

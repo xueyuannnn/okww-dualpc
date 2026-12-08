@@ -8,6 +8,7 @@ import math
 
 from src.char.BaseChar import BaseChar, SwitchPriority, forte_white_color
 from ok import color_range_to_bound
+from ok.util.color import mask_in_color_range
 
 class State(Enum):
     FORTE_FULL = 1
@@ -258,9 +259,7 @@ class Zani(BaseChar):
         if r1 > 0:
             cv2.circle(ring_mask, center, r1, 0, -1)
 
-        lower_bound, upper_bound = color_range_to_bound(target_color)
-
-        color_mask = cv2.inRange(cropped, lower_bound, upper_bound)
+        color_mask = mask_in_color_range(cropped, target_color)
 
         combined_mask = cv2.bitwise_and(color_mask, ring_mask)
         match_count = cv2.countNonZero(combined_mask)

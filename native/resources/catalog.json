@@ -2482,6 +2482,34 @@
                     "options": null,
                     "sub_config": false,
                     "value": 3
+                },
+                {
+                    "key": "Restart Failed Tasks",
+                    "kind": "boolean",
+                    "label": "任务报错后自动重试",
+                    "description": "发生任务错误后等待设定时间，再次运行原来选择的任务。手动停止可取消。",
+                    "default": true,
+                    "value": true
+                },
+                {
+                    "key": "Failure Restart Limit",
+                    "kind": "integer",
+                    "label": "任务报错重试次数",
+                    "description": "默认重试 5 次，设为 0 时不限次数。",
+                    "minimum": 0,
+                    "maximum": 100,
+                    "default": 5,
+                    "value": 5
+                },
+                {
+                    "key": "Failure Restart Delay",
+                    "kind": "integer",
+                    "label": "报错后等待时间（秒）",
+                    "description": "默认 10 秒。等待期间释放键鼠输入，保留设备连接。",
+                    "minimum": 1,
+                    "maximum": 3600,
+                    "default": 10,
+                    "value": 10
                 }
             ],
             "id": "Task Recovery",

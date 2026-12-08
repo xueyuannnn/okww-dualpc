@@ -346,9 +346,12 @@ StaminaSpend planStaminaSpend(StaminaValues before, int once, int remaining, boo
 }
 
 StaminaSpend claimStamina(TaskContext &c, int once, int remaining, bool exact) {
+    if (c.state->staminaConfirmation == TaskState::StaminaConfirmation::Pending)
+        cubeError(411);
     StaminaValues before;
     std::optional<Match> button, retry;
     QPoint point;
+    uint64_t lastRewardFrame = 0;
     const std::array args{double(once), double(remaining), double(exact)};
     const auto result = rust::workflowRun(
         rust::WorkflowMethod::ClaimStamina, args, [&](rust::WorkflowOp op, const double *a, double *out) {
@@ -419,6 +422,8 @@ StaminaSpend claimStamina(TaskContext &c, int once, int remaining, bool exact) {
                 break;
             }
             case rust::WorkflowOp::ClickRewardButton: {
+                c.state->staminaConfirmation = TaskState::StaminaConfirmation::Pending;
+                lastRewardFrame = c.frameVersion;
                 c.click(*button, a[0]);
                 break;
             }
@@ -427,9 +432,14 @@ StaminaSpend claimStamina(TaskContext &c, int once, int remaining, bool exact) {
                 break;
             }
             case rust::WorkflowOp::PrepareReservePoint: {
-                point =
-                    Templates::anchored({1344, 767, 1, 1}, {1920, 1080}, {c.frame.cols, c.frame.rows}, true)
-                        .topLeft();
+                const auto title = matchingText(c.text(.16, .15, .48, .25, .7),
+                    "^(?:兑换结晶波片|兌換結晶波片|Exchange\\s*Waveplates?)$");
+                if (!title) break;
+                const auto confirm = matchingText(c.text(.54, .67, .81, .79, .7),
+                    "^(?:确认|確認|Confirm)$");
+                if (!confirm) break;
+                point = confirm->box.center();
+                out[0] = true;
                 break;
             }
             case rust::WorkflowOp::ClickReservePoint: {
@@ -446,9 +456,31 @@ StaminaSpend claimStamina(TaskContext &c, int once, int remaining, bool exact) {
                 break;
             }
             case rust::WorkflowOp::ClickRetryReward: {
+                lastRewardFrame = c.frameVersion;
                 c.click(*retry, a[0]);
                 break;
             }
+            case rust::WorkflowOp::ReadRewardSpendEvidence: {
+                if (c.frame.empty() || c.frameVersion == 0 || c.frameVersion == lastRewardFrame) break;
+                lastRewardFrame = c.frameVersion;
+                out[2] = true;
+                const auto text = c.text(.2, .12, .8, .96, .7);
+                // Continuous challenge displays its settlement page directly after the spend.
+                const bool settlement =
+                    matchingText(text, "^(?:挑战成功|挑戰成功|Challenge\\s*(?:Success|Complete|Completed))$") &&
+                    matchingText(text, "^(?:退出副本|退出挑戰|退出挑战|Exit\\s*(?:Domain|Challenge|Instance))$") &&
+                    matchingText(text, "^(?:重新挑战|重新挑戰|再次挑战|再次挑戰|Challenge\\s*Again|Retry\\s*Challenge)$");
+                const bool receipt = settlement || rewardTextConfirmed(text) || (
+                    matchingText(text, "^(?:获得奖励|獲得獎勵|获得物品|獲得物品|Rewards? Obtained|Items? Obtained)[.:：]*$") &&
+                    matchingText(text, "^(?:离开|離開|退出|再次挑战|再次挑戰|重新挑战|重新挑戰|Leave|Exit|Challenge Again)$"));
+                out[0] = receipt;
+                const auto balances = receipt ? StaminaValues{} : staminaValues(c.text(.49, 0, .92, .1));
+                out[1] = balances.total;
+                break;
+            }
+            case rust::WorkflowOp::RewardSpendConfirmed:
+                c.state->staminaConfirmation = TaskState::StaminaConfirmation::Confirmed;
+                break;
             default:
                 fail("Rust ClaimStamina 体力操作宿主无效");
             }
@@ -505,7 +537,11 @@ QJsonObject CubeBudget::read(bool allowPending) const {
                               break;
                           }
                           case rust::WorkflowOp::JournalDayMatches: {
-                              out[0] = std::as_const(data)["day"].toString() == day_;
+                              const auto stored = QDate::fromString(std::as_const(data)["day"].toString(), Qt::ISODate);
+                              const auto today = QDate::fromString(day_, Qt::ISODate);
+                              out[0] = stored == today;
+                              out[1] = stored.isValid() && today.isValid() && stored < today;
+                              out[2] = stored.isValid() && today.isValid() && stored > today;
                               break;
                           }
                           case rust::WorkflowOp::ValidateVerified: {
@@ -640,6 +676,28 @@ void CubeBudget::verify() {
                               fail("Rust CubeVerify 体力宿主操作无效");
                           }
                       });
+}
+void CubeBudget::release() {
+    if (!owned_)
+        fail("当前执行没有可核实的魔方操作");
+    QLockFile lock(path_ + ".lock");
+    if (!lock.tryLock(0))
+        fail("体力魔方记录正在使用");
+    const auto current = readJson(path_);
+    const auto reservedValue = current["reserved"];
+    const auto verifiedValue = current["verified"];
+    const bool reservedOk = reservedValue.isDouble() && reservedValue.toInt() >= 1 &&
+                            reservedValue.toInt() <= limit_;
+    const bool verifiedOk = verifiedValue.isDouble() && verifiedValue.toInt() >= 0 &&
+                            verifiedValue.toInt() <= reservedValue.toInt();
+    if (current["day"].toString() != day_ || !current["pending"].toBool() || !reservedOk ||
+        !verifiedOk || current != data_)
+        fail("魔方操作记录已变化，需要核对");
+    data_ = current;
+    data_["reserved"] = reservedValue.toInt() - 1;
+    data_["pending"] = false;
+    writeJson(path_, data_);
+    owned_ = false;
 }
 bool useOneDailyCube(TaskContext &c, CubeBudget &budget, bool consume) {
     StaminaValues before, after;
@@ -805,6 +863,7 @@ bool useOneDailyCube(TaskContext &c, CubeBudget &budget, bool consume) {
                    case rust::WorkflowOp::ClickCubeConfirm: {
                        for (const auto &line : counts) inventoryBefore.append(line.json());
                        counts.clear();
+                       c.state->staminaConfirmation = TaskState::StaminaConfirmation::Pending;
                        c.click(*confirm, a[0]);
                        break;
                    }
@@ -817,10 +876,21 @@ bool useOneDailyCube(TaskContext &c, CubeBudget &budget, bool consume) {
                    }
                    case rust::WorkflowOp::VerifyCubeBudget: {
                        budget.verify();
+                       c.state->staminaConfirmation = TaskState::StaminaConfirmation::Confirmed;
                        break;
                    }
                    case rust::WorkflowOp::CubeUsedInfo: {
                        c.info("今日体力魔方", QString("%1/%2").arg(budget.used()).arg(budget.limit()));
+                       break;
+                   }
+                   case rust::WorkflowOp::ReleaseCubeBudget: {
+                       budget.release();
+                       c.state->staminaConfirmation = TaskState::StaminaConfirmation::Ready;
+                       break;
+                   }
+                   case rust::WorkflowOp::CubeNoConsumptionInfo: {
+                       c.info("今日体力魔方",
+                              QString("未消耗，已恢复今日次数 %1/%2").arg(budget.used()).arg(budget.limit()));
                        break;
                    }
                    default:

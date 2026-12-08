@@ -24,7 +24,7 @@ namespace {
                                       "请选择有效的本机截图目标",
                                       "C++ 采集支持 DirectShow / Media Foundation，请重新选择后端",
                                       "采集分辨率或帧率无效",
-                                      "采集卡图像格式仅支持 NV12，请重新检测设备与参数",
+                                      "采集卡图像格式请选择 NV12 或 RGB24",
                                       "识别图像需要至少 1280×720 的 16:9 分辨率",
                                       "图像过期时间无效",
                                       "请选择 KMBox Net 或 SendInput",
@@ -125,9 +125,13 @@ struct CommonConfigSdk {
         case rust::WorkflowOp::CommonConfigCaptureIsDesktop:
             out[0] = capture["source"].toString() == "desktop";
             break;
-        case rust::WorkflowOp::CommonConfigSetNv12:
-            capture["fourcc"] = "NV12";
+        case rust::WorkflowOp::CommonConfigNormalizeCardFormat: {
+            auto format = capture["fourcc"].toString();
+            if (format == "RGB24" || format == "BGR24")
+                format = "RGB3";
+            capture["fourcc"] = isCardCaptureFormat(format) ? format : QStringLiteral("NV12");
             break;
+        }
         case rust::WorkflowOp::CommonConfigStoreCapture:
             write->json["capture"] = capture;
             break;
@@ -188,8 +192,8 @@ struct CommonConfigSdk {
         case rust::WorkflowOp::CommonConfigCardBackendCode:
             out[0] = QStringList{"DSHOW", "MSMF"}.indexOf(cfg.s("capture.backend"));
             break;
-        case rust::WorkflowOp::CommonConfigFormatNv12:
-            out[0] = cfg.s("capture.fourcc") == "NV12";
+        case rust::WorkflowOp::CommonConfigCardFormatSupported:
+            out[0] = isCardCaptureFormat(cfg.s("capture.fourcc"));
             break;
         case rust::WorkflowOp::CommonConfigProtocolCode:
             out[0] = QStringList{"kmbox_net", "sendinput"}.indexOf(cfg.s("kmbox.protocol"));
@@ -407,6 +411,9 @@ void Config::validateBox() const {
 }
 QString formatName(PixelFormat f) {
     return QStringList{"RGB3", "RGB4", "NV12", "P010", "YUY2", "UYVY", "I420", "MJPG"}.at(int(f));
+}
+bool isCardCaptureFormat(const QString &fourcc) {
+    return fourcc == "NV12" || fourcc == "RGB3";
 }
 } // namespace okww
 namespace okww {

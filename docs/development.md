@@ -75,6 +75,31 @@ CTest 覆盖设备协议、运行时、任务流程、通知、工坊和 Qt 界�
 
 `workshop_tests` 可通过 `OKWW_WORKSHOP_TEST_ROOT` 指向解压后的普通完整包，使用包内便携 Python 验证桥接握手、任务类型、当前角色单次收尾、暂停释放和同帧复制。未设置时使用当前源码目录。测试始终在临时配置中运行，并使用模拟输入；设置 `OKWW_UI_ARTIFACTS` 可保存软件内部耗时报告。
 
+## 三语言职责边界（架构验收标准）
+
+此约束适用于**后续所有版本**，不是某次修复的临时约定。
+
+| 层 | 目录 | 负责 | 禁止 |
+| --- | --- | --- | --- |
+| Rust | `crates/` | 任务调度、状态、业务流程、决策、连招顺序；决定何时需要识别；通过类型化桥接传识别参数；根据结果决定下一步 | 像素运算（`cv::*`、`inRange`、`cvtColor`、掩膜统计）、颜色空间转换、第二套色彩校准／阈值算法、图像／输入／界面依赖 |
+| C++ | `native/` | 采集、图像处理、硬件输入、界面、底层桥接；所有共享图像能力只有一份实现，通过桥接暴露 | 把流程决策上移到 Rust 之外重复编排 |
+| Python | `workshop/`、`src/char/`、导入队伍 | 工坊脚本、队伍脚本、用户自定义逻辑 | 直接调用系统／硬件／采集 API，绕过桥接 |
+
+判定细则：Rust 保留标准色域常量作为**调用参数**是允许的；按设备推导或调整色域、执行任何像素运算都不允许。所有共享图像与识别能力以 `CombatHost::segmentedGauge`、`CombatHost::whiteRatio`、`CombatVision`、`character_bridge` 作为 C++ 集中入口，实际 `cv::inRange` 只在 `combat_vision.cpp` / `gauge_analysis.cpp` / `vision.cpp` 等 C++ 文件中执行。
+
+新增跨语言能力只允许「一份 C++ 实现 + 一个类型化桥接接口」，禁止在第二种语言重复实现同一底层能力。
+
+已登记并冻结的历史例外：`src/task/MouseResetTask.py`、`src/task/MultiAccountDailyTask.py` 是原版单机 Python 任务，直接调用 Win32。不得新增同类文件；新代码必须经 C++ 桥接。
+
+每次构建／发布前必须运行，退出码非 0 即为验收失败，不得交付该版本：
+
+```powershell
+.\.venv\Scripts\python.exe tools_release\check_architecture_boundaries.py
+.\.venv\Scripts\python.exe tools_release\check_architecture_boundaries.py --self-test
+```
+
+`run_tests.ps1` 会自动执行第一项检查；`--self-test` 用注入的违规样本验证检查器本身能拦截 R1–R6，避免验收脚本变成摆设。英文约束同步写在 `AGENTS.md`。
+
 ## 发布文件
 
 `native/RELEASE_VERSION` 是完整版本号（例如 `0.2.0-beta.10`）。发布新版本前修改此文件并重新配置、编译，Git 标签使用相同版本加 `v` 前缀。界面、更新比较和完整包清单均读取此版本；预览版按语义版本顺序比较，不按发布日期排序。

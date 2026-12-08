@@ -19,6 +19,7 @@ class Engine final : public QObject {
     std::atomic<bool> modelsReady_{false};
     QString modelError_;
     std::atomic<bool> paused_{true};
+    std::atomic<bool> recognitionMonitor_{false};
     std::atomic<bool> foreground_{false};
     std::atomic<bool> cancelForeground_{false};
     std::atomic<bool> workerFinished_{true}, warming_{false};
@@ -59,6 +60,7 @@ class Engine final : public QObject {
     Engine(Backend &backend, QString root, QString data, QObject *parent = nullptr);
     ~Engine() override;
     bool idle() const;
+    void setRecognitionMonitorEnabled(bool enabled) { recognitionMonitor_ = enabled; }
     void load();
     void command(const QJsonObject &request);
   signals:

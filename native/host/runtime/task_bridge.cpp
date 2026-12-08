@@ -71,6 +71,10 @@ std::array<double, 3> TaskContext::rustRun(int method, std::initializer_list<dou
                     break;
                 case rust::TaskOp::CommitFrame:
                     c.frame = std::move(context.next);
+                    if (c.sourceCardFormat)
+                        c.cardFrameFormat = c.sourceCardFormat();
+                    if (c.sourceCapturedAt)
+                        c.frameCapturedAt = c.sourceCapturedAt();
                     if (c.sourceSequence)
                         c.frameVersion = c.sourceSequence();
                     else

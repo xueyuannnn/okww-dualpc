@@ -19,6 +19,12 @@ impl Host {
         }
     }
     pub(super) fn target_locked(&self) -> SessionResult<bool> {
+        if let Some(frame) = self.observe_frame(OBSERVE_TARGET)? {
+            return self.resolve_target(
+                frame.target == BattleObservation::PRESENT,
+                frame.target_extended != 0,
+            );
+        }
         let current = self.flag(Op::CurrentExists, &[])?;
         let python = self.flag(Op::PythonMacro, &[])?;
         let short = current
@@ -27,12 +33,36 @@ impl Host {
             } else {
                 self.flag(Op::BuiltinShortTarget, &[])?
             };
-        let target = self.values(Op::ObserveTarget, &[short as u8 as f64])?;
-        if target[0] == 0.
-            || target[1] == 0.
+        let observe = || {
+            let target = self.values(Op::ObserveTarget, &[short as u8 as f64])?;
+            Ok((target[0] != 0., target[1] != 0.))
+        };
+        let (locked, extended) = observe()?;
+        self.resolve_target_with(locked, extended, observe)
+    }
+    pub(super) fn resolve_target(&self, locked: bool, extended: bool) -> SessionResult<bool> {
+        self.resolve_target_with(locked, extended, || {
+            Ok(self
+                .observe_frame(OBSERVE_TARGET)?
+                .map_or((false, false), |frame| {
+                    (
+                        frame.target == BattleObservation::PRESENT,
+                        frame.target_extended != 0,
+                    )
+                }))
+        })
+    }
+    fn resolve_target_with(
+        &self,
+        locked: bool,
+        extended: bool,
+        observe: impl FnOnce() -> SessionResult<(bool, bool)>,
+    ) -> SessionResult<bool> {
+        if !locked
+            || !extended
             || self.call(Op::GetCount, &[Count::TargetEscCount as i32 as f64])? != 0.
         {
-            return Ok(target[0] != 0.);
+            return Ok(locked);
         }
         if self.flag(Op::DesktopCapture, &[])? || self.flag(Op::StreamedImage, &[])? {
             // A displaced HUD in a remote frame is not an escape-menu request.
@@ -40,9 +70,9 @@ impl Host {
         }
         self.guarded(Bool::Checking, true, || {
             self.action(Op::Sleep, &[1.])?;
-            let target = self.values(Op::ObserveTarget, &[short as u8 as f64])?;
-            if target[0] == 0. || target[1] == 0. {
-                return Ok(target[0] != 0.);
+            let (locked, extended) = observe()?;
+            if !locked || !extended {
+                return Ok(locked);
             }
             self.action(Op::TapEscape, &[2.])?;
             self.action(Op::TapEscape, &[1.5])?;
@@ -139,20 +169,20 @@ impl Host {
         Ok(())
     }
     pub(super) fn perform_current(&self) -> SessionResult {
-        let mut hud = self.values(Op::ReadHud, &[])?;
-        if hud[2] < 0. && self.flag(Op::StreamedImage, &[])? {
+        let mut hud = self.observed_party()?;
+        if hud.current < 0 && self.flag(Op::StreamedImage, &[])? {
             self.action(Op::ReleaseInput, &[])?;
             if !self.flag(Op::WaitCurrentRestore, &[1.5])? {
                 return self.fail(9.);
             }
-            hud = self.values(Op::ReadHud, &[])?;
+            hud = self.observed_party()?;
         }
-        if hud[0] != 0.
-            && hud[1] == self.call(Op::PartySize, &[])?
-            && hud[2] >= 0.
-            && hud[2] < hud[1]
+        if hud.hud == BattleObservation::PRESENT
+            && f64::from(hud.party_size) == self.call(Op::PartySize, &[])?
+            && hud.current >= 0
+            && hud.current < i32::from(hud.party_size)
         {
-            self.sync_current_members(hud[2])?;
+            self.sync_current_members(f64::from(hud.current))?;
         }
         if !self.flag(Op::CurrentExists, &[])? {
             return self.fail(9.);

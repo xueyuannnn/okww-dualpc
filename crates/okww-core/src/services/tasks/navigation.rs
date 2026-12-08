@@ -542,11 +542,11 @@ impl Host {
         previous: usize,
         current: &mut usize,
     ) -> Result<Option<(usize, bool)>> {
-        for sample in 0..3 {
+        for sample in 0..6 {
             if let Some(offset) = self.book_page_overlap(previous, *current)? {
                 return Ok(Some(offset));
             }
-            if sample < 2 {
+            if sample < 5 {
                 self.action(Op::Sleep, &[0.2])?;
                 *current = self.scalar(Op::ReadProceedRows, &[])? as usize;
             }
@@ -584,10 +584,7 @@ impl Host {
                 count = observed;
             }
         }
-        for reset in 0..3 {
-            if top_ready {
-                break;
-            }
+        if !top_ready {
             self.action(
                 Op::Scroll,
                 &[if from_end { -100. } else { 100. }, wheel_x, wheel_y],
@@ -596,7 +593,7 @@ impl Host {
             count = self.scalar(Op::ReadProceedRows, &[])? as usize;
             // Repeated reset gestures can keep restarting the guide's rebound.
             // Observe in place until two consecutive pages are stationary.
-            for _ in 0..6 {
+            for _ in 0..10 {
                 self.action(Op::StoreBookRows, &[])?;
                 self.action(Op::Sleep, &[0.2])?;
                 let observed = self.scalar(Op::ReadProceedRows, &[])? as usize;
@@ -604,12 +601,11 @@ impl Host {
                 count = observed;
                 if stable {
                     let boundary = self.scalar(Op::BookAtTop, &[f64::from(from_end)])?;
-                    top_ready = boundary == 1. || (boundary < 0. && reset >= 1);
-                    break;
+                    top_ready = boundary == 1. || (boundary < 0. && count as f64 == total);
+                    if top_ready {
+                        break;
+                    }
                 }
-            }
-            if top_ready {
-                break;
             }
         }
         if !top_ready {
@@ -632,16 +628,15 @@ impl Host {
             if requested >= first && requested < first + count {
                 let index = requested - first;
                 self.action(Op::StoreBookRows, &[])?;
-                self.action(Op::Sleep, &[0.2])?;
-                let observed = self.scalar(Op::ReadProceedRows, &[])? as usize;
-                if observed == count && self.book_page_same(count)? {
-                    target = Some(index);
-                    break;
+                for _ in 0..5 {
+                    self.action(Op::Sleep, &[0.2])?;
+                    let observed = self.scalar(Op::ReadProceedRows, &[])? as usize;
+                    if observed == count && self.book_page_same(count)? {
+                        target = Some(index);
+                        break;
+                    }
                 }
-                // An appearing or disappearing first row changes every ordinal.
-                // Restart from the list boundary instead of clicking by the old offset.
-                self.action(Op::BookSelectionFailure, &[serial, total, 1.])?;
-                return Err(HOST_ERROR);
+                break;
             }
             self.action(Op::StoreBookRows, &[])?;
             self.action(Op::Scroll, &[-2., wheel_x, wheel_y])?;
@@ -652,18 +647,8 @@ impl Host {
                 first += offset;
                 count = observed;
             } else {
-                // Return toward the last verified page; never assign a guessed ordinal.
-                self.action(Op::Scroll, &[1., wheel_x, wheel_y])?;
-                self.action(Op::Sleep, &[0.35])?;
-                let mut recovered = self.scalar(Op::ReadProceedRows, &[])? as usize;
-                if let Some((offset, _)) = self.settled_book_overlap(count, &mut recovered)? {
-                    first += offset;
-                    count = recovered;
-                } else {
-                    self.action(Op::BookSelectionFailure, &[serial, total, 2.])?;
-                    return Err(HOST_ERROR);
-                }
-                stalled += 1;
+                self.action(Op::BookSelectionFailure, &[serial, total, 2.])?;
+                return Err(HOST_ERROR);
             }
             if stalled >= 5 {
                 break;
@@ -677,12 +662,12 @@ impl Host {
     }
     fn locate_last_book_entry(&self, serial: f64, total: f64) -> Result<usize> {
         let [wheel_x, wheel_y] = BOOK_WHEEL_POINT;
-        for attempt in 0..=4 {
+        for attempt in 0..=1 {
             if attempt > 0 {
                 self.action(Op::Scroll, &[-100., wheel_x, wheel_y])?;
                 self.action(Op::Sleep, &[0.45])?;
             }
-            for _ in 0..if attempt == 0 { 1 } else { 8 } {
+            for _ in 0..if attempt == 0 { 1 } else { 12 } {
                 let count = self.scalar(Op::ReadProceedRows, &[])? as usize;
                 if count >= 2 && self.scalar(Op::BookAtTop, &[2.])? == 1. {
                     self.action(Op::StoreBookRows, &[])?;
@@ -704,17 +689,11 @@ impl Host {
     }
     fn select_entry(&self, serial: f64, total: f64, mode: f64) -> Result<bool> {
         let from_end = mode == 1.;
-        let selected = Cell::new(0);
-        self.retry(2., || {
-            let index = if mode == 2. {
-                self.locate_last_book_entry(serial, total)?
-            } else {
-                self.locate_book_entry(serial, total, from_end)?
-            };
-            selected.set(index);
-            Ok(())
-        })?;
-        let index = selected.get();
+        let index = if mode == 2. {
+            self.locate_last_book_entry(serial, total)?
+        } else {
+            self.locate_book_entry(serial, total, from_end)?
+        };
         self.action(Op::StoreBookRows, &[])?;
         let click = [index as f64, 0.6, if from_end { -serial } else { serial }];
         let confirmed = Cell::new(false);

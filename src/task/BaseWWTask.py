@@ -12,6 +12,7 @@ import cv2
 
 from src.Labels import Labels
 from src.scene.WWScene import WWScene
+from src import text_white_color
 
 logger = Logger.get_logger(__name__)
 
@@ -44,6 +45,20 @@ WIDE_MODE_UI_SCALE = 0.75
 
 class BaseWWTask(BaseTask):
     map_zoomed = False
+
+    def calculate_color_percentage(self, color, box):
+        name = box if isinstance(box, str) else getattr(box, 'name', None)
+        if isinstance(color, dict) and color == text_white_color and name in (
+                'box_resonance', 'box_echo', 'box_liberation', 'edge_levitator'):
+            canonical = self.get_box_by_name(name)
+            if isinstance(box, str) or (box.x, box.y, box.width, box.height) == (
+                    canonical.x, canonical.y, canonical.width, canonical.height):
+                sample = read_native_combat_vision(self, 'skill_white')
+                if sample is not None and isinstance(sample.get(name), (float, int)):
+                    canonical.confidence = sample[name]
+                    self.draw_boxes(name, canonical)
+                    return sample[name]
+        return super().calculate_color_percentage(color, box)
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)

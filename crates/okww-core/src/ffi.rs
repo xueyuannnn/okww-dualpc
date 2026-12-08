@@ -15,6 +15,10 @@ use std::alloc::{alloc, dealloc, Layout};
 static EMPTY_TIMELINE: FreezeTimeline = FreezeTimeline {
     entries: Vec::new(),
 };
+#[no_mangle]
+pub extern "C" fn okww_rs_switch_evidence(sent: u64, first: u64, latest: u64) -> u8 {
+    crate::session::switch_evidence(sent, first, latest)
+}
 /// # Safety
 /// The host and numeric buffers remain live for this synchronous call; output
 /// contains three doubles and the callback catches all foreign exceptions.
@@ -1453,7 +1457,8 @@ mod tests {
         assert_eq!(std::mem::size_of::<crate::echo_detection::Prediction>(), 64);
         assert_eq!(std::mem::size_of::<crate::echo_detection::Checkpoint>(), 16);
         assert_eq!(std::mem::size_of::<crate::engine::Host>(), 16);
-        assert_eq!(std::mem::size_of::<crate::session::Host>(), 16);
+        assert_eq!(std::mem::size_of::<crate::session::Host>(), 24);
+        assert_eq!(std::mem::size_of::<crate::session::BattleObservation>(), 32);
         assert_eq!(std::mem::size_of::<crate::visionflow::Host>(), 16);
         assert_eq!(std::mem::size_of::<crate::services::Host>(), 16);
         assert_eq!(std::mem::size_of::<crate::taskflow::Host>(), 24);
