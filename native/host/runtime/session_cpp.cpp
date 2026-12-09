@@ -456,8 +456,8 @@ struct SessionRunner {
         const double start = now();
         const double iv =
             flag(SessionOp::CloudMode)
-                ? std::clamp(call(SessionOp::CloudRetargetInterval), 0.2, 2.)
-                : 0.2;
+                ? std::clamp(call(SessionOp::CloudRetargetInterval), 0.35, 2.)
+                : 0.35;
         const double timeout = getTime(Time::TargetEnemyTimeout);
         while (now() - start < timeout) {
             action(SessionOp::ClickMiddle, {iv});
@@ -619,11 +619,12 @@ struct SessionRunner {
         setCount(Count::LockStableCount, 0.);
         if (getBool(Bool::LockConfirmed)) return;
         const double winStart = getTime(Time::LockWindowStartAt);
-        if (winStart < 0. || t - winStart > 6.0) return;
+        if (winStart < 0. || t - winStart > 12.0) return;
         const double unlocked =
             call(SessionOp::GetCount, {double(int32_t(Count::UnlockStableCount))}) + 1.;
         setCount(Count::UnlockStableCount, unlocked);
-        if (unlocked < 3.) return;
+        const double requiredUnlocked = (lastAttempt < 0.) ? 2. : 3.;
+        if (unlocked < requiredUnlocked) return;
         const double iv =
             flag(SessionOp::CloudMode)
                 ? std::clamp(call(SessionOp::CloudRetargetInterval), 0.7, 2.)
