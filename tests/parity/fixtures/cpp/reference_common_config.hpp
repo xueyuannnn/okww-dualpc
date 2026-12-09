@@ -77,6 +77,10 @@ Config Config::defaults() {
                                    {"move_interval", 0.002},
                                    {"position_settle", 0.12},
                                    {"ui_click_hold", 0.12}}},
+             {"original_pc", QJsonObject{{"capture", "WGC"},
+                                         {"input", "PostMessage"},
+                                         {"recognition_width", 1920},
+                                         {"recognition_height", 1080}}},
              {"game_language", "zh_CN"}}};
 }
 Config Config::load(const QString &p) {
@@ -115,6 +119,16 @@ void Config::save(const QString &p) const {
     writeJson(p, json);
 }
 QJsonValue Config::get(const QString &path) const {
+    const bool orig = json["capture"].toObject().value("source").toString() == "desktop" &&
+                      json["capture"].toObject().value("local_backend").toString() == "DXGI" &&
+                      json["capture"].toObject().value("recognition_mode").toString() != "remote";
+    if (orig) {
+        if (path == "capture.crop") return QJsonValue();
+        if (path == "capture.output_width") return json["original_pc"].toObject().value("recognition_width").toInt(1920);
+        if (path == "capture.output_height") return json["original_pc"].toObject().value("recognition_height").toInt(1080);
+        if (path == "kmbox.position_settle") return .12;
+        if (path == "kmbox.ui_click_hold") return .12;
+    }
     QJsonValue v(json);
     for (const auto &part : path.split('.'))
         v = v.toObject().value(part);
@@ -131,6 +145,21 @@ void Config::set(const QString &path, const QJsonValue &v) {
     json[keys[0]] = sub;
 }
 void Config::validateCapture() const {
+    if (s("capture.source") == "desktop" && s("capture.local_backend") == "DXGI" &&
+        s("capture.recognition_mode") != "remote") {
+        const auto options = json["original_pc"].toObject();
+        const auto method = options["capture"].toString("WGC");
+        if (!QStringList{"WGC", "WGC_HDR", "BitBlt_RenderFull"}.contains(method))
+            fail("原版单机的截图方式无效");
+        const int width = get("capture.output_width").toInt(1920);
+        const int height = get("capture.output_height").toInt(1080);
+        if (width < 1280 || width > 8192 || height < 720 || height > 8192 ||
+            std::abs(width * 9 - height * 16) > 16)
+            fail("原版单机的识别分辨率须为 16:9，且至少 1280 × 720");
+        if (d("capture.stale_after") <= 0 || d("capture.stale_after") > 5)
+            fail("图像过期时间须大于 0 且不超过 5 秒");
+        return;
+    }
     const bool local = s("capture.source") == "desktop";
     if (!QStringList{"card", "desktop"}.contains(s("capture.source")))
         fail("请选择采集方式");
@@ -149,8 +178,8 @@ void Config::validateCapture() const {
                    n("capture.height") > 8192 || !std::isfinite(d("capture.fps")) || d("capture.fps") <= 0 ||
                    d("capture.fps") > 1000))
         fail("采集分辨率或帧率无效");
-    if (!local && s("capture.fourcc") != "NV12")
-        fail("采集卡图像格式仅支持 NV12，请重新检测设备与参数");
+    if (!local && s("capture.fourcc") != "NV12" && s("capture.fourcc") != "RGB3")
+        fail("采集卡图像格式请选择 NV12 或 RGB24");
     if (n("capture.output_width") < 1280 || n("capture.output_height") < 720 ||
         n("capture.output_width") > 8192 ||
         std::abs(d("capture.output_width") / d("capture.output_height") - 16.0 / 9) > .01)
@@ -159,6 +188,13 @@ void Config::validateCapture() const {
         fail("图像过期时间无效");
 }
 void Config::validateBox() const {
+    if (s("capture.source") == "browser") return;
+    if (s("capture.source") == "desktop" && s("capture.local_backend") == "DXGI" &&
+        s("capture.recognition_mode") != "remote") {
+        if (!QStringList{"PostMessage", "Pynput"}.contains(json["original_pc"].toObject()["input"].toString("PostMessage")))
+            fail("原版单机的输入方式无效");
+        return;
+    }
     if (!QStringList{"kmbox_net", "sendinput"}.contains(s("kmbox.protocol")))
         fail("请选择 KMBox Net 或 SendInput");
     if (s("kmbox.protocol") == "sendinput" && b("kmbox.target_enabled") &&

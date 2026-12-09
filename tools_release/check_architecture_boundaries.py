@@ -1,9 +1,9 @@
-"""Release gate for the three-language responsibility boundary.
+"""Release gate for the C++ + Python-workshop responsibility boundary.
 
-Rust  : flow, state, decisions, rotation sequencing. May pass recognition
-        parameters through the typed bridge, never process pixels.
-C++   : capture, image processing, hardware input, UI, low-level bridge.
+C++   : capture, image processing, hardware input, UI, task scheduling, state,
+        decisions, rotation sequencing, and the low-level bridge.
 Python: workshop/team scripts and user logic, through the bridge only.
+Rust  : retired (migrated to C++; no crates/ or *.rs sources permitted).
 
 Run before every build/release:
   .venv/Scripts/python.exe tools_release/check_architecture_boundaries.py
@@ -55,22 +55,13 @@ def _non_comment_lines(text):
 
 def check(root):
     violations = []
-    rust_files = sorted((root / 'crates').rglob('*.rs'))
+    crates_dir = root / 'crates'
+    rust_files = sorted(crates_dir.rglob('*.rs')) if crates_dir.exists() else []
     for path in rust_files:
         rel = path.relative_to(root).as_posix()
-        code = _non_comment_lines(_text(path))
-        for match in RUST_IMAGE_PRIMITIVES.finditer(code):
-            line = code[:match.start()].count('\n') + 1
-            violations.append(('R1', rel, line, 'Rust must not implement image primitives: ' + match.group(0)))
-        if '/rotation/' in rel:
-            for match in RUST_SECOND_CALIBRATION.finditer(code):
-                line = code[:match.start()].count('\n') + 1
-                violations.append(('R3', rel, line,
-                                   'Rust rotations must not own a second colour calibration: ' + match.group(0)))
-    for path in sorted((root / 'crates').rglob('Cargo.toml')):
-        rel = path.relative_to(root).as_posix()
-        for match in RUST_FORBIDDEN_DEPS.finditer(_text(path)):
-            violations.append(('R2', rel, 0, 'Rust must not depend on an image/input/UI crate: ' + match.group(0).strip()))
+        violations.append(('R1', rel, 0, 'Rust has been retired and migrated to C++; remove crates/*.rs'))
+    if (root / 'Cargo.toml').exists() or (crates_dir.exists() and any(crates_dir.rglob('Cargo.toml'))):
+        violations.append(('R1', 'Cargo.toml', 0, 'Rust has been retired and migrated to C++; remove Cargo.toml'))
 
     # Python workshop/character scripts reach the host only through the bridge.
     py_roots = [root / 'workshop', root / 'src/char']
@@ -117,10 +108,6 @@ def self_test():
                 path.write_text('{"auto":{},"profiles":{}}\n', encoding='utf-8')
             else:
                 path.write_text('\n'.join(anchors) + '\n', encoding='utf-8')
-        (root / 'crates/okww-core/src/rotation').mkdir(parents=True, exist_ok=True)
-        (root / 'crates/okww-core').joinpath('Cargo.toml').write_text('[package]\nname="x"\n', encoding='utf-8')
-        clean = root / 'crates/okww-core/src/rotation/clean.rs'
-        clean.write_text('fn decide() -> f64 { self.observe(15, "", "", &[168., 71., 234.]) }\n', encoding='utf-8')
         (root / 'workshop').mkdir(exist_ok=True)
         (root / 'workshop/bridge.py').write_text('from ok.util.color import color_range_to_bound\n', encoding='utf-8')
         (root / 'src/char').mkdir(parents=True, exist_ok=True)
@@ -131,20 +118,17 @@ def self_test():
         clean_violations, _ = check(root)
         cases.append(('clean tree passes', not clean_violations))
 
-        clean.write_text('fn bad() { cv::inRange(image, lower, upper, mask); }\n', encoding='utf-8')
+        (root / 'crates/okww-core/src').mkdir(parents=True, exist_ok=True)
+        (root / 'crates/okww-core/src/lib.rs').write_text('pub fn legacy() {}\n', encoding='utf-8')
         v, _ = check(root)
-        cases.append(('R1 catches Rust image primitive', any(x[0] == 'R1' for x in v)))
+        cases.append(('R1 catches retired Rust source', any(x[0] == 'R1' for x in v)))
+        (root / 'crates/okww-core/src/lib.rs').unlink()
 
-        clean.write_text('fn decide() { self.flag(6.) }\nlet rgb24 = true;\n', encoding='utf-8')
+        (root / 'Cargo.toml').write_text('[workspace]\n', encoding='utf-8')
         v, _ = check(root)
-        cases.append(('R3 catches second Rust calibration', any(x[0] == 'R3' for x in v)))
+        cases.append(('R1 catches retired Cargo manifest', any(x[0] == 'R1' for x in v)))
+        (root / 'Cargo.toml').unlink()
 
-        clean.write_text('fn decide() {}\n', encoding='utf-8')
-        (root / 'crates/okww-core/Cargo.toml').write_text('[dependencies]\nopencv = "4"\n', encoding='utf-8')
-        v, _ = check(root)
-        cases.append(('R2 catches image dependency', any(x[0] == 'R2' for x in v)))
-
-        (root / 'crates/okww-core/Cargo.toml').write_text('[package]\nname="x"\n', encoding='utf-8')
         (root / 'workshop/bridge.py').write_text('import pynput\n', encoding='utf-8')
         v, _ = check(root)
         cases.append(('R5 catches direct Python hardware', any(x[0] == 'R5' for x in v)))

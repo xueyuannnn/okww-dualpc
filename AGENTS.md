@@ -20,6 +20,7 @@
 ## Build delivery and publication
 
 - Build and validate packages locally first. After every completed build, provide the version and clickable absolute paths to the standard package, personal package and installed executable when available.
+- For every standard cumulative update build, deliver two local copies: the original unversioned archive (`OK-WW-DualPC-update-win10-11-x64.zip`, for GitHub Release upload) and a versioned copy (`OK-WW-DualPC-update-win10-11-x64-beta<N>.zip`, for local identification), and report both clickable paths.
 - After local validation, update the personal installation targeted by the desktop shortcut by default. Keep the shortcut in place, preserve the existing profile, and verify the installed version and profile before reporting delivery.
 - Wait for an explicit publication command for that build before pushing to GitHub, creating or pushing tags, uploading release assets, or publishing a release. Approval for an earlier build does not authorize publication of a later build.
 - Keep existing published versions unchanged unless the user explicitly requests a change or removal.
@@ -28,11 +29,10 @@
 
 These layers are fixed for all future versions, not just for one fix:
 
-- **Rust (`crates/`)** owns task scheduling, state, business flow, decisions and rotation sequencing. It may decide when an observation is needed, pass standard recognition parameters through the typed bridge, and act on the returned result. Holding standard range constants as call arguments is allowed; deriving or adjusting them per device is not. Rust must NOT implement pixel processing (`cv::*`, `inRange`, `cvtColor`, mask statistics), colour-space conversion, or a second colour-calibration/threshold algorithm, and must not depend on image/input/UI crates.
-- **C++ (`native/`)** owns capture, image processing, hardware input, UI and the low-level bridge. Every shared image capability has exactly one C++ implementation exposed through a typed bridge interface (`CombatHost::segmentedGauge`, `CombatHost::whiteRatio`, `CombatVision`, `character_bridge`).
+- **C++ (`native/`)** owns capture, image processing, hardware input, UI, task scheduling, state, decisions, rotation sequencing, and the low-level bridge. Every shared image capability has exactly one C++ implementation exposed through a typed interface (`CombatHost::segmentedGauge`, `CombatHost::whiteRatio`, `CombatVision`, `character_bridge`). Rust (`crates/`) has been retired and migrated completely into C++.
 - **Python (`workshop/`, `src/char/`, imported teams)** executes workshop/team scripts and user logic only. Capture and input go through the bridge, never through OS or hardware APIs directly.
 
-Adding a cross-language capability means one C++ implementation plus a typed bridge interface. Never reimplement the same low-level capability in a second language. Changes that move image processing into Rust or Python, add an image/input/UI dependency to Rust, remove a C++ central entry, or add a second colour calibration are rejected.
+Adding a cross-language capability means one C++ implementation plus a typed bridge interface. Never reimplement the same low-level capability in Python or reintroduce Rust (`crates/`). Changes that add an OS/hardware/capture API dependency to Python workshop code, remove a C++ central entry, or reintroduce `crates/*.rs` are rejected.
 
 Frozen legacy exceptions: `src/task/MouseResetTask.py` and `src/task/MultiAccountDailyTask.py` are original single-PC Python tasks that call Win32 directly. Do not add new files to this set; new code must route through C++.
 

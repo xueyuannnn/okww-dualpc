@@ -81,6 +81,7 @@ class Aemeath(BaseChar):
                     return
                 action_performed = True
             else:
+                self.click_resonance()
                 self.click()
                 action_performed = False
             if action_performed:

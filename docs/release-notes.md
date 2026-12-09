@@ -1,3 +1,23 @@
+## 0.2.0-beta.158
+
+- 修复 `session_cpp.cpp` 中 `WaitHudRestore` 在自动战斗任务下误用 15 秒超时（应为 `AutoTask ? 1.5 : 15.`）导致的 HUD 恢复长卡顿问题。
+- 修复战斗初次进入（`!Engaged -> Engaged`）未初始化 `CombatState = 2` 与 `LastEvidenceAt` 导致的瞬时丢证据退战问题。
+- 补全 `beta.156`–`beta.158` 发布说明并保留各版本独立构建归档。
+
+## 0.2.0-beta.157
+
+- 修复纯 C++ 迁移中 `targetEnemy()` 循环内漏判 `engaged &&` 导致刷 4C 靠近 Boss 仅见血条未锁定就提前进战的问题（先按中键等待锁定图标，超时后才按血条兜底）。
+- 同步修复 `bookRowSimilarity()` 角色列表单字 OCR 漏字导致的周本/4C 选本滚动卡死问题。
+
+## 0.2.0-beta.156
+
+- 修复纯 C++ 迁移后 `GaugePhoebeAnalyze` 菲比能量条参数缺失、`execWait`/`execUntil` 轮询间隔异常、`UpdatePortraits`/`SwitchHealer` 递归与 `RethrowHandled` 空指针检查。
+
+## 0.2.0-beta.155
+
+- 完成内核从 Rust 到纯 C++ 的全面迁移并移除 Rust 依赖，同时继续保持原有的 22 MB 增量包更新机制。
+- 对齐 `dualpc/` 原版 Python 识别与运行逻辑，恢复无体力登录弹窗勾选、备用体力补充、Esc 重开及中键自动锁定等行为，仅保留采集卡场景所需的夏空音律条色相容差与莫宁空中闪避去抖两项适配。
+
 ## 0.2.0-beta.144
 
 - 修复云游戏浏览器模式下 C++ 盒子状态缺少 `buttons` / `keys` / `modifiers` 导致 Python 工坊战斗脚本抛出 `KeyError: 'buttons'` 的问题。

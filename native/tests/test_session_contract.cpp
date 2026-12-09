@@ -394,6 +394,10 @@ class SessionContractTests final:public QObject {
         rust::sessionRun(method, args,
             [&](O op, const double *values, double *out, const std::exception_ptr &error) {
                 const auto [sequence, actor] = frames.at(std::min(probe.frames, int(frames.size()) - 1));
+                if (op == O::DesktopCapture || op == O::StreamedImage) {
+                    out[0] = 1.;
+                    return;
+                }
                 if (op == O::TapTargetIndex) sent.append(sequence);
                 if (op == O::SetTargetCurrent) confirmed = sequence;
                 probe.invoke(op, values, out, error);

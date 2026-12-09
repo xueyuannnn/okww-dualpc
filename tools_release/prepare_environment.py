@@ -94,7 +94,7 @@ def write_cumulative(stage: Path, environment: dict, version: str, review: Path)
     manifest = dict(version='0.2.0', channel='preview', variant='full', edition='standard',
                     release_version=version, platform=PLATFORM, package_kind='environment-update',
                     environment_id=environment['environment_id'], runtime='C++ + Python workshop',
-                    core_language='Rust', frontend='Qt6 Widgets', personal_profiles=0,
+                    core_language='C++', frontend='Qt6 Widgets', personal_profiles=0,
                     exe_sha256=digest(stage / 'OKWW-DualPC-Native-Dev.exe'), files=files)
     (stage / 'PACKAGE.json').write_text(json.dumps(manifest, indent=2), encoding='utf-8')
     archive = review / UPDATE_NAME

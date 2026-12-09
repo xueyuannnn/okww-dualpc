@@ -59,6 +59,19 @@ QJsonObject builtinEditor(const QString &member, const QString &requested) {
     for (const auto &file : {QString("character.cpp"), QString("character.hpp")})
         if (!files.contains(file))
             files.append(file);
+    static const QHash<QString, QString> modules{
+        {"characters_basic.cpp", "rotation_core_cpp.cpp"},
+        {"characters_extended.cpp", "rotation_extended_cpp.cpp"},
+        {"characters_stateful.cpp", "rotation_stateful_advanced_cpp.cpp"},
+        {"characters_advanced.cpp", "rotation_stateful_advanced_cpp.cpp"},
+        {"characters_gauges.cpp", "rotation_spectro_gauges_cpp.cpp"},
+        {"characters_forms.cpp", "rotation_extended_cpp.cpp"},
+        {"characters_spectro.cpp", "rotation_spectro_gauges_cpp.cpp"},
+        {"characters_additional.cpp", "rotation_core_cpp.cpp"},
+        {"character.cpp", "rotation_cpp_common.hpp"}};
+    for (const auto &file : {modules.value(primary), QString("combat_gauge_cpp.cpp")})
+        if (!file.isEmpty() && !files.contains(file))
+            files.append(file);
     const auto source = requested.isEmpty() ? primary : requested;
     if (!files.contains(source))
         fail("该文件不属于当前角色的内置代码");

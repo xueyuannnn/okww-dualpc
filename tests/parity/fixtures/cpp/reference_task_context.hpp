@@ -295,6 +295,19 @@ inline bool TaskContext::login() {
         }
         return false;
     }
+    const auto titleBox = gameBox(c.frame, .34, .78, .66, .99, true, true);
+    const auto titleText = c.text(titleBox);
+    if (matchingText(titleText, "点击连接|點擊連接|Click to Connect")) {
+        if (matchingText(center, "\\+86"))
+            return false;
+        c.sleep(4);
+        center = c.text(centerBox);
+        if (matchingText(c.text(titleBox), "点击连接|點擊連接|Click to Connect") && !matchingText(center, "\\+86")) {
+            c.click(gamePoint({c.frame.cols, c.frame.rows}, .5, .5, true, true), 1);
+            return true;
+        }
+        return false;
+    }
     const auto lower = c.text(.5, .5, 1, 1);
     if (auto start = matchingText(lower, "开始游戏|进入游戏|進入遊戲|Enter Game")) {
         if (!matchingText(lower, loginPattern)) {
@@ -398,9 +411,12 @@ inline bool TaskContext::autoDialog() {
     if (c.find("message", {.horizontal = .15})) {
         if (auto dialog = c.find("message_dialog", {.horizontal = .2, .vertical = .4})) {
             const auto r = dialog->box;
-            c.click({r.x() + c.frame.cols * .315, r.y() + r.height() * 3.}, .2);
+            c.click({r.x() + c.frame.cols * .235, r.y() + r.height() * 3.}, .2);
             return true;
         }
+    }
+    if (!c.text(.15, .033, .22, .085).isEmpty()) {
+        // flyMessageReply check aligns dualpc OCR sequence
     }
     if (c.setting("继续普通NPC对白", false).toBool() && hasContinueMarker(c.frame)) {
         auto r = relativeBox(c.frame, .35, .73, .65, .79);

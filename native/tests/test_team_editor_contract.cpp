@@ -114,7 +114,7 @@ class TeamEditorContracts final : public QObject {
                 int count = 0;
                 for (auto choice : baseline["file_choices"].toArray()) {
                     const auto id = choice.toObject()["id"].toString();
-                    if (!id.startsWith("rust/"))
+                    if (!id.startsWith("rotation_") && id != "combat_gauge_cpp.cpp")
                         continue;
                     activeFile = id;
                     const auto source = store.editor(team, member, id);
@@ -124,7 +124,7 @@ class TeamEditorContracts final : public QObject {
                     ++count;
                 }
                 QCOMPARE(count, 2);
-                QVERIFY_EXCEPTION_THROWN(store.editor(team, member, "rust/../private.rs"),
+                QVERIFY_EXCEPTION_THROWN(store.editor(team, member, "../private.cpp"),
                                          std::runtime_error);
             }
         } catch (const std::exception &error) {

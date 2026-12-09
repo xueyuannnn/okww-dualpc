@@ -62,8 +62,9 @@ def audit(root: Path) -> dict:
                     reviews.append(dict(path=name, line=node.lineno, feature='dict_union'))
     cmake = (root / 'native/CMakeLists.txt').read_text(encoding='utf-8-sig')
     qt = re.search(r'find_package\(Qt(\d+)\s+([\d.]+)', cmake)
-    rust = re.search(r'set\(OKWW_RUST_TARGET\s+"([^"]+)"',
-                     (root / 'native/cmake/RustCore.cmake').read_text(encoding='utf-8-sig'))
+    rust_cmake = root / 'native/cmake/RustCore.cmake'
+    rust = (re.search(r'set\(OKWW_RUST_TARGET\s+"([^"]+)"', rust_cmake.read_text(encoding='utf-8-sig'))
+            if rust_cmake.is_file() else None)
     python_requires = {}
     for name in ('pyproject.toml', 'vendor/ok-script/pyproject.toml'):
         python_requires[name] = tomllib.loads((root / name).read_text(encoding='utf-8-sig'))['project'].get('requires-python')
@@ -73,12 +74,12 @@ def audit(root: Path) -> dict:
         status='porting_required', runtime_tested_on_win7=False,
         scope='source audit only; does not inspect every transitive binary dependency',
         qt_requirement=qt.group(0) if qt else 'manual review required',
-        rust_target=rust[1] if rust else 'manual review required',
+        rust_target=rust[1] if rust else 'none (pure C++)',
         python_requires=python_requires,
         openvino_version=inference[1] if inference else 'manual review required',
         direct_optional_api_calls=calls, python_files_scanned=python_files,
         python_38_syntax_errors=syntax_errors, python_legacy_reviews=reviews,
-        required_work=['Qt legacy build', 'Rust Win7 standard library', 'Win7 inference backend',
+        required_work=['Qt legacy build', 'Win7 inference backend',
                        'Python workshop runtime', 'capture capabilities', 'separate update assets',
                        'complete-package testing on Windows 7 SP1 x64'],
     )

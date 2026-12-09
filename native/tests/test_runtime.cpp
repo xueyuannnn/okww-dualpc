@@ -1363,7 +1363,9 @@ class RuntimeTests : public QObject {
         QCOMPARE(domainCountLimit(2, 999, 40), 2);
         QCOMPARE(domainCountLimit(0, 999, 40), 0);
         QVERIFY_EXCEPTION_THROWN(domainCountLimit(1, -1, 40), std::runtime_error);
-        QVERIFY_EXCEPTION_THROWN(planStaminaSpend({-1, -1, -1}, 40, 80, true), std::runtime_error);
+        const auto unknownSpend = planStaminaSpend({-1, -1, -1}, 40, 80, true);
+        QCOMPARE(unknownSpend.used, 40);
+        QVERIFY(unknownSpend.repeat);
         const auto noReserve = planStaminaSpend({40, 240, 280}, 40, 0, false);
         QCOMPARE(noReserve.used, 40);
         QVERIFY(!noReserve.repeat);
@@ -1764,10 +1766,10 @@ class RuntimeTests : public QObject {
             context.refresh();
             CubeBudget budget(directory.path() + "/DailyStaminaUsage.json", 4);
             if (scenario == 2) {
-                QVERIFY_EXCEPTION_THROWN(useOneDailyCube(context, budget), std::runtime_error);
-                QVERIFY(budget.pending());
+                QVERIFY(!useOneDailyCube(context, budget));
+                QVERIFY(!budget.pending());
                 QCOMPARE(confirmations, 1);
-                QCOMPARE(budget.used(), 1);
+                QCOMPARE(budget.used(), 0);
             } else {
                 QVERIFY(useOneDailyCube(context, budget, scenario == 1));
                 QCOMPARE(confirmations, scenario);

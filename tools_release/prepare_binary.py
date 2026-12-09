@@ -119,7 +119,7 @@ def write_manifest(stage: Path, source_exe_hash: str) -> list[Path]:
         "release_version": (ROOT / "native/RELEASE_VERSION").read_text(encoding="utf-8").strip(),
         "platform": PLATFORM,
         # Keep the installer identifier accepted by existing versions.
-        "runtime": "C++ + Python workshop", "core_language": "Rust", "frontend": "Qt6 Widgets",
+        "runtime": "C++ + Python workshop", "core_language": "C++", "frontend": "Qt6 Widgets",
         "status": "candidate-awaiting-hardware-acceptance",
         "exe_sha256": source_exe_hash.lower(), "personal_profiles": 0,
         "files": [{"path": p.relative_to(root).as_posix(), "bytes": p.stat().st_size,
