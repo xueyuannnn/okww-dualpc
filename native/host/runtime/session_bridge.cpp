@@ -548,7 +548,8 @@ bool CombatSession::rustAccess(rust::SessionOp op, const double *a, double *out,
         return true;
     }
     case O::ClickMiddle:
-        click("middle", a[0]);
+        context_.input.click({}, 0.01, QStringLiteral("middle"));
+        context_.refresh();
         return true;
     case O::NextFrame:
         nextFrame();

@@ -449,6 +449,14 @@ struct SessionRunner {
         return getBool(Bool::HealthCache);
     }
 
+    void tryMiddleClick(double iv) const {
+        const double t = now();
+        const double last = getTime(Time::LastLockAttemptAt);
+        if (last >= 0. && t - last < iv) return;
+        action(SessionOp::ClickMiddle, {0.01});
+        setTime(Time::LastLockAttemptAt, t);
+    }
+
     bool targetEnemy() const {
         const bool engaged = getBool(Bool::Engaged);
         if (engaged && flag(SessionOp::InTeam) && flag(SessionOp::SessionHealthBar)) return true;
@@ -460,7 +468,7 @@ struct SessionRunner {
                 : 0.35;
         const double timeout = getTime(Time::TargetEnemyTimeout);
         while (now() - start < timeout) {
-            action(SessionOp::ClickMiddle, {iv});
+            tryMiddleClick(iv);
             if (flag(SessionOp::TargetLocked)) return true;
             if (engaged && flag(SessionOp::InTeam) && flag(SessionOp::SessionHealthBar)) return true;
             action(SessionOp::NextFrame);
@@ -713,7 +721,7 @@ struct SessionRunner {
         setBool(Bool::LockConfirmed, false);
         setCount(Count::LockStableCount, double(target ? 1 : 0));
         setCount(Count::UnlockStableCount, 0.);
-        setTime(Time::LastLockAttemptAt, -1.);
+        if (target) setTime(Time::LastLockAttemptAt, -1.);
         setTime(Time::LastLockAttemptSeq, -1.);
         setTime(Time::LockWindowStartAt, now());
         return true;
@@ -1139,7 +1147,7 @@ struct SessionRunner {
                 found = true;
                 break;
             }
-            if (args[2] != 0.) action(SessionOp::ClickMiddle, {0.5});
+            if (args[2] != 0.) tryMiddleClick(0.5);
             action(SessionOp::ContextSleep, {0.02});
             if (now() < until) continue;
             break;

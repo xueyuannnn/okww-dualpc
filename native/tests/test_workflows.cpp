@@ -3282,6 +3282,7 @@ class WorkflowTests : public QObject {
             QCOMPARE(middleClicks, 0);
             for (int i = 0; i < 8; ++i) {
                 s.execution.wait(.25);
+                combat.click("left", 0.05);
                 s.c.refresh();
                 QVERIFY(combat.active());
             }
