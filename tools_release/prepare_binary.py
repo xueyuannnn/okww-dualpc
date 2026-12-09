@@ -208,7 +208,7 @@ def main() -> None:
         "# OKWW双机版 · OKWW-DualPC 0.2.0 预览版\n\n"
         "系统要求：Windows 10／11 x64，不支持 Windows 7／8.x。\n\n"
         "鸣潮自动化工具，支持采集卡、DXGI、Win32 采集和 KMBox Net、SendInput 输入。"
-        "Rust 内核执行内置任务、角色和设备控制，Qt 提供界面，独立 Python 引擎运行工坊连招。\n\n"
+        "C++ 内核执行内置任务、角色和设备控制，Qt 提供界面，独立 Python 引擎运行工坊连招。\n\n"
         "解压整个目录，运行 `OKWW-DualPC-Native-Dev.exe`。"
         "配置好采集卡和盒子后点击“开始”，自动连接并运行任务；连接后可用“测试移动”检查鼠标输出。F9 暂停或取消准备。\n\n"
         "- [完整功能介绍](source/README.md)\n"

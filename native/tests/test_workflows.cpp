@@ -1,4 +1,5 @@
 #include "runtime/task.hpp"
+#include "runtime/stamina.hpp"
 #include "runtime/instance_flow.hpp"
 #include "runtime/echo_operations.hpp"
 #include "runtime/garden.hpp"
@@ -3217,6 +3218,77 @@ class WorkflowTests : public QObject {
         QVERIFY(!combat.skipCombatCheck);
         QVERIFY(!combat.inLiberation);
         QVERIFY(s.input.idle());
+    }
+    void staminaClaimDismissesGainOverlayAndFinishes() {
+        Scenes s;
+        s.clock.minimumStep = .02;
+        s.c.task = "DailyTask";
+        try {
+            s.frame("claim", {"claim_stamina_sign", "cancel_button_hcenter_vcenter"});
+            s.frame("reserve", {"gem_add_stamina"});
+            s.frame("gain", {});
+            s.frame("after", {"claim_stamina_sign", "cancel_button_hcenter_vcenter"});
+            s.words["claim"] = {s.word("100", .74, .03, .05), s.word("20/240", .84, .03, .08)};
+            s.words["reserve"] = {s.word("兑换结晶波片", .20, .17, .16), s.word("确认", .64, .70, .06)};
+            s.words["gain"] = {s.word("点击空白处继续", .44, .78, .12)};
+            s.words["after"] = {s.word("40", .74, .03, .05), s.word("80/240", .84, .03, .08)};
+            const auto singleBtn = s.templates.box("cancel_button_hcenter_vcenter", s.size);
+            bool gainDismissed = false;
+            s.action = [&](const QJsonObject &event) {
+                if (!s.leftUp(event)) return;
+                if (s.scene == "claim" && (s.pointer - singleBtn.center()).manhattanLength() < 16) {
+                    s.scene = "reserve";
+                } else if (s.scene == "reserve" && s.pointer.x() > 1000 && s.pointer.y() > 700) {
+                    s.scene = "gain";
+                } else if (s.scene == "gain" && s.pointer.y() > 750) {
+                    gainDismissed = true;
+                    s.scene = "after";
+                } else if (s.scene == "after" && (s.pointer - singleBtn.center()).manhattanLength() < 16) {
+                    s.words["after"] = {s.word("40", .74, .03, .05), s.word("20/240", .84, .03, .08)};
+                    s.frame("after", {});
+                }
+            };
+            s.show("claim");
+            const auto result = claimStamina(s.c, 60, 60, false);
+            QVERIFY(gainDismissed);
+            QCOMPARE(result.used, 60);
+        } catch (const std::exception &e) {
+            QFAIL(qPrintable(QString("%1 [scene=%2]").arg(errorText(e), s.scene)));
+        }
+    }
+    void combatRetryMiddleClickStopsAfterConfirmedLock() {
+        Scenes s;
+        s.clock.minimumStep = .02;
+        s.c.task = "FarmEchoTask";
+        s.c.streamedCapture = true;
+        s.c.desktopRecognitionMode = "remote";
+        try {
+            s.frame("combat", {"char_2_text", "char_3_text", "world_earth_icon"});
+            cv::rectangle(s.frames["combat"], {500, 220, 160, 6}, cv::Scalar(65, 70, 200), cv::FILLED);
+            int middleClicks = 0;
+            s.action = [&](const QJsonObject &event) {
+                if (event["op"] == "button" && event["name"] == "middle" && !event["down"].toBool()) {
+                    ++middleClicks;
+                    if (middleClicks == 1) {
+                        s.frame("combat", {"char_2_text", "char_3_text", "world_earth_icon", "has_target"});
+                        cv::rectangle(s.frames["combat"], {500, 220, 160, 6}, cv::Scalar(65, 70, 200), cv::FILLED);
+                    }
+                }
+            };
+            s.show("combat");
+            CombatSession combat(s.c, s.root, s.directory.path());
+            combat.targetEnemyTimeout = 0.;
+            QVERIFY(combat.active());
+            QCOMPARE(middleClicks, 0);
+            for (int i = 0; i < 8; ++i) {
+                s.execution.wait(.25);
+                s.c.refresh();
+                QVERIFY(combat.active());
+            }
+            QCOMPARE(middleClicks, 1);
+        } catch (const std::exception &e) {
+            QFAIL(qPrintable(errorText(e)));
+        }
     }
 };
 int main(int argc, char **argv) {
