@@ -124,20 +124,42 @@ double bookRowSimilarity(const BookRow &a,const BookRow &b,bool stationary) {
     if(stationary && visual>=.90)return visual;
     if(!a.title.isEmpty() && !b.title.isEmpty()) {
         const auto tokens=[](const QString &title) {
-            QSet<QString> result;
+            QStringList result;
             for(auto part:title.split('|',Qt::SkipEmptyParts)) {
                 part=normalizeNavigationText(part);
                 part.remove(QRegularExpression("[^\\p{L}\\p{N}]"));
-                if(!part.isEmpty())result.insert(part);
+                if(!part.isEmpty() && !result.contains(part))result.append(part);
             }
             return result;
         };
+        const auto similarPart=[](const QString &p,const QString &q) {
+            if(p==q)return true;
+            const int n=int(p.size()),m=int(q.size());
+            if(n<4 || m<4)return false;
+            std::vector<int> dp(size_t(m+1),0);
+            for(int i=1;i<=n;++i) {
+                int prev=0;
+                for(int j=1;j<=m;++j) {
+                    const int cur=dp[size_t(j)];
+                    dp[size_t(j)]=(p[i-1]==q[j-1])?(prev+1):std::max(dp[size_t(j)],dp[size_t(j-1)]);
+                    prev=cur;
+                }
+            }
+            return dp[size_t(m)]*4>=3*std::max(n,m);
+        };
         const auto left=tokens(a.title),right=tokens(b.title);
+        const auto allMatched=[&](const QStringList &src,const QStringList &dst) {
+            return std::all_of(src.begin(),src.end(),[&](const QString &p) {
+                return std::any_of(dst.begin(),dst.end(),[&](const QString &q) { return similarPart(p,q); });
+            });
+        };
         bool anchor=false;
-        for(const auto &part:left)if(part.size()>=3 && right.contains(part))anchor=true;
+        for(const auto &p:left)
+            if(p.size()>=3 && std::any_of(right.begin(),right.end(),[&](const QString &q) { return similarPart(p,q); }))
+                anchor=true;
         // Missing OCR lines or changed reading order are not conflicting names.
         // Two different nonempty names still veto a visual lookalike.
-        if(!anchor || !(left.contains(right) || right.contains(left)))return 0.;
+        if(!anchor || !(allMatched(left,right) || allMatched(right,left)))return 0.;
         return visual>=.86 ? visual : 0.;
     }
     return visual;

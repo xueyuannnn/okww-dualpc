@@ -881,7 +881,7 @@ double EchoFarm::rustTravel(int method) {
         }
         case rust::WorkflowOp::SetEchoCombatRequired: {
             combatOptions->required = a[0] != 0;
-            combatOptions->target = realm_ && config_["Teleport to Boss"] == "Weekly Challenge";
+            combatOptions->target = true;
             break;
         }
         case rust::WorkflowOp::EchoUseLiberation: {

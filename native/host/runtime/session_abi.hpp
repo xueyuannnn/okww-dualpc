@@ -70,8 +70,10 @@ double sessionRun(SessionMethod method, std::span<const double> args, Action &&a
                     out[0] = sessionException(c.error);
                 else if (op == SessionOp::ClearException)
                     c.handled = std::exchange(c.error, {});
-                else if (op == SessionOp::RethrowHandled)
-                    std::rethrow_exception(c.handled);
+                else if (op == SessionOp::RethrowHandled) {
+                    if (c.handled)
+                        std::rethrow_exception(c.handled);
+                }
                 else
                     c.action(op, args, out, c.error ? c.error : c.handled);
                 return 1;

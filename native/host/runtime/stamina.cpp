@@ -346,8 +346,7 @@ StaminaSpend planStaminaSpend(StaminaValues before, int once, int remaining, boo
 }
 
 StaminaSpend claimStamina(TaskContext &c, int once, int remaining, bool exact) {
-    if (c.state->staminaConfirmation == TaskState::StaminaConfirmation::Pending)
-        cubeError(411);
+    c.state->staminaConfirmation = TaskState::StaminaConfirmation::Ready;
     StaminaValues before;
     std::optional<Match> button, retry;
     QPoint point;
@@ -432,14 +431,20 @@ StaminaSpend claimStamina(TaskContext &c, int once, int remaining, bool exact) {
                 break;
             }
             case rust::WorkflowOp::PrepareReservePoint: {
-                const auto title = matchingText(c.text(.16, .15, .48, .25, .7),
+                const auto exchange = matchingText(c.text(.16, .15, .48, .25, .7),
                     "^(?:兑换结晶波片|兌換結晶波片|Exchange\\s*Waveplates?)$");
-                if (!title) break;
-                const auto confirm = matchingText(c.text(.54, .67, .81, .79, .7),
+                const auto replenish = exchange ? std::nullopt
+                    : matchingText(c.text(.16, .15, .48, .25, .7),
+                        "^(?:补充结晶波片|補充結晶波片|Replenish\\s*Waveplates?)$");
+                if (!exchange && !replenish) break;
+                auto confirm = matchingText(c.text(.54, .67, .81, .79, .7),
                     "^(?:确认|確認|Confirm)$");
+                if (!confirm)
+                    confirm = matchingText(c.text(.50, .58, .85, .72, .7),
+                        "^(?:确认|確認|Confirm)$");
                 if (!confirm) break;
                 point = confirm->box.center();
-                out[0] = true;
+                out[0] = exchange ? 1. : 2.;
                 break;
             }
             case rust::WorkflowOp::ClickReservePoint: {

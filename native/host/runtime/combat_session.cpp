@@ -642,7 +642,7 @@ rust::BattleObservation CombatSession::observeBattle(uint32_t request, const Fre
                 if (lit) result.skillHighlighted |= uint8_t(1 << index);
                 if (skill != Skill::ExtraAction)
                     cooldownSeconds[index] = vision_.cooldown(skill, hud.current, timeline ? *timeline : freezes, nowSeconds);
-                const bool cooling = cooldownSeconds[index] > 0;
+                const bool cooling = cooldownSeconds[index] > 0.2;
                 if (cooling || lit) result.skillStates[index] = signal(!cooling);
             }
         }

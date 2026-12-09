@@ -192,7 +192,7 @@ EchoPickupPrompt readEchoPickupPrompt(TaskContext &c) {
     const auto lines = c.text(region);
     if (lines.isEmpty())
         return EchoPickupPrompt::Unreadable;
-    const auto echo = matchingText(lines, "^(?:吸\\s*收(?:声骸|聲骸)?|Absorb(?:\\s+Echo)?)$");
+    const auto echo = matchingText(lines, "(?:吸\\s*收(?:声骸|聲骸)?|Absorb(?:\\s+Echo)?)");
     if (!echo)
         return EchoPickupPrompt::Absent;
     return echo->box.y() > region.y() + found->box.height() ? EchoPickupPrompt::Below : EchoPickupPrompt::Active;

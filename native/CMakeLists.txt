@@ -37,16 +37,27 @@ if(OKWW_WINDOWS7 AND NOT Qt6_VERSION VERSION_LESS 6.9)
 endif()
 enable_testing()
 include_directories("${CMAKE_CURRENT_SOURCE_DIR}/../tests/parity/fixtures/cpp")
-include(cmake/RustCore.cmake)
-add_library(okww_native STATIC platform/common.cpp platform/capture.cpp platform/capture_desktop.cpp platform/browser_cloud.cpp platform/desktop.cpp platform/controller.cpp platform/backend.cpp platform/update.cpp platform/update.hpp)
+add_library(okww_native STATIC platform/common.cpp platform/capture.cpp platform/capture_desktop.cpp platform/browser_cloud.cpp platform/desktop.cpp platform/controller.cpp platform/backend.cpp platform/update.cpp platform/update.hpp
+    platform/core_math_cpp.cpp
+    host/runtime/workflow_dispatch_cpp.cpp
+    host/runtime/workflow_nav_cpp.cpp
+    host/runtime/workflow_domain_cpp.cpp
+    host/runtime/workflow_echo_cpp.cpp
+    host/runtime/workflow_world_cpp.cpp
+    host/runtime/workflow_daily_cpp.cpp
+    host/runtime/workflow_garden_cpp.cpp
+    host/runtime/workflow_app_cpp.cpp
+    host/runtime/workflow_teams_cpp.cpp
+    host/runtime/workflow_vision_cpp.cpp
+    host/runtime/workflow_platform_cpp.cpp)
 target_include_directories(okww_native PUBLIC
     include platform ui host
     "${CMAKE_CURRENT_BINARY_DIR}/generated"
-    "${CMAKE_CURRENT_SOURCE_DIR}/../crates/okww-core/abi")
+    "${CMAKE_CURRENT_SOURCE_DIR}/abi")
 target_compile_definitions(okww_native PUBLIC UNICODE _UNICODE NOMINMAX WIN32_LEAN_AND_MEAN)
 target_compile_options(okww_native PUBLIC /utf-8 /W4 /permissive- /EHsc)
 target_link_libraries(okww_native PUBLIC Qt6::Core Qt6::Gui Qt6::Network ws2_32 winhttp ole32 oleaut32 strmiids mfplat mfreadwrite mfuuid mf windowsapp d3d11 dxgi user32 gdi32)
-target_link_libraries(okww_native PUBLIC okww_rust_core ntdll userenv bcrypt advapi32)
+target_link_libraries(okww_native PUBLIC ntdll userenv bcrypt advapi32)
 if(NOT OKWW_WINDOWS7)
     target_link_libraries(okww_native PUBLIC dwmapi)
 endif()
@@ -170,7 +181,7 @@ if(OKWW_FULL_NATIVE)
         find_package(OpenVINO REQUIRED COMPONENTS Runtime)
     endif()
     add_library(okww_runtime STATIC host/runtime/execution.cpp host/runtime/input.cpp host/runtime/vision.cpp host/runtime/ocr.cpp
-        host/runtime/profile.cpp host/runtime/task.cpp host/runtime/task_bridge.cpp host/runtime/task_text_bridge.cpp host/runtime/task_image_bridge.cpp host/runtime/engine.cpp host/runtime/combat_rules.cpp
+        host/runtime/profile.cpp host/runtime/task.cpp host/runtime/task_bridge.cpp host/runtime/task_text_bridge.cpp host/runtime/task_image_bridge.cpp host/runtime/taskflow_cpp.cpp host/runtime/engine.cpp host/runtime/engine_cpp.cpp host/runtime/runtime_bridge_cpp.cpp host/runtime/combat_gauge_cpp.cpp host/runtime/rotation_core_cpp.cpp host/runtime/rotation_extended_cpp.cpp host/runtime/rotation_spectro_gauges_cpp.cpp host/runtime/rotation_stateful_advanced_cpp.cpp host/runtime/combat_rules.cpp
         host/runtime/character.cpp host/runtime/character_bridge.cpp host/runtime/characters_basic.cpp host/runtime/characters_extended.cpp
         host/runtime/characters_stateful.cpp
         host/runtime/characters_advanced.cpp
@@ -206,8 +217,10 @@ if(OKWW_FULL_NATIVE)
         host/runtime/notification.cpp
         host/runtime/notification_desktop.cpp
         host/runtime/combat_vision.cpp
+        host/runtime/visionflow_cpp.cpp
         host/runtime/combat_session.cpp
         host/runtime/session_bridge.cpp
+        host/runtime/session_cpp.cpp
         third_party/clipper/clipper.cpp)
     target_include_directories(okww_runtime PUBLIC ${OpenCV_INCLUDE_DIRS} PRIVATE third_party/clipper)
     target_link_libraries(okww_runtime PUBLIC okww_native ${OpenCV_LIBS} advapi32 Qt6::Concurrent Qt6::Gui)

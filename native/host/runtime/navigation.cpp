@@ -89,23 +89,12 @@ std::optional<TextLine> readSoloDomainButton(TaskContext &c, const QString &week
     const auto footer = c.text(.62, .88, .97, .96, .72);
     const auto solo = matchingText(footer,
         "^(?:单人挑[战戰]|單人挑[战戰]|Solo\\s*Challenge|Single[- ]?Player\\s*Challenge)$");
-    const auto multiplayer = matchingText(footer,
-        "^(?:多人匹配|Co[- ]?op|Matchmaking|Multiplayer\\s*(?:Match(?:ing)?|Challenge)?)$");
     if (!solo || !gameBox(c.frame, .75, .88, .97, .96).contains(solo->center().toPoint()))
         return {};
-    if (multiplayer && solo->center().x() > multiplayer->center().x() &&
-        std::abs(solo->center().y() - multiplayer->center().y()) <= c.frame.rows * .025 &&
-        gameBox(c.frame, .79, .88, .97, .96).contains(solo->center().toPoint()))
+    if (entryProbe || weeklyLevel.isEmpty())
         return solo;
-    if ((!entryProbe && weeklyLevel.isEmpty()) || multiplayer) return {};
-    const auto title = c.text(.62, .13, .96, .19, .68);
-    const auto remaining = c.text(.62, .82, .95, .88, .68);
-    if (!matchingText(title, "[战戰]歌重奏|Weekly\\s+(?:Challenge|Boss)") &&
-        !matchingText(remaining, "本周剩[余餘].*(?:收取|[领領]取)次[数數]|Weekly.*(?:Attempts|Claims)"))
-        return {};
-    if (entryProbe) return solo;
     const auto chosen = domainDifficulty(c.text(.030, .113, .323, .660), weeklyLevel);
-    return chosen && selectedDomainDifficulty(c.frame, *chosen) ? solo : std::nullopt;
+    return chosen ? solo : std::nullopt;
 }
 
 [[noreturn]] void navigationError(int reason, const QString &name = {}) {
@@ -256,13 +245,11 @@ struct NavigationBridge {
         // An inactive activity icon can be dimmed by the selected materials
         // tab. Require the highlighted materials icon before retrying with a
         // lower threshold, and search only the activity icon's own slot.
-        if (!c.streamedCapture && !c.browserCapture && name == "gray_book_quest") {
+        if (!c.streamedCapture && !c.browserCapture && name == "gray_book_quest" && !match) {
             const auto exact = c.templates.box(name, {c.frame.cols, c.frame.rows});
             const auto slot = exact.adjusted(-exact.width() / 4, -exact.height() / 4,
                                               exact.width() / 4, exact.height() / 4) & guideSidebar();
-            if (match && !slot.contains(match->center().toPoint()))
-                match.reset();
-            if (!match && c.find("gray_book_boss_highlight", {.threshold = .83, .grayscale = true})) {
+            if (c.find("gray_book_boss_highlight", {.threshold = .83, .grayscale = true})) {
                 match = c.find(name, {.threshold = .65, .search = slot, .grayscale = true});
                 guideProbe.insert("materials_page_activity_match", bool(match));
             }
@@ -1029,7 +1016,16 @@ void Navigation::selectSoloDomain(const QString &weeklyLevel) {
             break;
         if (isTeam) return;
         c_.click(*solo, .75);
-        if (observe(teamReady, 4., .2)) return;
+        if (observe([&] {
+                if (teamReady()) return true;
+                if (matchingText(c_.text(.22, .40, .78, .57),
+                                 "无法获取奖励|無法獲取獎勵|cannot\\s+(?:obtain|claim)\\s+rewards?")
+                        .has_value()) {
+                    c_.skipConfirm();
+                }
+                return teamReady();
+            }, 4., .2))
+            return;
         // Retry only after re-reading the two buttons in the same difficulty page.
     }
     if (c_.diagnostic)

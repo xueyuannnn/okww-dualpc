@@ -62,7 +62,7 @@ std::array<double, 3> workflowRun(WorkflowMethod method, std::span<const double>
             }
         }};
     std::array<double, 3> out{};
-    const auto status = okww_rs_workflow_run(&host, int(method), args.data(), args.size(), out.data());
+    const int32_t status = okww_cpp_workflow_dispatch(&host, int(method), args.data(), args.size(), out.data());
     if (context.error)
         std::rethrow_exception(context.error);
     if (status != 1)

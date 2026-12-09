@@ -22,4 +22,5 @@ struct WorkflowHost {
 };
 static_assert(sizeof(WorkflowHost) == 16);
 extern "C" int32_t okww_rs_workflow_run(const WorkflowHost *, int32_t, const double *, size_t, double *);
+extern "C" int32_t okww_cpp_workflow_dispatch(const WorkflowHost *, int32_t, const double *, size_t, double *);
 } // namespace okww::rust

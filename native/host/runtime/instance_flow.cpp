@@ -244,12 +244,14 @@ void settleBossExitDialog(TaskContext &c, bool leaveCompletedDomain) {
         if (c.inTeam())
             c.key("esc", .3);
         if (!c.wait([&] {
+                if (navigation.inWorld())
+                    return true;
                 confirm = exitButton();
                 return confirm.has_value();
             }, 5., .25))
             throw NavigationFailure("战歌重奏已完成，但未识别到退出确认");
     }
-    if (!confirm)
+    if (!confirm || navigation.inWorld())
         return;
     c.click(*confirm, 1.);
     const auto retryAfter = c.execution.now() + 2.;

@@ -10,15 +10,11 @@
     <file alias="characters_forms.cpp">../host/runtime/characters_forms.cpp</file>
     <file alias="characters_spectro.cpp">../host/runtime/characters_spectro.cpp</file>
     <file alias="characters_additional.cpp">../host/runtime/characters_additional.cpp</file>
-    <file alias="rust/rotation.rs">../../crates/okww-core/src/rotation.rs</file>
-    <file alias="rust/combat.rs">../../crates/okww-core/src/combat.rs</file>
-    <file alias="rust/rotation/basic.rs">../../crates/okww-core/src/rotation/basic.rs</file>
-    <file alias="rust/rotation/extended.rs">../../crates/okww-core/src/rotation/extended.rs</file>
-    <file alias="rust/rotation/stateful.rs">../../crates/okww-core/src/rotation/stateful.rs</file>
-    <file alias="rust/rotation/advanced.rs">../../crates/okww-core/src/rotation/advanced.rs</file>
-    <file alias="rust/rotation/gauges.rs">../../crates/okww-core/src/rotation/gauges.rs</file>
-    <file alias="rust/rotation/forms.rs">../../crates/okww-core/src/rotation/forms.rs</file>
-    <file alias="rust/rotation/spectro.rs">../../crates/okww-core/src/rotation/spectro.rs</file>
-    <file alias="rust/rotation/additional.rs">../../crates/okww-core/src/rotation/additional.rs</file>
+    <file alias="rotation_cpp_common.hpp">../host/runtime/rotation_cpp_common.hpp</file>
+    <file alias="combat_gauge_cpp.cpp">../host/runtime/combat_gauge_cpp.cpp</file>
+    <file alias="rotation_core_cpp.cpp">../host/runtime/rotation_core_cpp.cpp</file>
+    <file alias="rotation_extended_cpp.cpp">../host/runtime/rotation_extended_cpp.cpp</file>
+    <file alias="rotation_spectro_gauges_cpp.cpp">../host/runtime/rotation_spectro_gauges_cpp.cpp</file>
+    <file alias="rotation_stateful_advanced_cpp.cpp">../host/runtime/rotation_stateful_advanced_cpp.cpp</file>
   </qresource>
 </RCC>

@@ -114,6 +114,47 @@ static bool enemyLevelConfirmed(const QVector<TextLine> &lines) {
 }
 int segmentedGaugeValue(const cv::Mat &image, ColorRange color, int segments, int minFrequency,
                         int maxFrequency, double minAmplitude) {
+    if (minFrequency == 0 && maxFrequency == 0) {
+        if (image.empty() || segments <= 0) return 0;
+        cv::Mat middle(1, 1, CV_8UC3,
+                       cv::Scalar((int(color.lower[0]) + int(color.upper[0])) / 2,
+                                  (int(color.lower[1]) + int(color.upper[1])) / 2,
+                                  (int(color.lower[2]) + int(color.upper[2])) / 2));
+        cv::cvtColor(middle, middle, cv::COLOR_BGR2HSV);
+        const auto ref = middle.at<cv::Vec3b>(0, 0);
+        const int refH = ref[0];
+        const int minS = std::max(20, ref[1] / 2);
+        const int minV = std::max(40, ref[2] / 2);
+        cv::Mat bgr = image.channels() == 4 ? cv::Mat() : image;
+        if (image.channels() == 4) cv::cvtColor(image, bgr, cv::COLOR_BGRA2BGR);
+        cv::Mat hsv;
+        cv::cvtColor(bgr, hsv, cv::COLOR_BGR2HSV);
+        cv::Mat mask(hsv.rows, hsv.cols, CV_8UC1, cv::Scalar(0));
+        for (int y = 0; y < hsv.rows; ++y) {
+            const auto *hrow = hsv.ptr<cv::Vec3b>(y);
+            auto *mrow = mask.ptr<uchar>(y);
+            for (int x = 0; x < hsv.cols; ++x) {
+                const int d = std::abs(int(hrow[x][0]) - refH);
+                const int hueDist = std::min(d, 180 - d);
+                if (hueDist <= 35 && hrow[x][1] >= minS && hrow[x][2] >= minV) {
+                    mrow[x] = 255;
+                }
+            }
+        }
+        const int step = std::max(1, mask.cols / segments);
+        int forte = 0;
+        for (int index = 0; index < segments; ++index) {
+            const int x0 = step * index;
+            const int w = std::min(step, mask.cols - x0);
+            if (w <= 0) break;
+            if (cv::mean(mask(cv::Rect(x0, 0, w, mask.rows)))[0] / 255.0 >= minAmplitude) {
+                forte = index + 1;
+            } else {
+                break;
+            }
+        }
+        return forte;
+    }
     cv::Mat mask;
     const std::array args{double(segments), double(minFrequency), double(maxFrequency), minAmplitude};
     return int(rust::visionRun(
@@ -730,6 +771,9 @@ TargetObservation CombatVision::targetObservation(bool allowShort, bool extended
             case rust::VisionOp::CloudMode:
                 out[0] = context_.cloudGame();
                 break;
+            case rust::VisionOp::StreamedMode:
+                out[0] = context_.streamedImage();
+                break;
             case rust::VisionOp::CloudTargetPrepare:
                 area = gameBox(context_.frame, .62, .85, .84, .95);
                 raw = best(area, {"has_target_cloud", "no_target_cloud"}, .6);
@@ -851,10 +895,10 @@ TargetObservation CombatVision::targetObservation(bool allowShort, bool extended
             }
             case rust::VisionOp::RawHasTarget: {
                 out[0] = raw->name == has;
-                if(out[0]!=0) {
-                    const auto b=raw->box;
-                    out[0]=raw->confidence>=.75 && targetRingObservation(
-                        context_.frame(cv::Rect(b.x(),b.y(),b.width(),b.height())),reference,!context_.streamedCapture,
+                if (out[0] != 0 && context_.streamedCapture) {
+                    const auto b = raw->box;
+                    out[0] = raw->confidence >= .75 && targetRingObservation(
+                        context_.frame(cv::Rect(b.x(), b.y(), b.width(), b.height())), reference, false,
                         colors.expandGoldRim).distinct();
                 }
                 break;
@@ -1200,10 +1244,6 @@ bool CombatVision::forte(Forte kind) {
 }
 double CombatVision::white(const QString &name) {
     QRect area;
-    const bool skillIcon = name == "box_resonance" || name == "box_echo" ||
-                           name == "box_liberation" || name == "edge_levitator";
-    const bool useStrict = skillIcon && (context_.nativeRgbImage() ||
-        ((context_.streamedCapture || context_.cloudGame()) && !context_.streamedImage()));
     return rust::visionRun(
         rust::VisionMethod::White, {}, [&](rust::VisionOp op, const double *a, double *out) {
             switch (op) {
@@ -1212,7 +1252,6 @@ double CombatVision::white(const QString &name) {
                 break;
             }
             case rust::VisionOp::WhiteRatio: {
-                if (a[0] < 244. && useStrict) break;
                 out[0] = colorPercentage(context_.frame, area, {a[0], a[0], a[0]}, {255, 255, 255});
                 break;
             }

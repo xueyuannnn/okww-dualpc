@@ -162,16 +162,16 @@ QJsonObject builtinEditor(const QString &member, const QString &requested) {
                 break;
             case rust::WorkflowOp::TeamEditorLoadRustChoices: {
                 static const QHash<QString, QString> modules{
-                    {"characters_basic.cpp", "rust/rotation/basic.rs"},
-                    {"characters_extended.cpp", "rust/rotation/extended.rs"},
-                    {"characters_stateful.cpp", "rust/rotation/stateful.rs"},
-                    {"characters_advanced.cpp", "rust/rotation/advanced.rs"},
-                    {"characters_gauges.cpp", "rust/rotation/gauges.rs"},
-                    {"characters_forms.cpp", "rust/rotation/forms.rs"},
-                    {"characters_spectro.cpp", "rust/rotation/spectro.rs"},
-                    {"characters_additional.cpp", "rust/rotation/additional.rs"},
-                    {"character.cpp", "rust/rotation.rs"}};
-                rustFiles = {modules.value(primary), "rust/combat.rs"};
+                    {"characters_basic.cpp", "rotation_core_cpp.cpp"},
+                    {"characters_extended.cpp", "rotation_extended_cpp.cpp"},
+                    {"characters_stateful.cpp", "rotation_stateful_advanced_cpp.cpp"},
+                    {"characters_advanced.cpp", "rotation_stateful_advanced_cpp.cpp"},
+                    {"characters_gauges.cpp", "rotation_spectro_gauges_cpp.cpp"},
+                    {"characters_forms.cpp", "rotation_extended_cpp.cpp"},
+                    {"characters_spectro.cpp", "rotation_spectro_gauges_cpp.cpp"},
+                    {"characters_additional.cpp", "rotation_core_cpp.cpp"},
+                    {"character.cpp", "rotation_cpp_common.hpp"}};
+                rustFiles = {modules.value(primary), "combat_gauge_cpp.cpp"};
                 break;
             }
             case rust::WorkflowOp::TeamEditorRustChoiceCount:
