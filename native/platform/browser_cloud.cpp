@@ -91,9 +91,30 @@ const QString installTap = QString::fromUtf8(R"JS(
     if (item.frame) item.frame.close();
     item.frame = null;
   };
+  const collectDocs = () => {
+    const docs = [document];
+    for (let i = 0; i < docs.length; ++i) {
+      let frames = [];
+      try { frames = docs[i].querySelectorAll('iframe'); } catch (_) {}
+      for (const frame of frames) {
+        try {
+          if (frame.contentDocument && !docs.includes(frame.contentDocument))
+            docs.push(frame.contentDocument);
+        } catch (_) {}
+      }
+    }
+    return docs;
+  };
+  const queryAll = selector => {
+    const out = [];
+    for (const doc of collectDocs()) {
+      try { out.push(...doc.querySelectorAll(selector)); } catch (_) {}
+    }
+    return out;
+  };
   window.__okwwReadCloudFrame = () => {
     let video = null, track = null;
-    for (const element of document.querySelectorAll('video')) {
+    for (const element of queryAll('video')) {
       const current = element.srcObject instanceof MediaStream && element.srcObject.getVideoTracks().find(live);
       if (current && element.videoWidth && area(element) > (video ? area(video) : 0)) {
         video = element;
@@ -114,7 +135,35 @@ const QString installTap = QString::fromUtf8(R"JS(
       }
     }
     if (tap && (!track || tap.track !== track || tap.ended)) { close(tap); tap = null; }
-    if (!track || typeof MediaStreamTrackProcessor !== 'function') return {state: 'page'};
+    if (!track || typeof MediaStreamTrackProcessor !== 'function') {
+      let direct = null;
+      for (const candidate of queryAll('video, canvas')) {
+        const isVideo = candidate.tagName === 'VIDEO';
+        const sw = isVideo ? candidate.videoWidth : candidate.width;
+        const sh = isVideo ? candidate.videoHeight : candidate.height;
+        if (sw < 320 || sh < 180) continue;
+        if (isVideo && candidate.readyState < 2) continue;
+        if (area(candidate) > (direct ? area(direct) : 0)) direct = candidate;
+      }
+      if (!direct) return {state: 'page'};
+      const rect = direct.getBoundingClientRect();
+      const {x, y, width, height} = rect;
+      if (width < 32 || height < 32) return {state: 'page'};
+      const sw = direct.tagName === 'VIDEO' ? direct.videoWidth : direct.width;
+      const sh = direct.tagName === 'VIDEO' ? direct.videoHeight : direct.height;
+      const scale = Math.min(1, 1920 / sw, 1080 / sh);
+      const encodedWidth = Math.max(1, Math.round(sw * scale));
+      const encodedHeight = Math.max(1, Math.round(sh * scale));
+      if (surface.width !== encodedWidth) surface.width = encodedWidth;
+      if (surface.height !== encodedHeight) surface.height = encodedHeight;
+      try {
+        ctx.drawImage(direct, 0, 0, surface.width, surface.height);
+        return {state: 'video', jpg: surface.toDataURL('image/jpeg', .88).split(',')[1],
+                x, y, width, height, clip: [rect.x, rect.y, rect.width, rect.height]};
+      } catch (_) {
+        return {state: 'page'};
+      }
+    }
     if (!tap) {
       const copy = track.clone();
       let reader;
@@ -542,7 +591,7 @@ CloudBrowser::~CloudBrowser() {
     } catch (...) {}
 }
 QImage CloudBrowser::frame() {
-    std::lock_guard lock(mutex_);
+    std::unique_lock<std::mutex> lock(mutex_);
     try {
         if (!session_) {
             auto session = std::make_unique<Session>();
@@ -554,24 +603,20 @@ QImage CloudBrowser::frame() {
         const bool videoFrame = mode == "video";
         const auto now = nowNs();
         if (!videoFrame) {
-            // Match the upstream fallback when the video pauses or is replaced.
-            // Give normal gaps room so page capture cannot slow down input.
-            if (mode == "waiting" && session_->lastVideoFrame && now - session_->lastVideoFrame < 250000000LL)
-                return {};
-            if (session_->lastPageFrame && now - session_->lastPageFrame < 120000000LL)
-                return {};
+            if (mode != "waiting") video_ = false;
+            ready_ = true;
+            return {};
         }
-        const auto bytes = videoFrame ? packet["jpg"].toString() :
-            session_->command("Page.captureScreenshot", {{"format", "png"}, {"fromSurface", true}})["data"].toString();
-        auto picture = QImage::fromData(QByteArray::fromBase64(bytes.toLatin1()), videoFrame ? "JPEG" : "PNG");
-        if (picture.isNull()) fail("网页已连接，但浏览器返回了无效画面");
-        if (videoFrame) session_->lastVideoFrame = now;
-        else session_->lastPageFrame = now;
-        video_ = videoFrame;
+        const auto bytes = packet["jpg"].toString();
+        session_->lastVideoFrame = now;
+        video_ = true;
         ready_ = true;
-        if (!video_) return picture.size() == viewport ? picture : picture.scaled(viewport);
         const QRectF rect(packet["x"].toDouble(), packet["y"].toDouble(), packet["width"].toDouble(), packet["height"].toDouble());
         const auto clip = packet["clip"].toArray();
+        lock.unlock();
+        auto picture = QImage::fromData(QByteArray::fromBase64(bytes.toLatin1()), "JPEG");
+        if (picture.isNull()) fail("网页已连接，但浏览器返回了无效画面");
+        if (!videoFrame) return picture.size() == viewport ? picture : picture.scaled(viewport);
         QImage image(viewport, QImage::Format_RGB32);
         image.fill(Qt::black);
         QPainter paint(&image);
@@ -581,6 +626,7 @@ QImage CloudBrowser::frame() {
         paint.end();
         return image;
     } catch (const std::exception &error) {
+        if (!lock.owns_lock()) lock.lock();
         ready_ = false;
         video_ = false;
         if (session_) try { session_->release(); } catch (...) {}

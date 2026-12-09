@@ -1163,12 +1163,15 @@ void Capture::runBrowser() {
                     int(pixels.bytesPerLine()), PixelFormat::BGR24, false, nowNs());
             desktopRecovery({});
             delivered = true;
-        } else if (!delivered && nowNs() > startupDeadline) {
+        } else if (!delivered && !browser_->ready() && nowNs() > startupDeadline) {
             fail("网页云游戏连接超时：" + startupReason +
                  "。请先点击“打开云游戏浏览器”并登录；若专用窗口仍无法连接，关闭该专用窗口后再打开，登录状态会保留。");
         }
-        if (image.isNull() && !browser_->ready()) std::this_thread::sleep_for(std::chrono::milliseconds(125));
-        else std::this_thread::sleep_until(std::chrono::steady_clock::time_point(std::chrono::nanoseconds(started + 33333333LL)));
+        if (image.isNull() && (!browser_->ready() || !browser_->video()))
+            std::this_thread::sleep_for(std::chrono::milliseconds(125));
+        else
+            std::this_thread::sleep_until(std::chrono::steady_clock::time_point(
+                std::chrono::nanoseconds(std::max(started + 33333333LL, nowNs() + 5000000LL))));
     }
 }
 
