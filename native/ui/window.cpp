@@ -637,6 +637,33 @@ QWidget *Window::devicePage() {
         parameters->addLayout(column, 1);
     }
     cap->addLayout(parameters);
+    const int hwThreads = std::max(1, QThread::idealThreadCount());
+    const int maxOcrThreads = std::clamp(hwThreads, 1, 16);
+    auto makeOcrThreadsBox = [&](const char *objectName, const char *configKey, int fallback) {
+        auto box = new classic::ComboBox;
+        box->setObjectName(objectName);
+        const int cappedFallback = std::min(fallback, maxOcrThreads);
+        for (int n : {1, 2, 3, 4, 6, 8, 12, 16}) {
+            if (n <= maxOcrThreads) box->addItem(QString("%1 线程").arg(n), n);
+        }
+        if (box->count() == 0) box->addItem("1 线程", 1);
+        const auto raw = deviceDraftConfig_.get(configKey);
+        const int saved = std::clamp(
+            raw.isDouble() && raw.toInt(0) > 0 ? raw.toInt(cappedFallback) : cappedFallback,
+            1, maxOcrThreads);
+        int idx = box->findData(saved);
+        if (idx < 0) {
+            box->addItem(QString("%1 线程").arg(saved), saved);
+            idx = box->findData(saved);
+        }
+        box->setCurrentIndex(std::max(0, idx));
+        box->setToolTip(QString("检测到本机 CPU 共 %1 个逻辑核心，上限已自动限制为 %2 线程。").arg(hwThreads).arg(maxOcrThreads));
+        return box;
+    };
+    auto cardOcrRow = new QFormLayout;
+    ocrThreadsCard_ = makeOcrThreadsBox("ocrThreadsCard", "capture.ocr_threads_card", 4);
+    cardOcrRow->addRow("文字识别线程", ocrThreadsCard_);
+    cap->addLayout(cardOcrRow);
     auto note = new QLabel("按所选格式显示驱动支持的分辨率和帧率。RGB24 使用独立的战斗颜色识别配置。");
     note->setWordWrap(true);
     cap->addWidget(note);
@@ -670,6 +697,8 @@ QWidget *Window::devicePage() {
     dxgiRefresh_->setObjectName("dxgiRefreshRate");
     dxgiRefresh_->setProperty("caption",true);
     dxgiForm->addRow("采集帧率",dxgiCaptureFps_);
+    ocrThreadsDxgiRemote_ = makeOcrThreadsBox("ocrThreadsDxgiRemote", "capture.ocr_threads_dxgi_remote", 4);
+    dxgiForm->addRow("文字识别线程", ocrThreadsDxgiRemote_);
     dxgiForm->addRow(dxgiRefresh_);
     captureForms_->addWidget(dxgiPanel);
     auto cloudPanel = new QWidget;
@@ -688,6 +717,8 @@ QWidget *Window::devicePage() {
     openCloudBrowser_->setObjectName("openBrowserCloud");
     cloudActions->addWidget(openCloudBrowser_);
     cloudBrowserRow->addRow("云游戏浏览器", cloudActions);
+    ocrThreadsBrowser_ = makeOcrThreadsBox("ocrThreadsBrowser", "capture.ocr_threads_browser", 2);
+    cloudBrowserRow->addRow("文字识别线程", ocrThreadsBrowser_);
     cloudLayout->addLayout(cloudBrowserRow);
     auto cloudHint = new QLabel("先打开云游戏浏览器并登录，再点右上角“开始”。开始只连接现有专用窗口；登录状态会保留。");
     cloudHint->setWordWrap(true);
@@ -711,6 +742,8 @@ QWidget *Window::devicePage() {
     originalResolution_->setCurrentIndex(std::max(0, originalResolution_->findData(QSize(
         deviceDraftConfig_.n("original_pc.recognition_width"), deviceDraftConfig_.n("original_pc.recognition_height")))));
     originalForm->addRow("任务识别分辨率", originalResolution_);
+    ocrThreadsOriginal_ = makeOcrThreadsBox("ocrThreadsOriginal", "capture.ocr_threads_original", 2);
+    originalForm->addRow("文字识别线程", ocrThreadsOriginal_);
     auto originalCaptureHint = new QLabel("自动定位鸣潮窗口。游戏画面保持 16:9，建议使用 720p 或更高分辨率。HDR 方式适用于 Windows 自动 HDR。");
     originalCaptureHint->setWordWrap(true);
     originalForm->addRow(originalCaptureHint);
@@ -1332,6 +1365,18 @@ Config Window::deviceConfiguration(bool requireSelection) const {
     current.set("original_pc.recognition_height", originalSize.height());
     current.set("capture.recognition_mode", source == "DXGI_REMOTE" ? "remote" : "local");
     current.set("kmbox.dry_run", false);
+    const int maxOcrThreads = std::clamp(std::max(1, QThread::idealThreadCount()), 1, 16);
+    auto saveOcrThreads = [&](const char *key, QComboBox *box, int fallback) {
+        const int val = box->currentData().toInt();
+        const int cappedFallback = std::min(fallback, maxOcrThreads);
+        if (val != cappedFallback || current.get(key).isDouble()) {
+            current.set(key, val);
+        }
+    };
+    saveOcrThreads("capture.ocr_threads_card", ocrThreadsCard_, 4);
+    saveOcrThreads("capture.ocr_threads_dxgi_remote", ocrThreadsDxgiRemote_, 4);
+    saveOcrThreads("capture.ocr_threads_browser", ocrThreadsBrowser_, 2);
+    saveOcrThreads("capture.ocr_threads_original", ocrThreadsOriginal_, 2);
     current.set("capture.source", cloud ? "browser" : local ? "desktop" : "card");
     if (cloud || !current.s("capture.cloud_browser").isEmpty())
         current.set("capture.cloud_browser", cloudBrowser_->currentData().toString());

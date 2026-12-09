@@ -620,9 +620,14 @@ void Engine::preloadModels() {
                     case rust::EngineOp::FallbackModelPath:
                         models = root_ + "/.venv/Lib/site-packages/onnxocr/models/ppocrv5";
                         break;
-                    case rust::EngineOp::CreateOcr:
-                        ocr_ = std::make_unique<Ocr>(models);
+                    case rust::EngineOp::CreateOcr: {
+                        ocrModelsDir_ = models;
+                        const int initThreads = QFile::exists(data_ + "/dualpc.json")
+                                                    ? Config::load(data_ + "/dualpc.json").ocrThreads()
+                                                    : 2;
+                        ocr_ = std::make_unique<Ocr>(models, initThreads);
                         break;
+                    }
                     case rust::EngineOp::CreateEcho:
                         echo_ = std::make_unique<EchoDetector>(root_ + "/assets/echo_model/echo.onnx");
                         break;
@@ -921,6 +926,11 @@ void Engine::run(QString selected, uint64_t epoch, QJsonObject options) {
                 log("识别遇到内存不足：已释放 64 MiB 应急缓冲，仅重试本次识别，不重发输入指令。");
             });
         };
+        const int wantThreads = config.ocrThreads();
+        if (ocr_ && ocr_->threads() != wantThreads && !ocrModelsDir_.isEmpty()) {
+            ocr_ = std::make_unique<Ocr>(ocrModelsDir_, wantThreads);
+            log(QString("已按当前采集模式切换文字识别线程数：%1").arg(wantThreads));
+        }
         TaskContext context(
             execution, input, activeTemplates, profile_,
             [&] {

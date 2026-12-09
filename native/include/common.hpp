@@ -56,6 +56,7 @@ struct Config {
 #endif
     }
     bool localInput() const { return originalLocal() || s("kmbox.protocol") == "sendinput" || browserCloud(); }
+    int ocrThreads() const;
     void set(const QString &path, const QJsonValue &value);
     void normalizeBox();
     void validateCapture() const;

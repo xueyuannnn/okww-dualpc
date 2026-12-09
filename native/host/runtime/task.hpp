@@ -30,6 +30,13 @@ class TaskContext {
     cv::Size remotePartySize_;
     PartyHud remoteParty_;
     int knownRemotePartySize_ = 0;
+    struct OcrCacheEntry {
+        QRect area;
+        double threshold = 0;
+        QVector<TextLine> lines;
+    };
+    uint64_t ocrCacheVersion_ = UINT64_MAX;
+    QVector<OcrCacheEntry> ocrCache_;
     double lastRemotePartySeen_ = -1;
     void publishWorkflow();
     std::array<double, 3> rustRun(int method, std::initializer_list<double> args = {},

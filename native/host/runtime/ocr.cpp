@@ -169,11 +169,13 @@ struct Ocr::Impl {
     inference::InferRequest detRequest, recRequest, clsRequest;
     QStringList alphabet;
     QString models;
+    int threads = 2;
     std::mutex mutex;
     static void infer(inference::InferRequest &request, const std::function<void()> &checkpoint) {
         inferWithCheckpoint(request, checkpoint, "OCR ");
     }
-    explicit Impl(const QString &path) : models(path) {
+    explicit Impl(const QString &path, int inferThreads)
+        : models(path), threads(std::clamp(inferThreads, 1, 16)) {
         const bool version6 = QFile::exists(path + "/ppocrv6_dict.txt");
         if (version6) {
             const auto manifest = readJson(path + "/manifest.json");
@@ -251,7 +253,7 @@ struct Ocr::Impl {
                     fail("OCR 模型不存在：" + path);
                     break;
                 case rust::WorkflowOp::OcrCompileModel:
-                    model = core.compile_model(path.toStdString(), "CPU", inference::inference_num_threads(2));
+                    model = core.compile_model(path.toStdString(), "CPU", inference::inference_num_threads(threads));
                     break;
                 default:
                     fail("Rust OCR 模型宿主无效");
@@ -564,8 +566,9 @@ struct Ocr::Impl {
         return results;
     }
 };
-Ocr::Ocr(const QString &directory) : impl_(std::make_unique<Impl>(directory)) {}
+Ocr::Ocr(const QString &directory, int threads) : impl_(std::make_unique<Impl>(directory, threads)) {}
 Ocr::~Ocr() = default;
+int Ocr::threads() const { return impl_->threads; }
 QVector<TextLine> Ocr::read(const cv::Mat &image, std::optional<QRect> area, double threshold, bool detection,
                             bool angle, const std::function<void()> &checkpoint) {
 

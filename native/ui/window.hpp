@@ -248,6 +248,8 @@ class Window final : public QMainWindow {
     QComboBox *captureSource_ = nullptr, *localCaptureTarget_ = nullptr,
               *dxgiMonitor_ = nullptr, *dxgiCaptureFps_ = nullptr, *localInputTarget_ = nullptr;
     QComboBox *originalCapture_ = nullptr, *originalInput_ = nullptr, *originalResolution_ = nullptr;
+    QComboBox *ocrThreadsCard_ = nullptr, *ocrThreadsDxgiRemote_ = nullptr,
+              *ocrThreadsBrowser_ = nullptr, *ocrThreadsOriginal_ = nullptr;
     QLabel *dxgiRefresh_ = nullptr;
     void scanDesktopTargets();
     QHash<QString, QWidget *> settings_;

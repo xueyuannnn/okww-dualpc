@@ -77,7 +77,33 @@ QVector<TextLine> TaskContext::text(QRect area, double threshold) {
             break;
         }
         case rust::TaskOp::ReadTextSdk: {
-            result = textReader_(frame, area, threshold);
+            if (frameVersion != 0 && !frame.empty()) {
+                if (ocrCacheVersion_ != frameVersion) {
+                    ocrCacheVersion_ = frameVersion;
+                    ocrCache_.clear();
+                } else {
+                    for (const auto &entry : ocrCache_) {
+                        if (entry.area == area && std::abs(entry.threshold - threshold) < 1e-6) {
+                            result = entry.lines;
+                            break;
+                        }
+                    }
+                    if (!result.isEmpty()) break;
+                    // Also check empty hit so repeated misses on the same frame are cached.
+                    bool hit = false;
+                    for (const auto &entry : ocrCache_) {
+                        if (entry.area == area && std::abs(entry.threshold - threshold) < 1e-6) {
+                            hit = true;
+                            break;
+                        }
+                    }
+                    if (hit) break;
+                }
+                result = textReader_(frame, area, threshold);
+                if (ocrCache_.size() < 16) ocrCache_.push_back({area, threshold, result});
+            } else {
+                result = textReader_(frame, area, threshold);
+            }
             break;
         }
         default:

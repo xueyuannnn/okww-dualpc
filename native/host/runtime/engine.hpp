@@ -33,6 +33,7 @@ class Engine final : public QObject {
     std::atomic<uint64_t> generation_{0};
     std::unique_ptr<Templates> templates_;
     std::unique_ptr<Ocr> ocr_;
+    QString ocrModelsDir_;
     std::unique_ptr<EchoDetector> echo_;
     std::shared_ptr<TaskState> taskState_ = std::make_shared<TaskState>();
     QJsonArray scripts_;

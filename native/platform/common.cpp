@@ -379,6 +379,22 @@ QJsonValue Config::get(const QString &path) const {
     sdk.run(rust::WorkflowMethod::CommonConfigGet);
     return sdk.value;
 }
+int Config::ocrThreads() const {
+    const unsigned hw = std::thread::hardware_concurrency();
+    const int maxThreads = hw > 0 ? std::clamp(int(hw), 1, 16) : 16;
+    const auto readThreads = [&](const char *path, int fallback) {
+        const auto v = get(path);
+        const int n = v.isDouble() ? v.toInt(fallback) : fallback;
+        return std::clamp(n > 0 ? n : fallback, 1, maxThreads);
+    };
+    if (browserCloud()) return readThreads("capture.ocr_threads_browser", std::min(2, maxThreads));
+    if (s("capture.source") == "desktop") {
+        if (s("capture.recognition_mode") == "remote")
+            return readThreads("capture.ocr_threads_dxgi_remote", std::min(4, maxThreads));
+        return readThreads("capture.ocr_threads_original", std::min(2, maxThreads));
+    }
+    return readThreads("capture.ocr_threads_card", std::min(4, maxThreads));
+}
 void Config::set(const QString &path, const QJsonValue &v) {
     CommonConfigSdk sdk{*this, this, &path};
     sdk.value = v;

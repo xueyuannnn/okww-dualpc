@@ -18,8 +18,9 @@ class Ocr {
     std::unique_ptr<Impl> impl_;
 
   public:
-    explicit Ocr(const QString &modelDirectory);
+    explicit Ocr(const QString &modelDirectory, int threads = 2);
     ~Ocr();
+    int threads() const;
     QVector<TextLine> read(const cv::Mat &image, std::optional<QRect> area = {}, double threshold = .5,
                            bool detection = true, bool angleClassification = false,
                            const std::function<void()> &checkpoint = {});
