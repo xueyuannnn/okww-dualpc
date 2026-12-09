@@ -46,15 +46,16 @@ void Window::refreshPreviewRecognition() {
         const QStringList combat{"当前角色", "队伍人数", "锁定目标", "敌人血条", "协奏", "共鸣技能 · E",
                                   "声骸技能 · Q", "共鸣解放 · R", "额外动作"};
         const QStringList task{"每日活跃度", "每日体力进度", "当前体力", "备用体力", "目标副本"};
-        const auto append = [&](const QStringList &names, i64 expiry) {
+        const auto append = [&](const QStringList &names, i64 expiry, bool requireRunning) {
             for (const auto &name : names) {
                 const auto reading = previewRecognitionValues_.value(name);
-                const bool fresh = automation_ && !reading.first.isEmpty() && now - reading.second < expiry;
+                const bool fresh = (!requireRunning || automation_) && !reading.first.isEmpty() &&
+                                   now - reading.second < expiry;
                 lines.append(name + "  " + (fresh ? reading.first.left(32) : QStringLiteral("未识别")));
             }
         };
-        append(combat, 3'000'000'000LL);
-        append(task, 15'000'000'000LL);
+        append(combat, 3'000'000'000LL, true);
+        append(task, 15'000'000'000LL, false);
     }
     const auto text = lines.join('\n');
     for (auto *view : {preview_, floatingPreview_})

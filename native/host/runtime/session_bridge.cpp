@@ -502,9 +502,15 @@ bool CombatSession::rustAccess(rust::SessionOp op, const double *a, double *out,
                  vision_.shiftedHealthBar();
         return true;
     }
-    case O::SessionHealthBar:
-        out[0] = healthBar();
+    case O::SessionHealthBar: {
+        const bool found = healthBar();
+        out[0] = found;
+        if (context_.recognitionMonitorEnabled && context_.recognitionMonitorEnabled()) {
+            context_.recognitionSample(
+                {{"敌人血条", found ? QStringLiteral("已识别") : QString{}}});
+        }
         return true;
+    }
     case O::CloudMode:
         out[0] = context_.cloudGame();
         return true;
@@ -532,9 +538,15 @@ bool CombatSession::rustAccess(rust::SessionOp op, const double *a, double *out,
     case O::CloudRetargetInterval:
         out[0] = context_.profile.value("Cloud Game", "Retarget Interval", .8).toDouble();
         return true;
-    case O::TargetLocked:
-        out[0] = targetLocked();
+    case O::TargetLocked: {
+        const bool locked = targetLocked();
+        out[0] = locked;
+        if (context_.recognitionMonitorEnabled && context_.recognitionMonitorEnabled()) {
+            context_.recognitionSample(
+                {{"锁定目标", locked ? QStringLiteral("已锁定") : QString{}}});
+        }
         return true;
+    }
     case O::ClickMiddle:
         click("middle", a[0]);
         return true;
@@ -550,9 +562,20 @@ bool CombatSession::rustAccess(rust::SessionOp op, const double *a, double *out,
     case O::DeathDialog:
         out[0] = vision_.deathDialog();
         return true;
-    case O::HudVisible:
-        out[0] = vision_.party().visible;
+    case O::HudVisible: {
+        const auto hud = vision_.party();
+        out[0] = hud.visible;
+        if (context_.recognitionMonitorEnabled && context_.recognitionMonitorEnabled()) {
+            QString cur = hud.visible && hud.current >= 0 && hud.current < int(party_.size())
+                              ? party_[size_t(hud.current)]->state.name
+                              : QString{};
+            if (cur == "unknown") cur.clear();
+            context_.recognitionSample(
+                {{"当前角色", cur},
+                 {"队伍人数", hud.visible ? QString::number(hud.size) : QString{}}});
+        }
         return true;
+    }
     case O::ChallengeResult: {
         const auto result = vision_.challengeResult();
         if (result && combatScope_ && echoFinishAssist())

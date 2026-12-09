@@ -164,6 +164,9 @@ void nestFight(const WorkflowRunner &r) {
             }
             return;
         }
+        if (!r.flag(Op::CaptureOnly) && nestWaitCombat(r, 1.)) {
+            continue;
+        }
         const bool early = r.flag(Op::CaptureOnly) &&
                            (r.flag(Op::Captured) || r.waitFor([&] { return capturedNotice(r); }, 3.));
         if (!early) {
@@ -172,6 +175,9 @@ void nestFight(const WorkflowRunner &r) {
             if (needFind && !dropped) {
                 dropped = r.flag(Op::NestFindEcho, {30.});
                 if (!dropped && !team) {
+                    if (r.flag(Op::CombatActive)) {
+                        continue;
+                    }
                     const double tab = r.scalar(Op::NestTargetTab);
                     if (tab >= 0.) {
                         r.action(Op::NavPrepareBook, {30.});

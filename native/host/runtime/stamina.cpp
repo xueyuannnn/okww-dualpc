@@ -389,6 +389,16 @@ StaminaSpend claimStamina(TaskContext &c, int once, int remaining, bool exact) {
             }
             case rust::WorkflowOp::ReadBeforeStamina: {
                 before = readStamina(c);
+                if (before.current < 0) {
+                    const auto prompt = matchingText(
+                        c.text(.35, .72, .68, .86, .65),
+                        "(?:点击空白处继续|點擊空白處繼續|Click\\s+anywhere\\s+to\\s+continue)");
+                    if (prompt) {
+                        c.clickRelative(.5, .78, .3);
+                        c.refresh();
+                        before = readStamina(c);
+                    }
+                }
                 out[0] = before.current;
                 out[1] = before.reserve;
                 out[2] = before.total;
@@ -436,7 +446,16 @@ StaminaSpend claimStamina(TaskContext &c, int once, int remaining, bool exact) {
                 const auto replenish = exchange ? std::nullopt
                     : matchingText(c.text(.16, .15, .48, .25, .7),
                         "^(?:补充结晶波片|補充結晶波片|Replenish\\s*Waveplates?)$");
-                if (!exchange && !replenish) break;
+                if (!exchange && !replenish) {
+                    const auto prompt = matchingText(
+                        c.text(.35, .72, .68, .86, .65),
+                        "(?:点击空白处继续|點擊空白處繼續|Click\\s+anywhere\\s+to\\s+continue)");
+                    if (prompt) {
+                        c.clickRelative(.5, .78, .3);
+                        c.refresh();
+                    }
+                    break;
+                }
                 auto confirm = matchingText(c.text(.54, .67, .81, .79, .7),
                     "^(?:确认|確認|Confirm)$");
                 if (!confirm)
@@ -874,6 +893,16 @@ bool useOneDailyCube(TaskContext &c, CubeBudget &budget, bool consume) {
                    }
                    case rust::WorkflowOp::ReadAfterStamina: {
                        after = readStamina(c);
+                       if (after.current < 0) {
+                           const auto prompt = matchingText(
+                               c.text(.35, .72, .68, .86, .65),
+                               "(?:点击空白处继续|點擊空白處繼續|Click\\s+anywhere\\s+to\\s+continue)");
+                           if (prompt) {
+                               c.clickRelative(.5, .78, .3);
+                               c.refresh();
+                               after = readStamina(c);
+                           }
+                       }
                        out[0] = after.current;
                        out[1] = after.reserve;
                        out[2] = after.total;

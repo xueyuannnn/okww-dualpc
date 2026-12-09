@@ -2195,8 +2195,10 @@ void Window::handleEngineMessage(const QJsonObject &o) {
             refreshTaskInfo();
         }
     } else if (event == "recognition_sample") {
-        if (!previewRecognition_ || !automation_ ||
-            (!currentTask_.isEmpty() && o["task"].toString() != currentTask_)) return;
+        if (!previewRecognition_ ||
+            (!currentTask_.isEmpty() && !o["task"].toString().isEmpty() &&
+             o["task"].toString() != currentTask_))
+            return;
         const auto readings = o["data"].toObject();
         const auto stamp = nowNs();
         for (auto it = readings.constBegin(); it != readings.constEnd(); ++it)
@@ -2212,7 +2214,7 @@ void Window::handleEngineMessage(const QJsonObject &o) {
         auto s = o["data"].toObject();
         automation_ = !s["paused"].toBool(true);
         const auto task = s["current"].toString();
-        if (!automation_ || task != currentTask_) previewRecognitionValues_.clear();
+        if (task != currentTask_) previewRecognitionValues_.clear();
         currentTask_ = task;
         refreshTaskActions();
         updateStartControl();
