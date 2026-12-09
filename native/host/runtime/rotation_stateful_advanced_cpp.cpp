@@ -813,6 +813,7 @@ void RotationRunner::othersPerform(int32_t kind) const {
             } else {
                 stRes(true, 0.);
                 click(false, -1.);
+                sleep(0.05, true);
             }
             if (acted) {
                 if (sfLong(1)) start = now();
@@ -1436,7 +1437,10 @@ void RotationRunner::advancedPerform(int32_t kind) const {
                 linUnderIntro();
             }
         }
-        if (skillAvailable(skill::kLiberation)) aLib(false, 0.1);
+        if (skillAvailable(skill::kLiberation) ||
+            !truth(Op::HasCd, {skill::kLiberation, -1.})) {
+            aLib(false, 0.6);
+        }
         aSw();
         break;
     }

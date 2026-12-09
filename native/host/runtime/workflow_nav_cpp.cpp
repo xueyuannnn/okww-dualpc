@@ -246,7 +246,7 @@ void selectMonster(const WorkflowRunner &r, double maxPages) {
     r.action(WorkflowOp::Key, {4., 0.});
     r.action(WorkflowOp::ClickRelative, {0.354, 0.137, 0.5});
     r.action(WorkflowOp::Scroll, {80., 0.25, 0.5});
-    r.action(WorkflowOp::Sleep, {0.6});
+    r.action(WorkflowOp::Sleep, {0.35});
     r.action(WorkflowOp::BuildExpectedName);
     int32_t repeated = 0;
     for (int32_t page = 0; page < int32_t(maxPages); ++page) {
@@ -267,8 +267,8 @@ void selectMonster(const WorkflowRunner &r, double maxPages) {
                        : 0;
         if (repeated >= 2) break;
         r.action(WorkflowOp::StoreFingerprint);
-        r.action(WorkflowOp::Scroll, {-4., 0.25, 0.65});
-        r.action(WorkflowOp::Sleep, {0.45});
+        r.action(WorkflowOp::Scroll, {-4., 0.15, 0.65});
+        r.action(WorkflowOp::Sleep, {0.25});
     }
     r.fail(7.);
 }

@@ -361,10 +361,16 @@ void Input::move(QPointF point) {
     rustInput(int(rust::WorkflowMethod::InputMove), {}, std::move(r));
 }
 void Input::click(std::optional<QPointF> point, double seconds, QString button) {
+    const bool hasPoint = point.has_value();
+    const bool resetToTopLeft = hasPoint && button != "middle";
     RustRequest r;
     r.point = point;
     r.key = std::move(button);
     rustInput(int(rust::WorkflowMethod::InputClick), {seconds}, std::move(r));
+    if (resetToTopLeft) {
+        execution_.wait(0.2);
+        move(QPointF(2., 2.));
+    }
 }
 void Input::taskClick(QPointF point, const QString &gameEntryWindow) {
     QScopedValueRollback scope(gameEntryWindow_, gameEntryWindow);

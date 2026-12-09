@@ -760,7 +760,7 @@ void dailyRun(const WorkflowRunner &r, bool enhanced) {
 
 std::array<double, 3> claimStamina(const WorkflowRunner &r, double once, double remaining,
                                    bool exact) {
-    r.action(Op::Sleep, {1.});
+    r.action(Op::Sleep, {0.35});
     const auto before = r.call(Op::ReadBeforeStamina);
     const bool twice = !r.flag(Op::SingleRewardMode);
     const auto plan = r.call(Op::PlanStaminaClaim,

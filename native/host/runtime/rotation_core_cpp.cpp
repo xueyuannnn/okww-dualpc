@@ -198,8 +198,9 @@ std::array<double, 3> RotationRunner::resonance(const double *o) const {
             action(Op::CheckCombat);
             const double tNow = now();
             if (!skillAvailable(skill::kResonance) && (!animation || tNow - start > minimum)) break;
-            if (o[4] == 0. && !animation && clicked && tNow - clickTime >= 2.) break;
-            if (tNow - lastClick > 0.1) {
+            if (o[4] == 0. && !animation && clicked && tNow - clickTime >= 0.8) break;
+            const double clickInterval = (!animation && clicked) ? 0.35 : 0.1;
+            if (tNow - lastClick > clickInterval) {
                 if (sendClick && lastWasSkill) {
                     click(false, -1.);
                     lastWasSkill = false;

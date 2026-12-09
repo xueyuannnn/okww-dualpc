@@ -90,9 +90,9 @@ void domainNext(const WorkflowRunner &r, double kind) {
 
 void domainLeave(const WorkflowRunner &r, double kind) {
     if (kind == 0.) {
-        r.action(WorkflowOp::ClickDomainAnchor, {1., 2.});
+        r.action(WorkflowOp::ClickDomainAnchor, {1., 0.8});
     } else {
-        r.action(WorkflowOp::ClickRelative, {0.42, 0.84, 2.});
+        r.action(WorkflowOp::ClickRelative, {0.42, 0.84, 0.8});
     }
     r.action(WorkflowOp::NavEnsureMain, {120.});
 }
@@ -156,7 +156,7 @@ void domainFarm(const WorkflowRunner &r, double kind, int32_t mustUse, bool exac
                 }
                 r.action(WorkflowOp::CombatFarmRound,
                          {double(kind == 0. ? 1 : 0), double(entryAtHeal ? 1 : 0)});
-                if (kind != 0.) r.action(WorkflowOp::Sleep, {3.});
+                if (kind != 0.) r.action(WorkflowOp::Sleep, {1.2});
                 try {
                     r.action(WorkflowOp::WalkToTreasure);
                 } catch (const HostError &) {
@@ -171,7 +171,7 @@ void domainFarm(const WorkflowRunner &r, double kind, int32_t mustUse, bool exac
                 }
                 r.action(WorkflowOp::FarmPick, {0.});
                 if (kind == 0.) {
-                    r.action(WorkflowOp::Sleep, {2.});
+                    r.waitFor([&] { return r.flag(WorkflowOp::ClaimSign); }, 2.);
                     if (!r.flag(WorkflowOp::ClaimSign)) {
                         r.action(WorkflowOp::Key, {0., 1.});
                         r.action(WorkflowOp::NavConfirm, {0.});
@@ -193,7 +193,7 @@ void domainFarm(const WorkflowRunner &r, double kind, int32_t mustUse, bool exac
                 if (r.flag(WorkflowOp::HasInfo)) r.action(WorkflowOp::FarmSpentInfo, {double(used)});
                 r.action(WorkflowOp::FarmProgress,
                          {kind, double(used), double(target), double(completed)});
-                r.action(WorkflowOp::Sleep, {4.});
+                r.action(WorkflowOp::Sleep, {1.5});
                 if (spend[1] == 0.) {
                     domainLeave(r, kind);
                     r.action(WorkflowOp::StoreFarmResult,
