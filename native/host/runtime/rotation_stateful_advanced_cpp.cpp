@@ -259,6 +259,7 @@ void RotationRunner::statefulPerform(int32_t kind) const {
             }
             stEcho(1.);
             double start = now();
+        double lastNormalResAt = -1.;
             const double deadline = start + 30.;
             bool underLib = false;
             while (now() - start < timeout) {
@@ -292,6 +293,7 @@ void RotationRunner::statefulPerform(int32_t kind) const {
         stDown();
         double timeout = (state(st::kIntro) != 0.) ? 5.5 : 1.5;
         double start = now();
+        double lastNormalResAt = -1.;
         const double deadline = start + 30.;
         bool lastWasClick = true;
         stEcho(1.);
@@ -785,6 +787,7 @@ void RotationRunner::othersPerform(int32_t kind) const {
         }
         if (state(st::kIntro) != 0.) stNorm(2.1);
         double start = now();
+        double lastNormalResAt = -1.;
         while (elapsed(start) < 12.) {
             if (now() >= deadline) {
                 action(Op::Interrupted, {12.});
@@ -811,7 +814,10 @@ void RotationRunner::othersPerform(int32_t kind) const {
                 if (stLocal(1) != 0.) break;
                 acted = true;
             } else {
-                stRes(true, 0.);
+                if (lastNormalResAt < 0. || now() - lastNormalResAt >= 1.0) {
+                    stRes(true, 0.);
+                    lastNormalResAt = now();
+                }
                 click(false, -1.);
                 sleep(0.05, true);
             }
@@ -1132,6 +1138,7 @@ void RotationRunner::othersLastPerform(int32_t kind) const {
         if (state(st::kIntro) != 0.) stNorm(0.77);
         else stDown();
         double start = now();
+        double lastNormalResAt = -1.;
         double timeout = (state(st::kSubIntro) != 0.) ? 15. : 0.5;
         const double deadline = start + 45.;
         auto xigHold = [&]() -> bool {
@@ -1613,6 +1620,7 @@ void RotationRunner::advancedPerform(int32_t kind) const {
             aNorm(1.3);
             if (state(st::kSubIntro) != 0. && observe(5, "char_lupa", "") != 0.) {
                 double start = now();
+        double lastNormalResAt = -1.;
                 double timeout = brantStillLib() ? 10. : 1.5;
                 bool liberated = brantStillLib();
                 const double deadline = start + 40.;

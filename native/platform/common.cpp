@@ -372,8 +372,8 @@ QJsonValue Config::get(const QString &path) const {
         return json["original_pc"].toObject().value("recognition_width").toInt(1920);
     if (path == "capture.output_height" && originalLocal())
         return json["original_pc"].toObject().value("recognition_height").toInt(1080);
-    if (path == "kmbox.position_settle" && originalLocal()) return .12;
-    if (path == "kmbox.ui_click_hold" && originalLocal()) return .12;
+    if (path == "kmbox.position_settle" && originalLocal()) return .05;
+    if (path == "kmbox.ui_click_hold" && originalLocal()) return .06;
     CommonConfigSdk sdk{*this, nullptr, &path};
     sdk.value = QJsonValue(json);
     sdk.run(rust::WorkflowMethod::CommonConfigGet);

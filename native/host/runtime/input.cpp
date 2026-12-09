@@ -368,13 +368,14 @@ void Input::click(std::optional<QPointF> point, double seconds, QString button) 
     r.key = std::move(button);
     rustInput(int(rust::WorkflowMethod::InputClick), {seconds}, std::move(r));
     if (resetToTopLeft) {
-        execution_.wait(0.2);
+        execution_.wait(0.06);
         move(QPointF(2., 2.));
+        positionReadyAt_ = -1;
     }
 }
 void Input::taskClick(QPointF point, const QString &gameEntryWindow) {
     QScopedValueRollback scope(gameEntryWindow_, gameEntryWindow);
-    click(point, config_.d("kmbox.ui_click_hold"));
+    click(point, std::min(config_.d("kmbox.ui_click_hold"), 0.06));
 }
 void Input::scroll(int steps, std::optional<QPointF> point) {
     RustRequest r;

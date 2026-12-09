@@ -953,10 +953,10 @@ QWidget *Window::devicePage() {
     settings_["kmbox.move_chunk"]->setToolTip("回到角落和移动到目标位置时都按此上限分段发送。");
     addDecimal(af, "回到角落后等待（秒）", "kmbox.home_wait", 0, 1);
     addDecimal(af, "移动间隔（秒）", "kmbox.move_interval", 0, .1);
-    addDecimal(af, "定位后等待（秒）", "kmbox.position_settle", .11, 1);
-    settings_["kmbox.position_settle"]->setToolTip("默认 0.12 秒；定位完成后再点击或滚轮，最少 0.11 秒。已经等过的时间不重复等待。");
-    addDecimal(af, "界面点击按住（秒）", "kmbox.ui_click_hold", .1, .5);
-    settings_["kmbox.ui_click_hold"]->setToolTip("默认 0.12 秒，仅用于内置任务的界面点击；角色连招和工坊明确指定的按住时间保留原值。");
+    addDecimal(af, "定位后等待（秒）", "kmbox.position_settle", .02, 1);
+    settings_["kmbox.position_settle"]->setToolTip("默认 0.12 秒；定位完成后再点击或滚轮，最少 0.02 秒。已经等过的时间不重复等待。");
+    addDecimal(af, "界面点击按住（秒）", "kmbox.ui_click_hold", .02, .5);
+    settings_["kmbox.ui_click_hold"]->setToolTip("默认 0.12 秒，界面点击实际按上限 0.06 秒加速执行；角色连招和工坊明确指定的按住时间保留原值。");
     addDecimal(af, "应答超时（秒）", "kmbox.timeout", .01, 5);
     for (auto pair : {std::pair{"横向移动倍率", "kmbox.counts_per_pixel_x"},
                       std::pair{"纵向移动倍率", "kmbox.counts_per_pixel_y"}}) {

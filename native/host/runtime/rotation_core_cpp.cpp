@@ -204,6 +204,7 @@ std::array<double, 3> RotationRunner::resonance(const double *o) const {
                 if (sendClick && lastWasSkill) {
                     click(false, -1.);
                     lastWasSkill = false;
+                    lastClick = tNow;
                     continue;
                 }
                 if (skillAvailable(skill::kResonance)) {
