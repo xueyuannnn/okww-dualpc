@@ -520,7 +520,7 @@ size_t locateBookEntry(const WorkflowRunner &r, double serial, double total, boo
     size_t first = 1;
     int32_t stalled = 0;
     std::optional<size_t> target;
-    const size_t maxSteps = size_t(total) * 6 + 24;
+    const size_t maxSteps = (std::min)(size_t(total) * 6 + 24, size_t(240));
     for (size_t step = 0; step < maxSteps; ++step) {
         r.action(WorkflowOp::Checkpoint);
         const size_t req = fromEnd ? (count >= size_t(serial) ? count - size_t(serial) + 1 : 0)
@@ -551,7 +551,7 @@ size_t locateBookEntry(const WorkflowRunner &r, double serial, double total, boo
             r.action(WorkflowOp::BookSelectionFailure, {serial, total, 2.});
             throw HostError{kHostError};
         }
-        if (stalled >= 5) break;
+        if (stalled >= 5 || (stalled >= 2 && r.scalar(WorkflowOp::BookAtTop, {2.}) == 1.)) break;
     }
     if (!target) {
         r.action(WorkflowOp::BookSelectionFailure, {serial, total, 1.});

@@ -179,14 +179,25 @@ struct NavigationBridge {
         const auto now = c.execution.now();
         if (now < nextFailedChallengeProbe) return false;
         nextFailedChallengeProbe = now + 0.8;
-        if (!matchingText(c.text(.35, .20, .65, .37, .72),
-                          "^(?:挑战失败|挑戰失敗|Challenge\\s*Failed)$")) return false;
-        const auto exit = matchingText(c.text(.28, .81, .46, .90, .72),
-                                      "^(?:退出副本|Exit\\s*(?:Domain|Challenge|Instance)|Leave\\s*Domain)$");
-        if (!exit) return false;
-        if (c.info) c.info("中断自动继续", "退出上一轮失败的副本");
-        c.click(*exit, 1.5);
-        return true;
+        if (matchingText(c.text(.35, .20, .65, .37, .72),
+                         "^(?:挑战失败|挑戰失敗|Challenge\\s*Failed)$")) {
+            const auto exit = matchingText(c.text(.28, .81, .46, .90, .72),
+                                           "^(?:退出副本|Exit\\s*(?:Domain|Challenge|Instance)|Leave\\s*Domain)$");
+            if (!exit) return false;
+            if (c.info) c.info("中断自动继续", "退出上一轮失败的副本");
+            c.click(*exit, 1.5);
+            return true;
+        }
+        if (matchingText(c.text(.30, .25, .70, .48, .72),
+                         "(?:确认离开|確認離開|确认退出|是否离开|Confirm\\s*(?:Exit|Leave)|Leave\\s*Domain)")) {
+            const auto confirm = matchingText(c.text(.50, .55, .80, .78, .72),
+                                              "^(?:确认|確認|确定|確定|Confirm|OK)$");
+            if (!confirm) return false;
+            if (c.info) c.info("中断自动继续", "确认离开当前副本");
+            c.click(*confirm, 1.5);
+            return true;
+        }
+        return false;
     }
 
     QRect guideSidebar() const {
@@ -371,7 +382,10 @@ struct NavigationBridge {
                     break;
                 }
                 case rust::WorkflowOp::RealmIcon: {
-                    out[0] = matchMinimapIcon(c, "illusive_realm_exit", a[0]);
+                    out[0] = matchMinimapIcon(c, "illusive_realm_exit", a[0]) ||
+                             (c.streamedImage() && !matchMinimapIcon(c, "world_earth_icon", .55) &&
+                              bool(c.find("illusive_realm_exit",
+                                          {.threshold = std::min(a[0], .60), .filter = Filter::White, .blurSigma = .55})));
                     break;
                 }
                 case rust::WorkflowOp::WorldIcon: {
@@ -719,13 +733,15 @@ struct NavigationBridge {
                             {"identity",bookRowSimilarity(previousRow,row)}});
                         comparisons.append(scores);
                     }
-                    const QStringList reasons{"列表复位后未稳定", "目标行未稳定",
+                    const QStringList reasons{"列表复位后未稳定", "目标行未稳定或超出列表实际数量",
                                               "滚动前后未确认重叠行", "未确认无音区列表已滚动到底"};
                     const auto reason = reasons.at(int(a[2]));
                     if(c.diagnostic)c.diagnostic("索拉指南选行未确认",{{"requested_index",a[0]},
                         {"total",a[1]},{"rows",observed},{"reason",a[2]},
                         {"reason_text",reason},{"observations",bookObservations},{"comparisons",comparisons}});
-                    throw NavigationFailure("索拉指南目标行未确认，已保留当前页面与选行记录");
+                    throw NavigationFailure(int(a[2]) == 1
+                        ? QString("未能定位到第 %1 项，请检查序号是否超出当前列表实际数量").arg(int(a[0]))
+                        : QString("索拉指南目标行未确认，已保留当前页面与选行记录"));
                 }
                 case rust::WorkflowOp::LastRowAbove: {
                     out[0] = rows.back().box.y() < c.frame.rows * a[0];

@@ -257,7 +257,7 @@ class ClassicUiTests final : public QObject {
         QTRY_VERIFY(taskCard->body()->findChild<QSpinBox *>("field-Which Weekly Boss to Teleport"));
         auto weekly = taskCard->body()->findChild<QSpinBox *>("field-Which Weekly Boss to Teleport");
         QCOMPARE(weekly->minimum(), 1);
-        QCOMPARE(weekly->maximum(), 9);
+        QVERIFY(weekly->maximum() > 100);
         weekly->setValue(7);
         QVERIFY(QMetaObject::invokeMethod(weekly, "editingFinished"));
         QTRY_COMPARE(profile(data).value(task, "Which Weekly Boss to Teleport").toInt(), 7);
@@ -266,7 +266,7 @@ class ClassicUiTests final : public QObject {
         choose("Teleport to Boss", "Boss Challenge");
         QTRY_VERIFY(taskCard->body()->findChild<QSpinBox *>("field-Which Boss Challenge to Teleport"));
         auto boss = taskCard->body()->findChild<QSpinBox *>("field-Which Boss Challenge to Teleport");
-        QCOMPARE(boss->maximum(), 20);
+        QVERIFY(boss->maximum() > 100);
         boss->setValue(12);
         QVERIFY(QMetaObject::invokeMethod(boss, "editingFinished"));
         QTRY_COMPARE(profile(data).value(task, "Which Boss Challenge to Teleport").toInt(), 12);

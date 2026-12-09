@@ -631,19 +631,19 @@ void echoTeleport(const WorkflowRunner &r) {
     case 0:
         feature = 0.;
         serial = r.scalar(Op::EchoWeeklySerial);
-        total = 9.;
+        total = (std::max)(serial, 11.);
         special = false;
         break;
     case 1:
         feature = 1.;
         serial = r.scalar(Op::EchoBossSerial);
-        total = 20.;
+        total = (std::max)(serial, 23.);
         special = false;
         break;
     case 2:
         feature = 2.;
         serial = r.scalar(Op::EchoSpecialSerial) + 5.;
-        total = 15.;
+        total = (std::max)(serial, 15.);
         special = true;
         break;
     default:
