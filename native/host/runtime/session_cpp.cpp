@@ -541,11 +541,18 @@ struct SessionRunner {
         setBool(Bool::ContextCombat, false);
         setCount(Count::TargetEscCount, 0.);
         for (const auto field :
-             {Bool::CanBreak, Bool::HasLevitator, Bool::InLiberation, Bool::Engaged}) {
+             {Bool::CanBreak, Bool::HasLevitator, Bool::InLiberation, Bool::Engaged,
+              Bool::LockConfirmed}) {
             setBool(field, false);
         }
         action(SessionOp::ClearCheckedVersion);
         action(SessionOp::VisionReset);
+        setCount(Count::CombatState, 0.);
+        setCount(Count::LockStableCount, 0.);
+        setCount(Count::UnlockStableCount, 0.);
+        setTime(Time::LastLockAttemptAt, -1.);
+        setTime(Time::LastLockAttemptSeq, -1.);
+        setTime(Time::LockWindowStartAt, -1.);
         setTime(Time::LastHealthCheck, -1.);
         setBool(Bool::HealthCache, false);
     }
@@ -591,6 +598,45 @@ struct SessionRunner {
         return false;
     }
 
+    void maintainTargetLock(bool locked, bool health, uint64_t seq) const {
+        if (!locked && !health) return;
+        const bool autoTarget =
+            !flag(SessionOp::AutoTask) || flag(SessionOp::AutoTargetSetting);
+        if (!autoTarget) return;
+        const double t = now();
+        const double lastAttempt = getTime(Time::LastLockAttemptAt);
+        if (locked) {
+            setCount(Count::UnlockStableCount, 0.);
+            if (getBool(Bool::LockConfirmed)) return;
+            // Ignore pre-toggle or transient frames right after sending middle click.
+            if (lastAttempt >= 0. && t - lastAttempt < 0.35) return;
+            const double stable =
+                call(SessionOp::GetCount, {double(int32_t(Count::LockStableCount))}) + 1.;
+            setCount(Count::LockStableCount, stable);
+            if (stable >= 3.) setBool(Bool::LockConfirmed, true);
+            return;
+        }
+        setCount(Count::LockStableCount, 0.);
+        if (getBool(Bool::LockConfirmed)) return;
+        const double winStart = getTime(Time::LockWindowStartAt);
+        if (winStart < 0. || t - winStart > 6.0) return;
+        const double unlocked =
+            call(SessionOp::GetCount, {double(int32_t(Count::UnlockStableCount))}) + 1.;
+        setCount(Count::UnlockStableCount, unlocked);
+        if (unlocked < 3.) return;
+        const double iv =
+            flag(SessionOp::CloudMode)
+                ? std::clamp(call(SessionOp::CloudRetargetInterval), 0.7, 2.)
+                : 0.7;
+        if (lastAttempt >= 0. && t - lastAttempt < iv) return;
+        const double lastSeq = getTime(Time::LastLockAttemptSeq);
+        if (lastSeq >= 0. && seq != 0 && double(seq) < lastSeq + 2.) return;
+        action(SessionOp::ClickMiddle, {iv});
+        setTime(Time::LastLockAttemptAt, t);
+        setTime(Time::LastLockAttemptSeq, seq != 0 ? double(seq) : -1.);
+        setCount(Count::UnlockStableCount, 0.);
+    }
+
     bool combatActive() const {
         if (getBool(Bool::InLiberation)) return true;
         const bool echoFarm = flag(SessionOp::EchoFinishAssist);
@@ -626,6 +672,7 @@ struct SessionRunner {
             const auto [locked, health, evidence] = battleEvidence(true);
             const bool inCombat = combatObserve(evidence);
             if (locked || health) {
+                maintainTargetLock(locked, health, evidence.sequence);
                 action(SessionOp::SetCheckedVersionFrame);
                 return true;
             }
@@ -662,6 +709,12 @@ struct SessionRunner {
         setBool(Bool::ContextCombat, true);
         setCount(Count::CombatState, 2.);
         setTime(Time::LastEvidenceAt, now());
+        setBool(Bool::LockConfirmed, false);
+        setCount(Count::LockStableCount, double(target ? 1 : 0));
+        setCount(Count::UnlockStableCount, 0.);
+        setTime(Time::LastLockAttemptAt, -1.);
+        setTime(Time::LastLockAttemptSeq, -1.);
+        setTime(Time::LockWindowStartAt, now());
         return true;
     }
 

@@ -503,7 +503,7 @@ void echoParameters(const WorkflowRunner &r) {
     const bool bypass = boss == 5 || boss == 2 || boss == 4 || boss == 6;
     r.action(Op::StoreEchoBypassWait, {bypass ? 1. : 0.});
     r.action(Op::StoreEchoWorldMode, {boss == 7 ? 1. : 0.});
-    const double timeout = r.flag(Op::EchoRealm) ? 3. : 1.2;
+    const double timeout = r.flag(Op::EchoRealm) ? 1.5 : 1.2;
     r.action(Op::StoreEchoTargetTimeout, {timeout});
 }
 
@@ -511,7 +511,7 @@ void echoCheckRealm(const WorkflowRunner &r, double seconds) {
     if (!r.flag(Op::EchoRealm) && !r.flag(Op::EchoWorldMode) &&
         r.now() - r.scalar(Op::EchoStartedAt) < seconds) {
         r.action(Op::ReadEchoRealm);
-        const double timeout = r.flag(Op::EchoRealm) ? 3. : 1.2;
+        const double timeout = r.flag(Op::EchoRealm) ? 1.5 : 1.2;
         r.action(Op::StoreEchoTargetTimeout, {timeout});
     }
 }
@@ -570,7 +570,7 @@ void echoEnterF(const WorkflowRunner &r) {
     r.action(Op::StoreEchoWorldMode, {0.});
     r.action(Op::StoreEchoTreasure, {0.});
     r.action(Op::StoreEchoJustEntered, {1.});
-    r.action(Op::StoreEchoTargetTimeout, {3.});
+    r.action(Op::StoreEchoTargetTimeout, {1.5});
 }
 
 bool echoSeekCondition(const WorkflowRunner &r, bool moving) {
@@ -689,7 +689,7 @@ void echoTeleport(const WorkflowRunner &r) {
     r.action(Op::StoreEchoRealm, {realm ? 1. : 0.});
     r.action(Op::StoreEchoWorldMode, {!r.flag(Op::EchoRealm) ? 1. : 0.});
     r.action(Op::StoreEchoTreasure, {0.});
-    const double timeout = r.flag(Op::EchoRealm) ? 3. : 1.2;
+    const double timeout = r.flag(Op::EchoRealm) ? 1.5 : 1.2;
     r.action(Op::StoreEchoTargetTimeout, {timeout});
 }
 

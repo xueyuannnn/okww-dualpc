@@ -49,6 +49,12 @@ class CombatSession final : public CombatHost {
     int combatCount_ = 0;
     int supportHandoffTarget_ = -1;
     int targetEscCount_ = 0;
+    bool lockConfirmed_ = false;
+    int lockStableCount_ = 0;
+    int unlockStableCount_ = 0;
+    double lastLockAttemptAt_ = -1;
+    double lastLockAttemptSeq_ = -1;
+    double lockWindowStartAt_ = -1;
     uint64_t checkedVersion_ = UINT64_MAX;
     double lastInterval_ = 0, lastDeathCheck_ = 0, lastBreakCheck_ = 0, lastHealthCheck_ = -1;
     double lastWorkshopObservation_ = -1;
@@ -109,7 +115,7 @@ class CombatSession final : public CombatHost {
     bool combatOnce(const CombatOptions &options = {});
     void recoverStartingPopup(bool realmEntryAtHealPoint = false);
     std::function<bool()> onCombatCheck, combatEndCondition;
-    double targetEnemyTimeout = 3;
+    double targetEnemyTimeout = 1.5;
     bool hasHealthBar() { return healthBar(); }
     bool hasEchoBossHealth() { return healthBar() || vision_.lowBossHealth() || vision_.shieldedBossHealth(); }
     std::optional<bool> challengeResult() { return vision_.challengeResult(); }
