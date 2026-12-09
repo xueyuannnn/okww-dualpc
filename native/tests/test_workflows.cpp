@@ -1,4 +1,5 @@
 #include "runtime/task.hpp"
+#include "runtime/interaction.hpp"
 #include "runtime/stamina.hpp"
 #include "runtime/instance_flow.hpp"
 #include "runtime/echo_operations.hpp"
@@ -3290,6 +3291,22 @@ class WorkflowTests : public QObject {
         } catch (const std::exception &e) {
             QFAIL(qPrintable(errorText(e)));
         }
+    }
+    void streamedTreasureAndInteractTolerateCompressedFrames() {
+        Scenes s;
+        s.c.streamedCapture = true;
+        s.c.desktopRecognitionMode = "remote";
+        s.frame("treasure", {"treasure_icon"});
+        const auto box = s.templates.box("treasure_icon", s.size);
+        cv::Mat roi = s.frames["treasure"](cv::Rect(box.x(), box.y(), box.width(), box.height()));
+        cv::GaussianBlur(roi, roi, {11, 11}, 2.8);
+        s.show("treasure");
+        QVERIFY(!s.c.find("treasure_icon", {.search = Templates::anchored({58, 108, 1804, 767}, {1920, 1080},
+                                                                           {s.c.frame.cols, s.c.frame.rows}, true, true),
+                                             .targetHeight = 720})
+                     .has_value());
+        WorldInteraction world(s.c);
+        QVERIFY(world.treasure().has_value());
     }
 };
 int main(int argc, char **argv) {

@@ -243,7 +243,8 @@ std::optional<Match> findInteract(TaskContext &c, const QString &pattern) {
                 break;
             }
             case rust::WorkflowOp::WorldReadInteractWhite: {
-                white = colorPercentage(c.frame, found->box, {235, 235, 235}, {255, 255, 255});
+                const double floor = c.streamedImage() ? 220. : 235.;
+                white = colorPercentage(c.frame, found->box, {floor, floor, floor}, {255, 255, 255});
                 break;
             }
             case rust::WorkflowOp::WorldInteractWhite: {
@@ -863,6 +864,13 @@ std::optional<Match> WorldInteraction::treasure() {
                 const auto region = Templates::anchored({58, 108, 1804, 767}, {1920, 1080},
                                                         {c_.frame.cols, c_.frame.rows}, true, true);
                 found = c_.find("treasure_icon", {.search = region, .targetHeight = 720});
+                if (!found && c_.streamedImage()) {
+                    found = c_.find("treasure_icon", {.threshold = .70,
+                                                      .search = region,
+                                                      .grayscale = true,
+                                                      .targetHeight = 720,
+                                                      .blurSigma = .55});
+                }
                 break;
             }
             default:
