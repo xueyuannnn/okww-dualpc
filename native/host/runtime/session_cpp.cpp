@@ -467,12 +467,21 @@ struct SessionRunner {
                 ? std::clamp(call(SessionOp::CloudRetargetInterval), 0.35, 2.)
                 : 0.35;
         const double timeout = getTime(Time::TargetEnemyTimeout);
+        double healthLostSince = -1.;
         while (now() - start < timeout) {
             tryMiddleClick(iv);
             if (flag(SessionOp::TargetLocked)) return true;
-            if (engaged && flag(SessionOp::InTeam) && flag(SessionOp::SessionHealthBar)) return true;
+            if (engaged && flag(SessionOp::InTeam)) {
+                if (flag(SessionOp::SessionHealthBar)) return true;
+                const double t = now();
+                if (healthLostSince < 0.)
+                    healthLostSince = t;
+                else if (t - healthLostSince > 1.2)
+                    return false;
+            }
             action(SessionOp::NextFrame);
         }
+        if (engaged && healthLostSince >= 0. && now() - healthLostSince > 1.2) return false;
         return flag(SessionOp::InTeam) && flag(SessionOp::SessionHealthBar);
     }
 

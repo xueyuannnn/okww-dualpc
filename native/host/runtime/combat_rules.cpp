@@ -261,30 +261,117 @@ double concertoCoverage(const cv::Mat &image, ColorRange color) {
     cv::Mat centerColor(1, 1, CV_8UC3, (color.lower + color.upper) * .5);
     cv::cvtColor(centerColor, centerColor, cv::COLOR_BGR2HSV);
     const int hue = centerColor.at<cv::Vec3b>(0, 0)[0];
-    static const auto angles = [] {
-        std::array<int, 63 * 63> lookup{};
-        lookup.fill(-1);
-        for (int y = 0; y < 63; ++y)
-            for (int x = 0; x < 63; ++x) {
-                const double r = std::hypot(x - 31, y - 31);
-                if (r >= 63 * .35119 && r <= 63 * .42261 + 1)
-                    lookup[y * 63 + x] = int((std::atan2(x - 31, 31 - y) / CV_PI + 2) * (bins / 2)) % bins;
+    struct RingGeometry {
+        std::array<int, 63 * 63> angles{};
+        std::array<int, 63 * 63> guardIn{};
+        std::array<int, 63 * 63> guardOut{};
+        std::array<int, 63 * 63> core{};
+        std::array<int8_t, 63 * 63> tickWindow{};
+        RingGeometry() {
+            angles.fill(-1);
+            guardIn.fill(-1);
+            guardOut.fill(-1);
+            core.fill(-1);
+            tickWindow.fill(-1);
+            constexpr double h = 63.;
+            constexpr double c = 31.;
+            for (int y = 0; y < 63; ++y) {
+                for (int x = 0; x < 63; ++x) {
+                    const double dx = x - c, dy = y - c;
+                    const double r = std::hypot(dx, dy);
+                    const int bin = int((std::atan2(dx, -dy) / CV_PI + 2.) * (bins / 2.)) % bins;
+                    const int idx = y * 63 + x;
+                    if (r >= h * .35119 && r <= h * .42261 + 1.)
+                        angles[idx] = bin;
+                    if (r >= h * .30 && r <= h * .335)
+                        guardIn[idx] = bin;
+                    if (r >= h * .44 && r <= h * .475)
+                        guardOut[idx] = bin;
+                    if (r >= h * .36 && r <= h * .41)
+                        core[idx] = bin;
+                    if (r >= h * .42 && r <= h * .50) {
+                        const double tol = h * .035;
+                        if (std::abs(dx) <= tol)
+                            tickWindow[idx] = dy < 0 ? 0 : 1;
+                        else if (std::abs(dy) <= tol)
+                            tickWindow[idx] = dx < 0 ? 2 : 3;
+                    }
+                }
             }
-        return lookup;
-    }();
-    std::array<int, bins> counts{};
+        }
+    };
+    static const RingGeometry geom;
+
+    std::array<std::vector<uchar>, 4> tickS;
+    std::array<std::vector<uchar>, 4> tickV;
+    uchar maxNonRingTickV = 0;
+    std::array<int, bins> counts{}, inTotal{}, inHit{}, outTotal{}, outHit{}, coreTotal{}, coreHit{};
     for (int y = 0; y < hsv.rows; ++y) {
         const auto *row = hsv.ptr<cv::Vec3b>(y);
         for (int x = 0; x < hsv.cols; ++x) {
             const auto pixel = row[x];
-            const int bin = angles[y * 63 + x], delta = std::abs(int(pixel[0]) - hue);
-            if (bin >= 0 && std::min(delta, 180 - delta) <= 8 && pixel[1] >= 100 && pixel[2] >= 170)
-                ++counts[bin];
+            const int idx = y * 63 + x;
+            const int delta = std::abs(int(pixel[0]) - hue);
+            const bool match = std::min(delta, 180 - delta) <= 8 && pixel[1] >= 100 && pixel[2] >= 170;
+            if (geom.tickWindow[idx] >= 0) {
+                const int w = geom.tickWindow[idx];
+                tickS[w].push_back(pixel[1]);
+                tickV[w].push_back(pixel[2]);
+                const double r = std::hypot(x - 31., y - 31.);
+                if (r >= 63. * .45 && pixel[2] > maxNonRingTickV) maxNonRingTickV = pixel[2];
+            }
+            if (geom.angles[idx] >= 0 && match)
+                ++counts[geom.angles[idx]];
+            if (geom.guardIn[idx] >= 0) {
+                ++inTotal[geom.guardIn[idx]];
+                if (match) ++inHit[geom.guardIn[idx]];
+            }
+            if (geom.guardOut[idx] >= 0) {
+                ++outTotal[geom.guardOut[idx]];
+                if (match) ++outHit[geom.guardOut[idx]];
+            }
+            if (geom.core[idx] >= 0) {
+                ++coreTotal[geom.core[idx]];
+                if (match) ++coreHit[geom.core[idx]];
+            }
         }
+    }
+    int bleedBins = 0;
+    for (int i = 0; i < bins; ++i) {
+        if (inTotal[i] > 0 && outTotal[i] > 0 &&
+            inHit[i] * 2 >= inTotal[i] && outHit[i] * 2 >= outTotal[i]) {
+            ++bleedBins;
+        }
+    }
+    if (maxNonRingTickV >= 15 || bleedBins >= bins / 2) {
+        int ticksFound = 0;
+        for (int w = 0; w < 4; ++w) {
+            if (tickS[w].empty()) continue;
+            auto sortedS = tickS[w];
+            std::nth_element(sortedS.begin(), sortedS.begin() + sortedS.size() / 2, sortedS.end());
+            const int medianS = sortedS[sortedS.size() / 2];
+            for (size_t k = 0; k < tickS[w].size(); ++k) {
+                const int s = tickS[w][k], v = tickV[w][k];
+                if (v >= 200 && (s <= 60 || (s <= 90 && s <= medianS - 25))) {
+                    ++ticksFound;
+                    break;
+                }
+            }
+        }
+        if (ticksFound < 3) return 0.;
+    }
+    std::array<bool, bins> active{};
+    for (int i = 0; i < bins; ++i) {
+        if (counts[i] < 3) continue;
+        const bool bleed = inTotal[i] > 0 && outTotal[i] > 0 &&
+                           inHit[i] * 2 >= inTotal[i] && outHit[i] * 2 >= outTotal[i];
+        if (bleed && (coreTotal[i] == 0 || coreHit[i] < coreTotal[i] * .65))
+            continue;
+        active[i] = true;
     }
     int covered = 0;
     for (int i = 0; i < bins; ++i)
-        covered += counts[i] >= 3 || (counts[(i + bins - 1) % bins] >= 3 && counts[(i + 1) % bins] >= 3);
+        covered += active[i] || (active[(i + bins - 1) % bins] && active[(i + 1) % bins]);
     return double(covered) / bins;
 }
 } // namespace

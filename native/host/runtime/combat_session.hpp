@@ -115,7 +115,7 @@ class CombatSession final : public CombatHost {
     bool combatOnce(const CombatOptions &options = {});
     void recoverStartingPopup(bool realmEntryAtHealPoint = false);
     std::function<bool()> onCombatCheck, combatEndCondition;
-    double targetEnemyTimeout = 1.5;
+    double targetEnemyTimeout = 0.9;
     bool hasHealthBar() { return healthBar(); }
     bool hasEchoBossHealth() { return healthBar() || vision_.lowBossHealth() || vision_.shieldedBossHealth(); }
     std::optional<bool> challengeResult() { return vision_.challengeResult(); }

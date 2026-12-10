@@ -1645,7 +1645,7 @@ bool runPlatformServices(const WorkflowRunner &r, WorkflowMethod method, const d
             const bool pt = r.flag(Op::InputHasRequestedPoint);
             if (pt) r.action(Op::InputMoveNested);
             r.action(Op::InputButtonDownNested);
-            r.action(Op::ExecutionWait, {maximum(pt ? 0.04 : 0.02, a[0])});
+            r.action(Op::ExecutionWait, {maximum(pt ? 0.025 : 0.015, a[0])});
             r.action(Op::InputButtonUpNested);
         } catch (const HostError &) {
             r.action(Op::InputRelease);

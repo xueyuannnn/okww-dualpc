@@ -194,6 +194,12 @@ class CombatImageContracts : public QObject {
                    (green.lower + green.upper) * .5, qRound(crop.rows * .09));
         QVERIFY(detector.detect(frame, state) > .9);
         QCOMPARE(state.ringIndex, 1);
+
+        // Full-screen elemental flood without HUD white ticks must read 0.
+        cv::Mat flooded(1080, 1920, CV_8UC3, (green.lower + green.upper) * .5);
+        CharacterState floodState;
+        floodState.ringIndex = 1;
+        QCOMPARE(detector.detect(flooded, floodState), 0.);
     }
     void gauges_data() {
         QTest::addColumn<int>("scene");

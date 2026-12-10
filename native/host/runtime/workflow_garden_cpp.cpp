@@ -128,8 +128,11 @@ void nestFight(const WorkflowRunner &r) {
             r.flag(Op::NestWaitTeam, {120., 1.});
             team = true;
         } else if (r.flag(Op::CombatActive)) {
-            engaged = true;
-            break;
+            r.action(Op::Sleep, {0.3});
+            if (r.flag(Op::CombatActive)) {
+                engaged = true;
+                break;
+            }
         } else if (r.flag(Op::NestInteractVisible)) {
             r.action(Op::Key, {6., 1.});
         } else if (!r.flag(Op::NestWalkApproach)) {
@@ -176,7 +179,10 @@ void nestFight(const WorkflowRunner &r) {
                 dropped = r.flag(Op::NestFindEcho, {30.});
                 if (!dropped && !team) {
                     if (r.flag(Op::CombatActive)) {
-                        continue;
+                        r.action(Op::Sleep, {0.3});
+                        if (r.flag(Op::CombatActive)) {
+                            continue;
+                        }
                     }
                     const double tab = r.scalar(Op::NestTargetTab);
                     if (tab >= 0.) {
@@ -194,12 +200,16 @@ void nestFight(const WorkflowRunner &r) {
                     }
                 }
             }
-            const bool captured = r.flag(Op::Captured);
+            const bool captured =
+                r.flag(Op::Captured) || (r.flag(Op::CaptureOnly) && needFind && capturedNotice(r));
             r.action(Op::SetCaptured, {(captured || dropped) ? 1. : 0.});
         }
         if (r.flag(Op::CaptureOnly) || !nestWaitCombat(r, 3.)) {
             if (team) {
                 r.action(Op::LeaveNest);
+            }
+            if (r.flag(Op::CaptureOnly) && !r.flag(Op::Captured)) {
+                r.action(Op::MarkNestUnreachable);
             }
             r.action(Op::Sleep, {1.});
             return;
@@ -209,15 +219,7 @@ void nestFight(const WorkflowRunner &r) {
     r.fail(303.);
 }
 
-bool nestCombatCheck(const WorkflowRunner &r) {
-    if (r.flag(Op::CaptureOnly)) {
-        r.flag(Op::NestPick, {0.});
-        if (capturedNotice(r)) {
-            return false;
-        }
-    }
-    return true;
-}
+bool nestCombatCheck(const WorkflowRunner &) { return true; }
 
 bool nestRun(const WorkflowRunner &r, bool capture) {
     r.action(Op::NestTaskScope);

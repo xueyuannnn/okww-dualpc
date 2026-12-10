@@ -229,12 +229,15 @@ struct VisionRunner {
     bool observeTarget(double area) const {
         action(VisionOp::TargetArea, {area});
         action(VisionOp::FindTargetRaw, {0.6});
-        if (!flag(VisionOp::RawExists) || scalar(VisionOp::RawConfidence) < 0.82) {
+        const bool hadRaw = flag(VisionOp::RawExists);
+        const bool rawLocked = hadRaw && flag(VisionOp::RawHasTarget);
+        if (!hadRaw || scalar(VisionOp::RawConfidence) < 0.82) {
             action(VisionOp::FindTargetYes, {0.8, 0.9});
             action(VisionOp::FindTargetNo, {0.8, 0.9});
+            const double minMargin = (hadRaw && !rawLocked) ? 0.02 : 0.;
             if (flag(VisionOp::YesExists) &&
                 (!flag(VisionOp::NoExists) ||
-                 scalar(VisionOp::YesConfidence) > scalar(VisionOp::NoConfidence))) {
+                 scalar(VisionOp::YesConfidence) > scalar(VisionOp::NoConfidence) + minMargin)) {
                 action(VisionOp::AdoptYes);
             } else if (flag(VisionOp::NoExists)) {
                 action(VisionOp::AdoptNo);

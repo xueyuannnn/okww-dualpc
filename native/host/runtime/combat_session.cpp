@@ -904,6 +904,17 @@ void CombatSession::resetCombat() {
 void CombatSession::updatePortraits() { rustRun(rust::SessionMethod::UpdatePortraits); }
 void CombatSession::switchNext(Character &previous, bool freeIntro, bool targetLowCon,
                                const SwitchAction &post) {
+    const auto *pythonMacro = dynamic_cast<PythonTeamMacro *>(macro_.get());
+    const bool healer =
+        pythonMacro ? pythonMacro->isHealer(previous) : (previous.state.role == Role::Healer);
+    if (!freeIntro && !healer) {
+        double con = previous.currentCon();
+        for (int i = 0; i < 3 && con >= 0.85 && con < 1.0 && !inLiberation; ++i) {
+            previous.normalAttacks(0.2);
+            context_.refresh();
+            con = previous.currentCon();
+        }
+    }
     Character *target = nullptr;
     std::vector<SwitchCandidate> candidates;
     SwitchDecision decision{};
@@ -945,6 +956,26 @@ void CombatSession::switchNext(Character &previous, bool freeIntro, bool targetL
                 case rust::SessionOp::ChooseDecision: {
                     const auto timestamp = now();
                     const bool intro = a[0] != 0;
+                    if (!macro_ && candidates.size() >= 1) {
+                        const auto offFieldSeconds = [&](const CharacterState &c) {
+                            const double since = std::max(c.lastSwitch, combatStart);
+                            return since > 0. ? freezes.elapsed(timestamp, since) : 0.;
+                        };
+                        constexpr int kStarvePriority = int(SwitchPriority::Must) + 50;
+                        for (auto &entry : candidates) {
+                            const double starved = offFieldSeconds(*entry.character);
+                            if (starved > 70. && entry.priority < kStarvePriority) {
+                                entry.priority = kStarvePriority;
+                            } else if (starved > 40. && entry.priority < int(SwitchPriority::Normal)) {
+                                entry.priority = int(SwitchPriority::Normal);
+                            }
+                            if (entry.character->role == Role::MainDps &&
+                                previous.state.role != Role::MainDps && starved > 25. &&
+                                entry.priority < kStarvePriority) {
+                                entry.priority = kStarvePriority;
+                            }
+                        }
+                    }
                     decision = chooseSwitch(previous.state, candidates, intro, freezes, timestamp);
                     const bool remote = remoteDesktopCombat();
                     if (!macro_ && !intro && supportHandoffTarget_ == previous.state.index &&
@@ -964,6 +995,17 @@ void CombatSession::switchNext(Character &previous, bool freeIntro, bool targetL
                         if (!damage.empty()) {
                             decision = chooseSwitch(previous.state, damage, false, freezes, timestamp);
                             decision.reason = "辅助切换后回到主输出";
+                        }
+                    }
+                    if (!macro_ && !intro && decision.index != previous.state.index &&
+                        previous.state.lastSwitchIn >= 0. &&
+                        freezes.elapsed(timestamp, previous.state.lastSwitchIn) < 2.0) {
+                        const auto chosen = std::find_if(candidates.begin(), candidates.end(), [&](const auto &entry) {
+                            return entry.character->index == decision.index;
+                        });
+                        if (chosen != candidates.end() && chosen->priority < int(SwitchPriority::Must)) {
+                            decision.index = previous.state.index;
+                            decision.reason = "在场未满2秒继续平A攒协奏";
                         }
                     }
                     out[0] = decision.index;

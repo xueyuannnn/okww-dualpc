@@ -350,7 +350,7 @@ struct DailyPage {
 
     void scan(double steps, Progress &value) {
         r.action(Op::ScrollDailyPage, {steps});
-        r.action(Op::Sleep, {0.5});
+        r.action(Op::Sleep, {0.25});
         collectPage(value);
     }
 };
@@ -363,9 +363,6 @@ void dailyOpen(const WorkflowRunner &r, bool collect) {
     }
     Progress value = page.readCollect();
     r.action(Op::BeginDailyObjectivePages);
-    if (collect && value.ready()) {
-        page.scanEarnedObjectives(value);
-    }
     if (!value.ready() && !value.stamina.has_value()) {
         page.scan(24., value);
     }

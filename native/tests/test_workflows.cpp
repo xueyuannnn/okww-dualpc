@@ -244,6 +244,52 @@ class WorkflowTests : public QObject {
         QCOMPARE(searches, 1);
         QCOMPARE(knownTab, 1);
     }
+    void dailyNestFinishesCombatBeforePostCaptureAndMarksTriedAfterOneRetry() {
+        using Op = rust::WorkflowOp;
+        double now = 0.;
+        int clicks = 0, rounds = 0, searches = 0, skips = 0, combatChecks = 0, picks = 0;
+        QCOMPARE(rust::workflowRun(rust::WorkflowMethod::NestCombatCheck, {}, [&](Op op, const double *, double *out) {
+            if (op == Op::CaptureOnly) { out[0] = 1; return; }
+            if (op == Op::NestPick) { ++picks; out[0] = 1; return; }
+            fail("NestCombatCheck unexpectedly ran op " + QString::number(int(op)));
+        })[0], 1.);
+        QCOMPARE(picks, 0);
+
+        rust::workflowRun(rust::WorkflowMethod::NestFight, {}, [&](Op op, const double *a, double *out) {
+            switch (op) {
+            case Op::Now: out[0] = now; break;
+            case Op::Sleep: case Op::ExecutionWait: now += a[0]; break;
+            case Op::Checkpoint: case Op::Refresh: case Op::SetCaptured: case Op::MiddleClick:
+            case Op::NavPrepareBook: case Op::OpenBossBook: case Op::NestCategory:
+            case Op::ClickNestTravel: case Op::NestRunForward:
+                break;
+            case Op::ClickNestTarget: ++clicks; break;
+            case Op::FindNestInterface: case Op::FindNestTravel: case Op::NestTravelExists:
+            case Op::NestWaitTeam: case Op::FindNestTravelProbe:
+                out[0] = 1;
+                break;
+            case Op::FindNestConfirm: case Op::NestTravelStillVisible: case Op::NestInterfaceTeam:
+            case Op::CapturedNoticeArea: case Op::CapturedNoticeFeature:
+            case Op::Captured: case Op::NestWalkInteract: case Op::HasInfo:
+                out[0] = 0;
+                break;
+            case Op::CaptureOnly: out[0] = 1; break;
+            case Op::CombatActive:
+                ++combatChecks;
+                out[0] = (combatChecks == 1 || combatChecks == 2) ? 1 : 0; // 1st: engage; 2nd: 1-frame flicker after echo search
+                break;
+            case Op::NestCombatRound: ++rounds; out[0] = 1; break;
+            case Op::NestFindEcho: ++searches; out[0] = 0; break;
+            case Op::NestTargetTab: out[0] = 0; break;
+            case Op::MarkNestUnreachable: ++skips; break;
+            default: fail("每日聚落测试遇到未预期操作：" + QString::number(int(op)));
+            }
+        });
+        QCOMPARE(rounds, 1);
+        QCOMPARE(clicks, 2);
+        QCOMPARE(searches, 2);
+        QCOMPARE(skips, 1);
+    }
     void guideAtTopSelectsVisibleSecondRowWithoutScrolling() {
         Scenes s;
         s.frame("book",{"gray_book_boss"});s.frame("map",{"gray_teleport"});
