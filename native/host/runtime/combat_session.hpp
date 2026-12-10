@@ -66,7 +66,12 @@ class CombatSession final : public CombatHost {
     std::array<QList<double>, 2> switchFrameInput_, switchConfirm_;
     std::array<i64, 2> switchSentAt_{};
     uint64_t workshopSwitchMarked_ = 0;
+    int downedCandidateIndex_ = -1;
+    double downedSince_ = -1;
+    uint64_t downedFrameSeq_ = 0;
+    bool confirmingDowned_ = false;
     std::optional<bool> roundChallengeResult_;
+    bool confirmDownedTeammateWithoutPopup();
     void recordSwitchInput(size_t mode);
     void recordSwitchConfirmation(size_t mode);
     void publishParty(const QString &codeState = "ready");

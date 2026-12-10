@@ -899,6 +899,10 @@ void CombatSession::checkCombat() { rustRun(rust::SessionMethod::CheckCombat); }
 void CombatSession::resetCombat() {
     lastHealthSeen_ = -1;
     supportHandoffTarget_ = -1;
+    downedCandidateIndex_ = -1;
+    downedSince_ = -1;
+    downedFrameSeq_ = 0;
+    confirmingDowned_ = false;
     rustRun(rust::SessionMethod::ResetCombat);
 }
 void CombatSession::updatePortraits() { rustRun(rust::SessionMethod::UpdatePortraits); }
@@ -1117,6 +1121,91 @@ void CombatSession::switchNext(Character &previous, bool freeIntro, bool targetL
 }
 void CombatSession::switchHealer() { rustRun(rust::SessionMethod::SwitchHealer); }
 void CombatSession::performCurrent() { rustRun(rust::SessionMethod::PerformCurrent); }
+bool CombatSession::confirmDownedTeammateWithoutPopup() {
+    if (!combatScope_ || !engaged_ || inLiberation || confirmingDowned_ || party_.size() < 2)
+        return false;
+    const auto hud = vision_.party();
+    const double t = now();
+    if (!hud.visible || hud.current < 0 || hud.current >= int(party_.size()) || hud.size < 2) {
+        downedCandidateIndex_ = -1;
+        downedSince_ = -1;
+        return false;
+    }
+    const auto &current = *party_[size_t(hud.current)];
+    if (current.state.lastSwitchIn >= 0 && freezes.elapsed(t, current.state.lastSwitchIn) < 1.5) {
+        downedCandidateIndex_ = -1;
+        downedSince_ = -1;
+        return false;
+    }
+    int downedIdx = -1;
+    for (int i = 0; i < int(party_.size()); ++i) {
+        if (i == hud.current) continue;
+        const auto &member = party_[size_t(i)]->state;
+        if (member.switchCoolingDown(freezes, t)) continue;
+        if (vision_.downedMember(member.index, member.name)) {
+            downedIdx = i;
+            break;
+        }
+    }
+    if (downedIdx < 0) {
+        downedCandidateIndex_ = -1;
+        downedSince_ = -1;
+        return false;
+    }
+    if (downedCandidateIndex_ != downedIdx) {
+        downedCandidateIndex_ = downedIdx;
+        downedSince_ = t;
+        downedFrameSeq_ = context_.frameVersion;
+        return false;
+    }
+    if (downedFrameSeq_ == context_.frameVersion)
+        return false;
+    downedFrameSeq_ = context_.frameVersion;
+    if (t - downedSince_ < 1.0)
+        return false;
+
+    confirmingDowned_ = true;
+    struct Guard {
+        bool &flag;
+        ~Guard() { flag = false; }
+    } guard{confirmingDowned_};
+    downedCandidateIndex_ = -1;
+    downedSince_ = -1;
+
+    context_.input.release();
+    log(QString("检测到 %1 号位持续倒地，尝试切人确认…").arg(downedIdx + 1));
+    const double deadline = now() + 1.2;
+    double lastTap = -1;
+    while (now() < deadline) {
+        const double curNow = now();
+        if (lastTap < 0 || curNow - lastTap >= 0.25) {
+            lastTap = curNow;
+            context_.input.key(QString::number(party_[size_t(downedIdx)]->state.index + 1), 0.05);
+        }
+        context_.execution.wait(0.05);
+        context_.refresh();
+        if (vision_.deathDialog())
+            return true;
+        const auto nextHud = vision_.party();
+        if (nextHud.visible && nextHud.current == downedIdx) {
+            party_[size_t(hud.current)]->switchOut(false);
+            party_[size_t(downedIdx)]->state.current = true;
+            party_[size_t(downedIdx)]->state.lastSwitchIn = now();
+            log(QString("%1 号位成功切出，确认未阵亡，继续战斗").arg(downedIdx + 1));
+            return false;
+        }
+    }
+    if (vision_.deathDialog())
+        return true;
+    const auto endHud = vision_.party();
+    const auto &member = party_[size_t(downedIdx)]->state;
+    if (endHud.visible && endHud.current == hud.current && vision_.downedMember(member.index, member.name)) {
+        log(QString("%1 号位无复苏药且切人失败，确认阵亡，准备退本复活").arg(downedIdx + 1));
+        return true;
+    }
+    return false;
+}
+
 bool CombatSession::runAutoCombat() { return rustRun(rust::SessionMethod::RunAutoCombat) != 0; }
 bool CombatSession::active() { return rustRun(rust::SessionMethod::Active) != 0; }
 void CombatSession::rustRecover(rust::SessionMethod method, bool realmEntryAtHealPoint,

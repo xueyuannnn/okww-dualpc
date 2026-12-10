@@ -561,7 +561,7 @@ bool CombatSession::rustAccess(rust::SessionOp op, const double *a, double *out,
         out[0] = systemRunDialogConfirmed(context_.text(0, .7, .35, 1, .65));
         return true;
     case O::DeathDialog:
-        out[0] = vision_.deathDialog();
+        out[0] = vision_.deathDialog() || confirmDownedTeammateWithoutPopup();
         return true;
     case O::HudVisible: {
         const auto hud = vision_.party();
