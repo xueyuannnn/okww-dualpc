@@ -1017,6 +1017,7 @@ struct SessionRunner {
             }
             action(SessionOp::NextFrame);
         }
+        if (flag(SessionOp::DeathDialog)) fail(5.);
         if (useTyped && flag(SessionOp::LoadParty, {0.})) return;
         fail(13.);
     }

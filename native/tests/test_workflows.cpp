@@ -3185,6 +3185,133 @@ class WorkflowTests : public QObject {
         QVERIFY(!s.c.state->inCombat);
         QVERIFY(s.input.idle());
     }
+    void downedTeammateTrialSwitchHandlesAllBranches_data() {
+        QTest::addColumn<QString>("scenario");
+        for (auto name : {"brief-flicker", "alive-switches", "potion-popup", "no-potion-fail", "auto-combat-ignored"})
+            QTest::newRow(name) << QString(name);
+    }
+    void downedTeammateTrialSwitchHandlesAllBranches() {
+        QFETCH(QString, scenario);
+        try {
+        Scenes s;
+        s.clock.minimumStep = .02;
+        const QStringList names{"char_mortefi", "char_encore", "char_verina"};
+        auto makeCombatFrame = [&](const QString &name, int curSlot, bool downed1) {
+            QStringList items{"has_target", "world_earth_icon"};
+            for (int j = 0; j < 3; ++j)
+                if (j != curSlot)
+                    items << QString("char_%1_text").arg(j + 1);
+            s.frame(name, items);
+            for (int i = 0; i < names.size(); ++i) {
+                auto pattern = s.templates.pattern(names[i], s.size);
+                if (pattern.channels() == 1) cv::cvtColor(pattern, pattern, cv::COLOR_GRAY2BGR);
+                const auto area = s.templates.box(QString("box_char_%1").arg(i + 1), s.size);
+                if (i == 1 && downed1) {
+                    const int scaledTop = qRound(15 * s.size.height() / 1080.);
+                    const int scaledH = qRound(48 * s.size.height() / 1080.);
+                    const int hy = area.top() + qRound(79 * s.size.height() / 1080.);
+                    const int hh = std::max(2, qRound(3 * s.size.height() / 1080.));
+                    const int hx = area.left() - qRound(2 * s.size.height() / 1080.);
+                    const int hw = qRound(78 * s.size.height() / 1080.);
+                    cv::rectangle(s.frames[name], cv::Rect(area.left() + qRound(.20 * area.width()), area.top() + scaledTop,
+                                  qRound(.74 * area.width()), scaledH), cv::Scalar(90, 90, 90), -1);
+                    cv::rectangle(s.frames[name], cv::Rect(hx, hy, hw, hh), cv::Scalar(40, 40, 40), -1);
+                } else {
+                    pattern.copyTo(s.frames[name](cv::Rect(area.x(), area.y(), pattern.cols, pattern.rows)));
+                }
+            }
+        };
+        makeCombatFrame("combat0_downed", 0, true);
+        makeCombatFrame("combat0_alive", 0, false);
+        makeCombatFrame("combat1_alive", 1, false);
+        makeCombatFrame("combat2_downed", 2, true);
+        makeCombatFrame("combat2_alive", 2, false);
+        s.frame("death", {});
+        s.words["death"] = {s.word("选择复苏物品", .3, .2, .3), s.word("复苏", .6, .8)};
+        s.profile.set("AutoCombatTask", "Switch to Healer before and after Combat", false);
+        s.profile.set("AutoCombatTask", "_enabled", true);
+        s.profile.set("Task Recovery", "Recovery Retry Limit", 1);
+
+        int tapped2DuringTrial = 0, deadRecovered = 0, checks = 0;
+        QStringList logs;
+        s.c.info = [&](QString, QString text) { logs << text; };
+        s.action = [&](auto e) {
+            if (s.scene == "death" && s.keyUp(e, Input::keyCode("esc"))) {
+                s.scene = "world";
+                return;
+            }
+            if (e["op"] == "key" && !e["down"].toBool()) {
+                const int code = e["code"].toInt();
+                const bool isDownedScene = s.scene.endsWith("_downed");
+                if (code == Input::keyCode("1")) {
+                    s.scene = isDownedScene ? "combat0_downed" : "combat0_alive";
+                } else if (code == Input::keyCode("3")) {
+                    s.scene = isDownedScene ? "combat2_downed" : "combat2_alive";
+                } else if (code == Input::keyCode("2")) {
+                    if (isDownedScene)
+                        ++tapped2DuringTrial;
+                    if (!isDownedScene || scenario == "alive-switches")
+                        s.scene = "combat1_alive";
+                    else if (scenario == "potion-popup")
+                        s.scene = "death";
+                }
+            }
+        };
+
+        s.show("combat0_alive");
+        CombatSession combat(s.c, s.root, s.directory.path());
+        combat.targetEnemyTimeout = .05;
+        combat.onCombatCheck = [&] {
+            ++checks;
+            if (scenario == "brief-flicker") {
+                const bool flicker = s.clock.time >= .2 && s.clock.time < .6;
+                if (s.scene.startsWith("combat0")) s.scene = flicker ? "combat0_downed" : "combat0_alive";
+                if (s.scene.startsWith("combat2")) s.scene = flicker ? "combat2_downed" : "combat2_alive";
+            } else if (s.clock.time >= .2) {
+                if (s.scene == "combat0_alive") s.scene = "combat0_downed";
+                if (s.scene == "combat2_alive") s.scene = "combat2_downed";
+            }
+            if ((scenario == "brief-flicker" || scenario == "alive-switches" || scenario == "auto-combat-ignored") &&
+                s.clock.time >= 4.2) {
+                s.scene = "world";
+            }
+            return true;
+        };
+
+        if (scenario == "auto-combat-ignored") {
+            s.c.task = "AutoCombatTask";
+            QVERIFY(combat.runAutoCombat());
+            QVERIFY(std::none_of(logs.begin(), logs.end(), [](const QString &m) { return m.contains("尝试切人确认"); }));
+            QCOMPARE(deadRecovered, 0);
+        } else {
+            s.c.task = "FarmEchoTask";
+            CombatOptions opts{.waitSeconds = 2, .required = true, .target = true, .useLiberation = false, .recover = [&] { ++deadRecovered; }};
+            if (scenario == "potion-popup" || scenario == "no-potion-fail") {
+                bool threwRevived = false;
+                try {
+                    combat.combatOnce(opts);
+                } catch (const CharacterRevived &) {
+                    threwRevived = true;
+                } catch (const std::exception &e) {
+                    QFAIL(qPrintable(QString("Unexpected: %1 | logs: %2").arg(e.what(), logs.join(" ; "))));
+                }
+                QVERIFY2(threwRevived, qPrintable(logs.join(" ; ")));
+                QVERIFY2(tapped2DuringTrial >= 1, qPrintable(logs.join(" ; ")));
+                QCOMPARE(deadRecovered, 1);
+            } else if (scenario == "brief-flicker") {
+                QVERIFY(combat.combatOnce(opts));
+                QCOMPARE(tapped2DuringTrial, 0);
+                QCOMPARE(deadRecovered, 0);
+            } else if (scenario == "alive-switches") {
+                QVERIFY(combat.combatOnce(opts));
+                QVERIFY2(tapped2DuringTrial >= 1, qPrintable(logs.join(" ; ")));
+                QCOMPARE(deadRecovered, 0);
+            }
+        }
+        } catch (const std::exception &e) {
+            QFAIL(e.what());
+        }
+    }
     void combatRoundDistinguishesVictoryInterruptionDeathAndCancellation() {
         QFETCH(QString, scenario);
         Scenes s;

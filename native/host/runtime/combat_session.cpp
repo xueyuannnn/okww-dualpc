@@ -900,9 +900,11 @@ void CombatSession::resetCombat() {
     lastHealthSeen_ = -1;
     supportHandoffTarget_ = -1;
     downedCandidateIndex_ = -1;
+    downedCount_ = 0;
     downedSince_ = -1;
     downedFrameSeq_ = 0;
     confirmingDowned_ = false;
+    downedAliveCooldownUntil_.fill(-1);
     rustRun(rust::SessionMethod::ResetCombat);
 }
 void CombatSession::updatePortraits() { rustRun(rust::SessionMethod::UpdatePortraits); }
@@ -1128,18 +1130,17 @@ bool CombatSession::confirmDownedTeammateWithoutPopup() {
     const double t = now();
     if (!hud.visible || hud.current < 0 || hud.current >= int(party_.size()) || hud.size < 2) {
         downedCandidateIndex_ = -1;
+        downedCount_ = 0;
         downedSince_ = -1;
         return false;
     }
     const auto &current = *party_[size_t(hud.current)];
-    if (current.state.lastSwitchIn >= 0 && freezes.elapsed(t, current.state.lastSwitchIn) < 1.5) {
-        downedCandidateIndex_ = -1;
-        downedSince_ = -1;
+    if (current.state.lastSwitchIn >= 0 && freezes.elapsed(t, current.state.lastSwitchIn) < 1.5)
         return false;
-    }
     int downedIdx = -1;
     for (int i = 0; i < int(party_.size()); ++i) {
         if (i == hud.current) continue;
+        if (i < int(downedAliveCooldownUntil_.size()) && t < downedAliveCooldownUntil_[size_t(i)]) continue;
         const auto &member = party_[size_t(i)]->state;
         if (member.switchCoolingDown(freezes, t)) continue;
         if (vision_.downedMember(member.index, member.name)) {
@@ -1149,11 +1150,13 @@ bool CombatSession::confirmDownedTeammateWithoutPopup() {
     }
     if (downedIdx < 0) {
         downedCandidateIndex_ = -1;
+        downedCount_ = 0;
         downedSince_ = -1;
         return false;
     }
     if (downedCandidateIndex_ != downedIdx) {
         downedCandidateIndex_ = downedIdx;
+        downedCount_ = 1;
         downedSince_ = t;
         downedFrameSeq_ = context_.frameVersion;
         return false;
@@ -1161,7 +1164,8 @@ bool CombatSession::confirmDownedTeammateWithoutPopup() {
     if (downedFrameSeq_ == context_.frameVersion)
         return false;
     downedFrameSeq_ = context_.frameVersion;
-    if (t - downedSince_ < 1.0)
+    ++downedCount_;
+    if (downedCount_ < 2 || t - downedSince_ < 1.0)
         return false;
 
     confirmingDowned_ = true;
@@ -1170,6 +1174,7 @@ bool CombatSession::confirmDownedTeammateWithoutPopup() {
         ~Guard() { flag = false; }
     } guard{confirmingDowned_};
     downedCandidateIndex_ = -1;
+    downedCount_ = 0;
     downedSince_ = -1;
 
     context_.input.release();
@@ -1191,6 +1196,8 @@ bool CombatSession::confirmDownedTeammateWithoutPopup() {
             party_[size_t(hud.current)]->switchOut(false);
             party_[size_t(downedIdx)]->state.current = true;
             party_[size_t(downedIdx)]->state.lastSwitchIn = now();
+            if (downedIdx >= 0 && downedIdx < int(downedAliveCooldownUntil_.size()))
+                downedAliveCooldownUntil_[size_t(downedIdx)] = now() + 5.0;
             log(QString("%1 号位成功切出，确认未阵亡，继续战斗").arg(downedIdx + 1));
             return false;
         }

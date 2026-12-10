@@ -67,9 +67,11 @@ class CombatSession final : public CombatHost {
     std::array<i64, 2> switchSentAt_{};
     uint64_t workshopSwitchMarked_ = 0;
     int downedCandidateIndex_ = -1;
+    int downedCount_ = 0;
     double downedSince_ = -1;
     uint64_t downedFrameSeq_ = 0;
     bool confirmingDowned_ = false;
+    std::array<double, 3> downedAliveCooldownUntil_{{-1, -1, -1}};
     std::optional<bool> roundChallengeResult_;
     bool confirmDownedTeammateWithoutPopup();
     void recordSwitchInput(size_t mode);
