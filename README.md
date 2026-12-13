@@ -1,17 +1,19 @@
 # OKWW双机版 · OKWW-DualPC
 
-鸣潮双机自动化工具，支持自动战斗、一键日常、声骸副本循环和角色代码工坊。
+我做这个双机版，是想把《鸣潮》的画面识别和键鼠控制放到另一台电脑上。游戏机照常运行，副机用采集卡读画面，通过 KMBox Net 发键鼠输入。只有一台电脑也能用，可以选 DXGI 采集和 SendInput；需要玩网页端云·鸣潮时，有独立的采集入口。
 
-双机模式通过采集卡读取画面、KMBox Net 发送键鼠操作；也可使用本机 DXGI 截图搭配 SendInput，也支持网页云·鸣潮。业务内核使用 Rust，负责内置任务、角色连招、识别策略和设备控制；C++ 保留 Qt 界面及底层 SDK 适配，工坊、通用脚本和活动流程使用独立 Python 环境。
+目前能跑每日任务和常用副本。刷声骸可以指定副本和轮数，自动战斗可以按队伍换用内置连招或工坊脚本。主程序和内置连招用 C++，界面用 Qt 6，工坊脚本在独立的 Python 进程里运行。
 
-基于 [OK-WW](https://github.com/ok-oldking/ok-wuthering-waves)、[OK-WW Enhanced](https://github.com/zzc-tongji/ok-ww-enhanced) 和 [ok-script](https://github.com/ok-oldking/ok-script) 开发。当前版本为 **0.2.0-beta.48**，支持 Windows 10／11 x64。
+当前公开预览版是 [0.2.0-beta.175](https://github.com/xueyuannnn/okww-dualpc/releases/tag/v0.2.0-beta.175)，支持 Windows 10／11 x64。这版主要修了队友倒地确认和切人超时。第一次安装需要固定环境包和累计更新包，已有匹配环境只用更新后者。
+
+项目基于 [OK-WW](https://github.com/ok-oldking/ok-wuthering-waves)、[OK-WW Enhanced](https://github.com/zzc-tongji/ok-ww-enhanced) 和 [ok-script](https://github.com/ok-oldking/ok-script) 开发。
 
 ## 下载与安装
 
 | 下载 | 用途 |
 | --- | --- |
 | **[① 固定环境包](https://github.com/xueyuannnn/okww-dualpc/releases/tag/environment-win10-11-x64-67a1e8aae098)** · 约 625 MB | 首次安装下载一次，包含运行库、Python 和识别模型 |
-| **[② beta.48 累计增量包](https://github.com/xueyuannnn/okww-dualpc/releases/tag/v0.2.0-beta.48)** · 约 21 MB | 程序、脚本和界面资源；每个版本只需安装这一份 |
+| **[② beta.175 累计更新包](https://github.com/xueyuannnn/okww-dualpc/releases/tag/v0.2.0-beta.175)** · 约 22 MB | 程序、脚本和界面资源；每个版本只需安装这一份 |
 | [其他版本](https://github.com/xueyuannnn/okww-dualpc/releases) · [使用说明](docs/usage.md) · [问题反馈](https://github.com/xueyuannnn/okww-dualpc/issues) | 源码和校验文件在对应版本的 Assets 中 |
 
 **首次安装**：下载①和②，将两个 ZIP 内的 `OKWW-DualPC-full` 文件夹合并解压到同一个位置，运行其中的 `OKWW-DualPC-Native-Dev.exe`，无需另装 Python。
