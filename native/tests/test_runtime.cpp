@@ -297,6 +297,27 @@ class RuntimeTests : public QObject {
         QVERIFY(backend.snapshot()["armed"].toBool());
         QVERIFY(backend.snapshot()["input_fault"].toObject().isEmpty());
     }
+    void heartbeatFaultDuringCaptureRecoveryStaysDisarmedUntilFreshFrame() {
+        BackendCaptureFixture fixture;
+        auto &backend = fixture.backend;
+        backend.arm(true);
+        fixture.publish(3000.);
+        fixture.setCaptureRecovery("DXGI test");
+        BackendCaptureFixture::heartbeatStall(backend);
+        QVERIFY(backend.waitingForCaptureAfterHeartbeat());
+        QVERIFY(!backend.tryRecoverTaskHeartbeat());
+        QVERIFY(!backend.snapshot()["armed"].toBool());
+        fixture.setCaptureRecovery({});
+        fixture.publish();
+        QVERIFY(backend.tryRecoverTaskHeartbeat());
+        QVERIFY(!backend.waitingForCaptureAfterHeartbeat());
+        QVERIFY(backend.snapshot()["armed"].toBool());
+        fixture.setCaptureRecovery("DXGI test");
+        BackendCaptureFixture::heartbeatStall(backend);
+        BackendCaptureFixture::expireHeartbeatRecovery(backend);
+        QVERIFY(!backend.waitingForCaptureAfterHeartbeat());
+        QVERIFY(!backend.tryRecoverTaskHeartbeat());
+    }
     void stopDuringCaptureRecoveryCancelsWithoutSendingMoreActions() {
         Harness h;
         QTemporaryDir directory;
@@ -434,18 +455,19 @@ class RuntimeTests : public QObject {
         input.move({800,600});
         QCOMPARE(h.events[1]["op"].toString(),QString("absolute"));
         QCOMPARE(h.events[1]["x"].toInt(),800);
+        const double movedAt=h.events[1]["time"].toDouble();
         input.buttonDown();
-        QVERIFY(h.events.last()["time"].toDouble() >= .12);
+        QVERIFY(std::abs(h.events.last()["time"].toDouble()-movedAt-.07)<1e-9);
         input.buttonUp();
         input.release();
     }
-    void positionedActionsWaitAtLeast120msWithoutDelayingRawCombatOrDragging() {
+    void positionedActionsRespectSettleAndRawInputKeepsItsOwnTiming() {
         Harness h;
         Input input(h.config, {1920, 1080}, true, h.transport, h.execution);
         input.taskClick({400, 300});
         QCOMPARE(h.events[0]["op"].toString(), QString("absolute"));
-        QVERIFY(std::abs(h.events[1]["time"].toDouble() - .12) < 1e-9);
-        QVERIFY(std::abs(h.events[2]["time"].toDouble() - .24) < 1e-9);
+        QVERIFY(std::abs(h.events[1]["time"].toDouble() - .07) < 1e-9);
+        QVERIFY(std::abs(h.events[2]["time"].toDouble() - .13) < 1e-9);
         input.move({600, 300});
         h.execution.wait(.15);
         const auto alreadyWaited = h.clock.now();
@@ -455,15 +477,18 @@ class RuntimeTests : public QObject {
         input.release();
         const auto raw = h.clock.now();
         input.click({}, .005);
-        QVERIFY(std::abs(h.clock.now() - raw - .02) < 1e-9);
+        QVERIFY(std::abs(h.clock.now() - raw - .015) < 1e-9);
         const auto drag = h.clock.now();
         input.swipe({100, 100}, {500, 500}, 300);
-        QVERIFY(std::abs(h.clock.now() - drag - .42) < 1e-9);
+        QVERIFY(std::abs(h.clock.now() - drag - .37) < 1e-9);
         input.move({700, 700});
         const auto wheel = h.clock.now();
         input.scroll(1);
-        QVERIFY(std::abs(h.events.last()["time"].toDouble() - wheel - .12) < 1e-9);
-        h.config.set("kmbox.position_settle", .1);
+        QVERIFY(std::abs(h.events.last()["time"].toDouble() - wheel - .07) < 1e-9);
+        h.config.set("kmbox.dry_run", true);
+        h.config.set("kmbox.position_settle", .02);
+        h.config.validateBox();
+        h.config.set("kmbox.position_settle", .019);
         QVERIFY_THROWS_EXCEPTION(std::runtime_error, h.config.validateBox());
     }
     void positionedActionCanBePausedBeforeAnyButtonIsPressed() {
@@ -896,7 +921,7 @@ class RuntimeTests : public QObject {
         QVERIFY(std::abs(h.clock.now() - .12) < 1e-9);
         input.click({}, .005);
         QCOMPARE(h.events[h.events.size() - 2]["op"].toString(), QString("button"));
-        QVERIFY(std::abs(h.clock.now() - .14) < 1e-9);
+        QVERIFY(std::abs(h.clock.now() - .135) < 1e-9);
     }
     void cancelledHeavyReleases() {
         Harness h;

@@ -1,6 +1,8 @@
 #pragma once
 #include "reference_stamina.hpp"
 #include <opencv2/imgproc.hpp>
+#include <opencv2/imgcodecs.hpp>
+#include "../host/runtime/diagnostics.hpp"
 namespace okww::runtime::stamina_actions_test {
 struct ClockProbe : Clock {
     double time = 0;
@@ -131,7 +133,9 @@ template <bool Rust> QJsonObject cube(int scene, int reserveGain = 0) {
     return output;
 }
 enum class ClaimEvidence { Receipt, Missing, OneFrame, Balance, Settlement, SettlementTitle };
-QJsonObject claim(int scene, bool rust, bool confirmTransfer = false, ClaimEvidence evidence = ClaimEvidence::Receipt) {
+enum class RewardReturn { Immediate, DelayedTemplate, TextOnly, ReceiptOverlay, UnverifiedOverlay };
+QJsonObject claim(int scene, bool rust, bool confirmTransfer = false, ClaimEvidence evidence = ClaimEvidence::Receipt,
+                  RewardReturn returned = RewardReturn::Immediate, int once = 60) {
     const auto root = QString(OKWW_SOURCE_ROOT);
     QTemporaryDir directory;
     Templates templates(root + "/assets/coco_annotations.json");
@@ -143,7 +147,7 @@ QJsonObject claim(int scene, bool rust, bool confirmTransfer = false, ClaimEvide
     QJsonArray events;
     QString stage = "claim";
     QPointF pointer;
-    int clicks = 0, reads = 0, sources = 0, receiptSamples = 0;
+    int clicks = 0, reads = 0, sources = 0, receiptSamples = 0, retryFrames = 0;
     bool transferred = false;
     QMap<QString, cv::Mat> images;
     const auto frame = [&](QString name, QStringList features) {
@@ -159,6 +163,19 @@ QJsonObject claim(int scene, bool rust, bool confirmTransfer = false, ClaimEvide
     };
     frame("claim", {"claim_stamina_sign", "confirm_btn_hcenter_vcenter", "cancel_button_hcenter_vcenter"});
     frame("world", {});
+    frame("obtained", {});
+    const bool receiptOverlay = returned == RewardReturn::ReceiptOverlay || returned == RewardReturn::UnverifiedOverlay;
+    std::unique_ptr<Ocr> receiptOcr;
+    const auto recorded = qEnvironmentVariable("OKWW_STAMINA_RECEIPT_SCREENSHOT");
+    if (returned == RewardReturn::ReceiptOverlay && once == 60 && !recorded.isEmpty()) {
+        QFile file(recorded);
+        if (!file.open(QIODevice::ReadOnly)) fail("Cannot open the stamina receipt screenshot");
+        const auto bytes = file.readAll();
+        const std::vector<uchar> encoded(bytes.begin(), bytes.end());
+        images["obtained"] = cv::imdecode(encoded, cv::IMREAD_COLOR);
+        if (images["obtained"].empty()) fail("Cannot decode the stamina receipt screenshot");
+        receiptOcr = std::make_unique<Ocr>(qEnvironmentVariable("OKWW_STAMINA_RECEIPT_MODELS"));
+    }
     frame("refill", {"gem_add_stamina"});
     frame("retry", scene & 16 ? QStringList{"claim_stamina_sign"}
                               : QStringList{"claim_stamina_sign", "confirm_btn_hcenter_vcenter",
@@ -174,8 +191,11 @@ QJsonObject claim(int scene, bool rust, bool confirmTransfer = false, ClaimEvide
                 ++clicks;
                 if (stage == "claim")
                     stage = scene & 1 ? "refill" : "world";
-                else if (stage == "refill" && confirmTransfer)
+                else if (stage == "refill" && confirmTransfer) {
                     transferred = true;
+                    if (receiptOverlay) stage = "obtained";
+                } else if (stage == "obtained" && pointer.y() >= 1080 * .84 && pointer.y() <= 1080 * .96)
+                    stage = "retry";
                 else if (stage == "retry" && !(scene & 32))
                     stage = "world";
             }
@@ -186,23 +206,50 @@ QJsonObject claim(int scene, bool rust, bool confirmTransfer = false, ClaimEvide
         },
         execution);
     const int currents[]{0, 40, 60, 120};
-    const int current = currents[(scene / 2) % 4], reserve = scene & 4 ? 120 : 0;
+    const bool smallTransfer = returned != RewardReturn::Immediate;
+    const int current = receiptOverlay ? 1 : (smallTransfer ? 115 : currents[(scene / 2) % 4]);
+    const int reserve = receiptOverlay ? 480 : (smallTransfer ? 19 : (scene & 4 ? 120 : 0));
+    const int added = receiptOverlay ? 119 : (smallTransfer ? 6 : 60);
+    const int converted = receiptOverlay ? 119 : (smallTransfer ? 5 : 60);
     TaskContext context(
         execution, input, templates, profile,
         [&] {
             ++sources;
+            if (stage == "retry" && (returned == RewardReturn::TextOnly ||
+                (returned == RewardReturn::DelayedTemplate && ++retryFrames < 4)))
+                return images["world"];
             return images[stage];
         },
         [&](const cv::Mat &, QRect area, double threshold) {
             ++reads;
             events.append(QJsonObject{
                 {"read", reads}, {"area", rectangle(area)}, {"threshold", threshold}, {"time", clock.time}});
+            if (stage == "obtained") {
+                if (receiptOcr) {
+                    const auto lines = receiptOcr->read(images["obtained"], area, threshold);
+                    QJsonArray texts;
+                    for (const auto &line : lines) texts.append(line.json());
+                    events.append(QJsonObject{{"receipt_area", rectangle(area)}, {"lines", texts}});
+                    return lines;
+                }
+                QVector<TextLine> lines;
+                if (returned == RewardReturn::ReceiptOverlay && area.contains(960, 275))
+                    lines.append({"获得", {914, 253, 94, 46}, .99});
+                if (area.contains(960, 955))
+                    lines.append({"点击空白处继续", {880, 942, 161, 25}, .99});
+                return lines;
+            }
             if (stage == "refill" && area.y() > 1080 * .14 && area.y() < 1080 * .16)
                 return QVector<TextLine>{{"兑换结晶波片", {360, 194, 170, 30}, .99}};
             if (stage == "refill" && area.y() > 1080 * .66 && area.y() < 1080 * .68)
                 return QVector<TextLine>{{"确认", {1300, 765, 68, 30}, .99}};
             if (area.height() > 1080 * .2) {
                 ++receiptSamples;
+                if (stage == "retry" && returned == RewardReturn::TextOnly)
+                    return QVector<TextLine>{{"领取奖励",{302,202,160,46},.99},
+                        {"可消耗结晶波片领取对应奖励，请确认是否领取？",{592,453,730,45},.99},
+                        {"60",{400,783,65,38},.99},{"单倍领取",{550,783,175,42},.99},
+                        {"120",{1228,786,70,38},.99},{"双倍领取",{1376,786,170,42},.99}};
                 if (stage == "world" && (evidence == ClaimEvidence::Settlement || evidence == ClaimEvidence::SettlementTitle)) {
                     QVector<TextLine> lines{{"挑战成功", {850, 290, 220, 52}, .99}};
                     if (evidence == ClaimEvidence::Settlement) {
@@ -217,8 +264,8 @@ QJsonObject claim(int scene, bool rust, bool confirmTransfer = false, ClaimEvide
                 return QVector<TextLine>{};
             }
             const auto spent = evidence == ClaimEvidence::Balance && stage == "world" ? 60 : 0;
-            return QVector<TextLine>{{QString("%1/240").arg(current + (transferred ? 60 : 0) - spent), {1000, 20, 100, 30}, .99},
-                                     {QString::number(reserve - (transferred ? 60 : 0)), {900, 20, 50, 30}, .99}};
+            return QVector<TextLine>{{QString("%1/240").arg(current + (transferred ? added : 0) - spent), {1000, 20, 100, 30}, .99},
+                                     {QString::number(reserve - (transferred ? converted : 0)), {900, 20, 50, 30}, .99}};
         });
     context.task = "TacetTask2";
     context.taskOverrides = {{"Reward Claim Mode", scene & 2 ? "Single" : "Prefer Double"}};
@@ -234,14 +281,17 @@ QJsonObject claim(int scene, bool rust, bool confirmTransfer = false, ClaimEvide
     const int remaining = limits[(scene / 4) % 4];
     try {
         if (rust) {
-            const auto result = claimStamina(context, 60, remaining, (scene & 8) != 0);
+            const auto result = claimStamina(context, once, remaining, (scene & 8) != 0);
             output["result"] = QJsonArray{result.used, result.repeat};
         } else {
             const auto result =
-                reference_stamina::reference_claimStamina(context, 60, remaining, (scene & 8) != 0);
+                reference_stamina::reference_claimStamina(context, once, remaining, (scene & 8) != 0);
             output["result"] = QJsonArray{result.used, result.repeat};
         }
         output["error"] = "";
+    } catch (const ExecutionFailure &e) {
+        output["error"] = QString::fromUtf8(e.what());
+        output["execution_failure"] = e.details;
     } catch (const std::exception &e) {
         output["error"] = QString::fromUtf8(e.what());
     }
@@ -254,7 +304,7 @@ QJsonObject claim(int scene, bool rust, bool confirmTransfer = false, ClaimEvide
         output["transfer_confirmed"] = context.state->staminaConfirmation == TaskState::StaminaConfirmation::Confirmed;
     if (evidence != ClaimEvidence::Receipt) {
         if (context.state->staminaConfirmation == TaskState::StaminaConfirmation::Pending) {
-            try { claimStamina(context, 60, remaining, (scene & 8) != 0); }
+            try { claimStamina(context, once, remaining, (scene & 8) != 0); }
             catch (const std::exception &e) { output["retry_error"] = QString::fromUtf8(e.what()); }
         }
         output["confirmed"] = context.state->staminaConfirmation == TaskState::StaminaConfirmation::Confirmed;

@@ -4,6 +4,30 @@ using namespace okww::runtime;
 class DomainContracts : public QObject {
     Q_OBJECT
   private slots:
+    void tacetCountdownUsesTheInGameTimerText() {
+        QVERIFY(tacetCountdownVisible({{"G04:19:40", {}, .95}}));
+        QVERIFY(tacetCountdownVisible({{"04：19：40", {}, .95}}));
+        QVERIFY(tacetCountdownVisible({{"G 04 : 19 . 40", {}, .88}}));
+        QVERIFY(!tacetCountdownVisible({{"01:23", {}, .99}}));
+        QVERIFY(!tacetCountdownVisible({{"确认离开", {}, .99}, {"119", {}, .95}, {"4/20", {}, .95}}));
+    }
+    void tacetContinuesTheSameRoundBeforeSeekingRewards() {
+        const auto attempt = domain_test::trace(3, true, 1);
+        QVERIFY2(attempt["error"].toString().isEmpty(), qPrintable(attempt["error"].toString()));
+        QStringList sequence;
+        for (const auto &entry : attempt["events"].toArray()) {
+            const auto event = entry.toObject();
+            const auto op = event["op"].toString();
+            if (op == "combat" || op == "treasure" || op == "claim") sequence.append(op);
+        }
+        QCOMPARE(sequence, (QStringList{"combat", "combat", "treasure", "claim"}));
+        const auto unresolved = domain_test::trace(3, true, -1);
+        QCOMPARE(unresolved["error"].toString(), QString("未能重获目标"));
+        for (const auto &entry : unresolved["events"].toArray()) {
+            const auto op = entry.toObject()["op"].toString();
+            QVERIFY(op != "treasure" && op != "claim" && op != "key");
+        }
+    }
     void flow_data() {
         QTest::addColumn<int>("scene");
         for (int i = 0; i < 1024; ++i)

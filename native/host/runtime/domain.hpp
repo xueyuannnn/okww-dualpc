@@ -27,6 +27,7 @@ class DomainFarm {
     FarmResult farm(DomainKind kind, int mustUse, bool exactCount, const QJsonObject &config,
                     bool reuseBook = false);
 };
+bool tacetCountdownVisible(const QVector<TextLine> &lines);
 int domainCost(DomainKind kind);
 int domainCountLimit(int requested, int totalStamina, int cost);
 } // namespace okww::runtime

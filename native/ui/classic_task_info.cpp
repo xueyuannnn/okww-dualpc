@@ -1,4 +1,5 @@
 #include "window.hpp"
+#include "light_tone.hpp"
 namespace okww {
 QWidget *Window::buildExecutionProgress() {
     auto widget = new QWidget;
@@ -14,7 +15,7 @@ QWidget *Window::buildExecutionProgress() {
     auto count = new QLabel;
     count->setObjectName("executionCount");
     count->setAlignment(Qt::AlignLeft);
-    count->setStyleSheet("font-weight: 600; color: #1677d2;");
+    count->setWordWrap(true);
     layout->addLayout(row);
     layout->addWidget(count);
     auto bar = new QProgressBar;
@@ -27,6 +28,7 @@ QWidget *Window::buildExecutionProgress() {
     auto estimate = new QLabel("完整流程将在任务开始后列出；预计耗时会随本机运行记录调整。");
     estimate->setObjectName("executionEstimate");
     estimate->setProperty("caption", true);
+    estimate->setWordWrap(true);
     layout->addWidget(estimate);
     auto steps = new QTreeWidget;
     steps->setObjectName("executionFlow");
@@ -36,20 +38,22 @@ QWidget *Window::buildExecutionProgress() {
     steps->setIndentation(0);
     steps->setSelectionMode(QAbstractItemView::NoSelection);
     steps->setFocusPolicy(Qt::NoFocus);
-    steps->setFixedHeight(156);
+    steps->setMinimumHeight(108);
+    steps->header()->setStretchLastSection(false);
     steps->header()->setSectionResizeMode(0, QHeaderView::Stretch);
     for (int column = 1; column < 4; ++column) steps->header()->setSectionResizeMode(column, QHeaderView::ResizeToContents);
     new QTreeWidgetItem(steps, {"等待开始任务", "待机", "—", "—"});
-    layout->addWidget(steps);
+    layout->addWidget(steps, 1);
     taskProgressPanels_.append(widget);
     return widget;
 }
-QWidget *Window::buildTaskInfo(bool trigger) {
-    const int index = trigger ? 1 : 0;
+QWidget *Window::buildTaskInfo(bool trigger,bool overview) {
+    const int index = overview ? 2 : trigger ? 1 : 0;
     auto frame = new QFrame;
     frame->setObjectName("taskRunPanel");
     frame->setProperty("classicCard", true);
-    frame->setFixedHeight(356);
+    if(overview) frame->setMinimumHeight(170);
+    else frame->setFixedHeight(356);
     auto layout = new QVBoxLayout(frame);
     layout->setContentsMargins(18, 14, 18, 14);
     layout->setSpacing(12);
@@ -67,7 +71,7 @@ QWidget *Window::buildTaskInfo(bool trigger) {
     bar->addWidget(party, 2);
     layout->addLayout(bar);
     auto metrics = new QHBoxLayout;
-    metrics->setSpacing(28);
+    metrics->setSpacing(16);
     const QStringList names{"已运行", "视频采集", "键鼠控制"};
     for (int column = 0; column < names.size(); ++column) {
         auto metric = new QVBoxLayout;
@@ -83,7 +87,9 @@ QWidget *Window::buildTaskInfo(bool trigger) {
         taskInfoValues_[index][column] = value;
     }
     layout->addLayout(metrics);
-    layout->addWidget(buildExecutionProgress());
+    auto progress=buildExecutionProgress();
+    if(overview) if(auto flow=progress->findChild<QTreeWidget*>("executionFlow"))flow->hide();
+    layout->addWidget(progress);
     taskInfoPanels_[index] = frame;
     return frame;
 }
@@ -107,7 +113,7 @@ void Window::refreshTaskInfo() {
         : devicesRunning_ ? QString("待机 · 设备已连接")
         : taskRunClock_.isValid() ? QString("已停止 · 可重新开始任务")
         : QString("待机 · 等待开始任务");
-    for (int index = 0; index < 2; ++index) {
+    for (size_t index = 0; index < taskInfoPanels_.size(); ++index) {
         if (!taskInfoPanels_[index]) continue;
         auto title = taskInfoPanels_[index]->findChild<QLabel *>("taskInfoTitle");
         title->setText(state);
@@ -206,7 +212,9 @@ void Window::refreshTaskInfo() {
                 item->setText(2, state == "skipped" ? "—" : expected > 0 ? "约 " + duration(expected) : "待估算");
                 item->setToolTip(2, step["estimate_source"] == "history" ? "根据本机已完成项目的最近运行记录估算" : "参考耗时；战斗、加载及重试可能延长时间");
                 item->setText(3, state == "pending" || state == "skipped" ? "—" : duration(elapsed));
-                const auto color = state == "running" ? QColor("#1677d2") : state == "failed" ? QColor("#bc3b37") : palette().text().color();
+                const bool dark = qApp->palette().window().color().lightness() < 128;
+                const auto color = state == "running" ? QColor(dark ? "#c9b6ff" : controls::day().onTint)
+                    : state == "failed" ? QColor(dark ? "#ffb9c6" : "#9b253a") : palette().text().color();
                 for (int column = 0; column < 4; ++column) item->setForeground(column, color);
             }
             const int settled = completed + skipped, left = flow.size() - settled;
@@ -230,7 +238,7 @@ void Window::refreshTaskInfo() {
         item->setText(1,automation_ ? "执行中" : "待机");
         item->setText(2,"待估算");
         item->setText(3,"—");
-        estimate->setText("未提供完整流程的脚本显示当前步骤；持续运行的任务不显示完成时间。");
+        estimate->setText("脚本未提供完整流程时只显示当前步骤。持续任务不估算结束时间。");
         count->setText(known ? QString("%1 / %2 %3").arg(current,0,'g',8).arg(total,0,'g',8).arg(unit)
             : automation_ ? "正在执行" : taskProgress_.isEmpty() ? "" : "已暂停 / 停止");
         bar->setRange(0,automation_ && !known ? 0 : 1000);

@@ -385,6 +385,9 @@ int32_t okww_rs_business_task_kind(const uint8_t *id, size_t length) {
     if (sv == "GalGameTask") return 13;
     if (sv == "RahaiBlocksTask") return 14;
     if (sv == "CultivationTask") return 15;
+    if (sv == "TowerTask") return 16;
+    if (sv == "WastesTask") return 17;
+    if (sv == "MatrixTask") return 18;
     return -1;
 }
 

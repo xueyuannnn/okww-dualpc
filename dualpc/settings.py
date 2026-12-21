@@ -95,10 +95,10 @@ class Settings:
             raise ValueError("move_interval must be between 0 and 0.1 seconds")
         if not local_input and (not math.isfinite(b.home_wait) or not 0 <= b.home_wait <= 1):
             raise ValueError("home_wait must be between 0 and 1 second")
-        if not math.isfinite(b.position_settle) or not 0.11 <= b.position_settle <= 1:
-            raise ValueError("position_settle must be between 0.11 and 1 second")
-        if not math.isfinite(b.ui_click_hold) or not 0.1 <= b.ui_click_hold <= 0.5:
-            raise ValueError("ui_click_hold must be between 0.1 and 0.5 seconds")
+        if not math.isfinite(b.position_settle) or not 0.02 <= b.position_settle <= 1:
+            raise ValueError("position_settle must be between 0.02 and 1 second")
+        if not math.isfinite(b.ui_click_hold) or not 0.02 <= b.ui_click_hold <= 0.5:
+            raise ValueError("ui_click_hold must be between 0.02 and 0.5 seconds")
         if b.protocol not in {"kmbox_net", "sendinput"}:
             raise ValueError("请选择 KMBox Net 或 SendInput")
         if b.protocol == 'sendinput' and b.target_enabled and b.target.get('kind') != 'window':

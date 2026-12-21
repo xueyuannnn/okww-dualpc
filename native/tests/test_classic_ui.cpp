@@ -1,10 +1,21 @@
+#include <QSlider>
+#include <QTreeWidget>
+#include <QTabBar>
 #include "runtime/scheduler.hpp"
 #include "runtime/scripts.hpp"
+#include "runtime/team_store.hpp"
 #include "runtime/template_store.hpp"
+#include "runtime/axis_recorder.hpp"
 #include "window.hpp"
+#include "axis_video.hpp"
 #include <QtTest>
+#include <QtTest/qtestwheel.h>
+#include "runtime/endgame_plan.hpp"
 #include <QDesktopServices>
+#include <QClipboard>
 #include <QUrlQuery>
+#include "visible_pointer.hpp"
+#include "role_archive.hpp"
 using namespace okww;
 namespace okww {
 struct WindowStartupTestAccess {
@@ -46,6 +57,41 @@ struct WindowStartupTestAccess {
         window.refreshPreviewRecognition();
     }
     static int recognitionInterval(const Window &window) { return window.recognitionTimer_.interval(); }
+    static const runtime::TaskQueue &queue(const Window &window) { return window.taskQueue_; }
+    static void sampleWorkshop(Window &window) {
+        QJsonArray entries;
+        for(int i=0;i<4;++i)entries.append(QJsonObject{{"id",QString("fixture-%1").arg(i)},
+            {"team","verina,sanhua,encore"},{"team_display","维里奈 / 散华 / 安可"},
+            {"name_display",QString("样本方案 %1").arg(i)},{"description_display",QString("离线简介 %1").arg(i)},
+            {"author","验收夹具"},{"version","1.0"},{"compatible",true},{"downloaded",true}});
+        window.workshopCatalog_={{"entries",entries}};
+        emit window.workshopCatalogUpdated(window.workshopCatalog_);
+    }
+    // Only stage the local model. Never dispatch a real task or open a device.
+    static bool activeQueueFixture(Window &w) {
+        auto &q=w.taskQueue_;
+        if (!qApp->property("offlineReview").toBool() || w.automation_ || w.pendingStart_ ||
+            !w.currentTask_.isEmpty() || w.devicesRunning_ || !q.begin()) return false;
+        auto next=q.dispatch();
+        if(!next||!q.started(next->id))return false;
+        w.refreshQueue_();
+        return true;
+    }
+    static bool settleQueueFixture(Window &w) {
+        auto &q=w.taskQueue_;
+        const auto id=q.activeId();
+        if(id.isEmpty()||w.queueSkipPending_!=id||!q.pausePending()||
+           !q.finished(id,runtime::TaskQueue::Status::Skipped))return false;
+        q.engineIdle();w.queueSkipPending_.clear();
+        w.refreshQueue_();
+        return !q.running()&&!w.devicesRunning_&&!w.pendingStart_&&!w.automation_;
+    }
+    static void appendLog(Window &window, const QString &message) { window.log(message); }
+    static void setTaskField(Window &window,const QString &task,const QString &key,QJsonValue value,
+                             std::function<void()> done) {
+        window.send({{"op","task_config"},{"task",task},{"key",key},{"value",value}},
+                    [done](auto) { done(); });
+    }
 };
 }
 class MailRecorder final : public QObject {
@@ -66,6 +112,7 @@ class ClassicUiTests final : public QObject {
         config.set("kmbox.port", 12345);
         config.set("kmbox.uuid", "12345678");
         config.set("kmbox.dry_run", true);
+        config.set("kmbox.position_settle", 0.11);
         config.save(data.path() + "/dualpc.json");
         auto window = std::make_unique<Window>(root, data.path(), QString{}, std::move(connector));
         window->show();
@@ -86,7 +133,866 @@ class ClassicUiTests final : public QObject {
     runtime::Profile profile(const QTemporaryDir &data) {
         return runtime::Profile(data.path() + "/configs-dualpc", root + "/native/resources/catalog.json");
     }
+    std::unique_ptr<Window> pointerWindow(QTemporaryDir &data){return pointerWindow(data.path());}
+    std::unique_ptr<Window> pointerWindow(const QString &data){
+        if(!QFile::exists(data+"/dualpc.json"))writeJson(data+"/dualpc.json",Config::defaults().json);
+        return std::make_unique<Window>(root,data,QString{},
+            [](Backend &,const Config &){fail("离线点击测试禁止连接设备");},
+            [](const Config &){return QJsonArray{};});
+    }
+    #include "tower_floor_journey.hpp"
+    #include "atlas_journey.hpp"
+    #include "raid_journey.hpp"
+    #include "formation_journey.hpp"
+    #include "daily_journey.hpp"
+    #include "workspace_journey.hpp"
+    #include "workspace_boundaries.hpp"
   private slots:
+    void raidModeMemory(){exerciseRaidModes();}
+    void middleFloorJourney(){exerciseTowerFloorJourney();}
+    void raidSmoothRoster(){exerciseRaidScroller();}
+    void raidPlanRoundTrip(){exerciseRaidPlans();}
+    void atlasPointerJourney(){exerciseAtlas();}
+    void saveAndRelaunchAllFormations(){exerciseFormationJourney();}
+    void homeAndDeviceControls(){exerciseHomeAndDevice();}
+    void axisAndWorkshopControls(){exerciseAxisAndTeams();}
+    void settingsAndLogControls(){exerciseSettings();}
+    void endgamePointerControls(){exerciseEndgameControls();}
+    void detailGuideControls(){exerciseGuideDetails();}
+    void activeQueueControls(){exerciseQueueControls();}
+    void queueAndDockPointerRoundTrip(){exerciseQueue();}
+    void dailyStrategyPointerRoundTrip(){exerciseDailyStrategy();}
+    void guidePresetRoundTrip(){exerciseGuidePresets();}
+    void guideAndMergePointerRoundTrip(){exerciseGuides();}
+    void directFormationNavigation_data(){
+        QTest::addColumn<int>("mode");
+        QTest::newRow("tower")<<0;QTest::newRow("wastes")<<1;QTest::newRow("matrix")<<2;
+    }
+    void directFormationNavigation(){
+        using P=NativeClickScope;
+        QFETCH(int,mode); P isolated;QTemporaryDir data;
+        auto seed=profile(data);QStringList all;
+        for(auto value:seed.catalog()["characters"].toArray())all<<value.toObject()["name"].toString();
+        QVERIFY(all.size()>=18);
+        const auto team=[&](int n){return all.mid(n*3,3).join(',');};
+        const QStringList keys{"Echo Tower Team","Resonance Tower Team","Overdrive Tower Team"};
+        for(int i=0;i<3;++i){
+            seed.set("TowerTask",keys[i],team(i));
+            seed.set("TowerTask",QString(keys[i]).replace(" Team"," Upper Team"),team(3+i));
+        }
+        seed.set("WastesTask","Upper Half Team",team(0));seed.set("WastesTask","Lower Half Team",team(1));
+        seed.set("MatrixTask","Team List",team(0)+";"+team(1)+";"+team(2));
+        auto window=pointerWindow(data);
+        P::open(window.get());QTRY_VERIFY_WITH_TIMEOUT(WindowStartupTestAccess::ready(*window),30000);
+        QVERIFY(P::go(window.get(),"endgame"));
+        auto modes=window->findChild<QListWidget*>("endgameModes");
+        auto list=window->findChild<QListWidget*>("endgameTeamSlots");
+        auto tabs=window->findChild<QTabBar*>("towerTabs");
+        auto mini=[&](int n){return window->findChild<QPushButton*>("formationPreview"+QString::number(n));};
+        QVERIFY(P::item(modes,mode));
+        if(mode==0){
+            for(int i:{2,1,0}){QVERIFY(P::tab(tabs,i));QCOMPARE(P::payload(list),team(i));}
+            QVERIFY(P::hit(window->findChild<QCheckBox*>("splitTower")));
+            QTRY_VERIFY_WITH_TIMEOUT(WindowStartupTestAccess::fieldsSaved(*window),5000);
+            P::flush();
+            for(int i:{2,1,0}){
+                QVERIFY(P::tab(tabs,i));
+                for(int j:{0,1}){
+                    QVERIFY(P::hit(mini(j)));QCOMPARE(P::payload(list),team(i+(j==0?3:0)));
+                    QVERIFY(mini(j)->isChecked());P::state(window.get(),"tower");
+                }
+            }
+        }else{
+            for(int i=mode;i>=0;--i){
+                QVERIFY(P::hit(mini(i)));QCOMPARE(P::payload(list),team(i));QVERIFY(mini(i)->isChecked());
+                P::state(window.get(),"distinct");
+            }
+        }
+        QVERIFY(P::item(list,2));QVERIFY(P::item(list,1));QVERIFY(P::item(list,0));
+        auto key=window->findChild<QToolButton*>("endgameCharacter11");
+        QVERIFY(key);auto newName=key->property("characterName").toString();
+        QVERIFY(P::hit(key));QCOMPARE(list->item(0)->data(Qt::UserRole).toString(),newName);
+        auto expected=P::payload(list);P::state(window.get(),"after edit");
+        P::snapshot(window.get(),QString("edit-%1").arg(mode));
+        if(mode==0){
+            QVERIFY(P::tab(tabs,1));QCOMPARE(P::payload(list),team(1));QVERIFY(P::tab(tabs,0));
+        }else{
+            QVERIFY(P::hit(mini(1)));P::state(window.get(),"after switch");
+            QCOMPARE(P::payload(list),team(1));QVERIFY(P::hit(mini(0)));
+        }
+        QCOMPARE(P::payload(list),expected);P::state(window.get(),"restored");
+    }
+    void blankFormationHasAVisibleNextStep_data(){
+        QTest::addColumn<int>("mode");
+        QTest::newRow("shared")<<0;QTest::newRow("wastes")<<1;QTest::newRow("matrix")<<2;
+    }
+    void blankFormationHasAVisibleNextStep(){
+        using P=NativeClickScope;
+        QFETCH(int,mode);P isolated;QTemporaryDir data;
+        auto window=pointerWindow(data);
+        P::open(window.get());QTRY_VERIFY_WITH_TIMEOUT(WindowStartupTestAccess::ready(*window),30000);
+        QVERIFY(P::go(window.get(),"endgame"));auto modes=window->findChild<QListWidget*>("endgameModes");
+        auto deck=window->findChild<QListWidget*>("endgameTeamSlots");QVERIFY(P::item(modes,mode));
+        P::state(window.get(),"initial blank");
+        auto a=window->findChild<QToolButton*>("endgameCharacter0");QVERIFY(a&&a->isEnabled());
+        auto first=a->text();QVERIFY(P::hit(a));P::state(window.get(),"first clicked");
+        auto b=window->findChild<QToolButton*>("endgameCharacter1");QVERIFY(b&&b->isEnabled());
+        auto second=b->text();QVERIFY(P::hit(b));P::state(window.get(),"second clicked");
+        QCOMPARE(deck->item(0)->data(Qt::UserRole).toString(),first);
+        QCOMPARE(deck->item(1)->data(Qt::UserRole).toString(),second);QCOMPARE(deck->currentRow(),2);
+        QVERIFY(P::item(modes,(mode+1)%3));QVERIFY(P::item(modes,mode));
+        QCOMPARE(deck->item(0)->data(Qt::UserRole).toString(),first);
+        QCOMPARE(deck->item(1)->data(Qt::UserRole).toString(),second);
+    }
+    void sharedDockTracksPolicyAndOrder() {
+        QTemporaryDir data; auto window=create(data); window->resize(1600,900);
+        QTRY_VERIFY_WITH_TIMEOUT(WindowStartupTestAccess::ready(*window),30000);
+        navigate(*window,"queue");
+        auto list=window->findChild<QListWidget*>("queueItems");
+        auto dock=window->findChild<QTableWidget*>("dockQueue");
+        auto repeat=window->findChild<QSpinBox*>("queueRepeat");
+        auto condition=window->findChild<QComboBox*>("queuePrerequisite");
+        auto first=window->findChild<QPushButton*>("queueQuick-TowerTask");
+        auto second=window->findChild<QPushButton*>("queueQuick-TacetTask2");
+        auto move=window->findChild<QPushButton*>("queueUp");
+        QVERIFY(list&&dock&&repeat&&condition&&first&&second&&move);
+        first->click();second->click();
+        QCOMPARE(list->count(),2);QCOMPARE(list->currentRow(),1);
+        repeat->setValue(4);
+        condition->setCurrentIndex(1); Q_EMIT condition->activated(1);
+        const auto &model=WindowStartupTestAccess::queue(*window);
+        QCOMPARE(model.items().at(1).repeats,4);
+        QVERIFY(model.items().at(1).prerequisite==runtime::TaskQueue::Prerequisite::PreviousSucceeded);
+        QCOMPARE(dock->rowCount(),2);QVERIFY(dock->item(1,4)->text().contains('4'));
+        move->click();QCOMPARE(model.items().first().task,QString("TacetTask2"));
+        QCOMPARE(model.items().first().repeats,4);
+        QCOMPARE(dock->item(0,1)->text(),model.items().first().title);
+        navigate(*window,"home");QTRY_VERIFY(dock->isVisible());
+        auto toggle=window->findChild<QToolButton*>("dockToggle");QVERIFY(toggle);
+        toggle->click();QVERIFY(!dock->isVisible());toggle->click();QVERIFY(dock->isVisible());
+        QVERIFY(!model.running());
+    }
+    void numericF2RowsAreSeparateAndUnknownBossIsGeneric() {
+        QTemporaryDir data;
+        profile(data).set("FarmEchoTask2","Teleport to Boss","Boss Challenge");
+        auto window=create(data);window->resize(1600,900);
+        QTRY_VERIFY_WITH_TIMEOUT(WindowStartupTestAccess::ready(*window),30000);
+        navigate(*window,"daily");
+        auto target=window->findChild<QSpinBox*>("f2TargetRow");
+        auto commit=window->findChild<QPushButton*>("applyF2Target");
+        auto start=window->findChild<QPushButton*>("dailyStart");
+        auto enqueue=window->findChild<QPushButton*>("dailyEnqueue");
+        auto tab1=window->findChild<QPushButton*>("daily-TacetTask2");
+        auto tab2=window->findChild<QPushButton*>("daily-ForgeryTask2");
+        auto tab3=window->findChild<QPushButton*>("daily-FarmEchoTask2");
+        auto slider=window->findChild<QSlider*>("f2TargetSlider");
+        QVERIFY(target&&commit&&enqueue&&start&&tab1&&tab2&&tab3&&slider);
+        tab3->click();QVERIFY(target->isVisible());
+        target->setValue(7);QVERIFY(!start->isEnabled()&&!enqueue->isEnabled());
+        commit->click();QTRY_VERIFY(WindowStartupTestAccess::fieldsSaved(*window));
+        QCOMPARE(profile(data).value("FarmEchoTask2","Which Boss Challenge to Teleport").toInt(),7);
+        QCOMPARE(profile(data).value("FarmEchoTask2","Boss").toString(),QString("Other"));
+        QVERIFY(enqueue->isEnabled());enqueue->click();
+        const auto &q=WindowStartupTestAccess::queue(*window);QCOMPARE(q.items().size(),1);
+        QCOMPARE(q.items().first().config["Which Boss Challenge to Teleport"].toInt(),7);
+        navigate(*window,"daily");tab1->click();
+        QCOMPARE(slider->minimum(),1);QCOMPARE(slider->maximum(),30);
+        slider->setValue(3);QCOMPARE(target->value(),3);commit->click();QTRY_VERIFY(WindowStartupTestAccess::fieldsSaved(*window));
+        QCOMPARE(profile(data).value("TacetTask2","Which Tacet Suppression to Farm").toInt(),3);
+        tab2->click(); target->setValue(9);commit->click();
+        QTRY_VERIFY(WindowStartupTestAccess::fieldsSaved(*window));
+        QCOMPARE(profile(data).value("ForgeryTask2","Which Forgery Challenge to Farm").toInt(),9);
+        tab3->click();QCOMPARE(target->value(),7);
+        tab1->click();QCOMPARE(target->value(),3);
+        tab2->click();QCOMPARE(target->value(),9);
+    }
+    void dailyCardsRespectEachTasksActualCatalogAndPendingRow() {
+        QTemporaryDir data;auto window=create(data);window->resize(1600,900);
+        QTRY_VERIFY_WITH_TIMEOUT(WindowStartupTestAccess::ready(*window),30000);
+        navigate(*window,"daily");
+        auto primary=window->findChild<QPushButton*>("dailyPrimary");
+        auto alternate=window->findChild<QPushButton*>("dailyAlternate");
+        auto target=window->findChild<QSpinBox*>("f2TargetRow");
+        auto tacet=window->findChild<QPushButton*>("daily-TacetTask2");
+        auto forgery=window->findChild<QPushButton*>("daily-ForgeryTask2");
+        auto farm=window->findChild<QPushButton*>("daily-FarmEchoTask2");
+        auto merge=window->findChild<QPushButton*>("daily-MergeEchoTask");
+        QVERIFY(primary&&alternate&&target&&tacet&&forgery&&farm&&merge);
+        tacet->click();QTRY_VERIFY(primary->isVisible()&&primary->isChecked());
+        target->setValue(12);QVERIFY(!primary->isEnabled()&&!alternate->isEnabled());
+        target->setValue(1);QVERIFY(alternate->isEnabled());
+        alternate->click();QTRY_VERIFY(WindowStartupTestAccess::fieldsSaved(*window));
+        QCOMPARE(profile(data).value("TacetTask2","Reward Claim Mode").toString(),QString("Single"));
+        forgery->click();QVERIFY(primary->isChecked()&&!alternate->isChecked());
+        farm->click();QVERIFY(primary->text().contains("指定副本"));alternate->click();
+        QTRY_VERIFY(WindowStartupTestAccess::fieldsSaved(*window));
+        QCOMPARE(profile(data).value("FarmEchoTask2","Farm Mode").toString(),QString("Cycle All Dungeons"));
+        primary->click();QTRY_VERIFY(WindowStartupTestAccess::fieldsSaved(*window));
+        QCOMPARE(profile(data).value("FarmEchoTask2","Farm Mode").toString(),QString("Single Boss"));
+        tacet->click();QVERIFY(!primary->isChecked()&&alternate->isChecked());
+        merge->click();QVERIFY(!primary->isVisible()&&!alternate->isVisible());
+        QVERIFY(WindowStartupTestAccess::queue(*window).items().isEmpty());
+    }
+    void echoReviewProtectsUnknownLockedAndElementalItems() {
+        QTemporaryDir data;auto window=create(data);
+        QTRY_VERIFY_WITH_TIMEOUT(WindowStartupTestAccess::ready(*window),30000);
+        navigate(*window,"daily");
+        auto merge=window->findChild<QPushButton*>("daily-MergeEchoTask");
+        auto editor=window->findChild<QPlainTextEdit*>("echoReviewInput");
+        auto status=window->findChild<QLabel*>("echoReviewResult");
+        auto quantity=window->findChild<QSpinBox*>("discardedCount");
+        QVERIFY(merge&&editor&&status&&quantity);merge->click();
+        editor->setPlainText("生命值\n防御力+12%\n生命值 锁定\n生命值 暴击伤害\n防御力有未知副词条\n气动伤害加成\n治疗");
+        QVERIFY(status->text().contains("候选 2 件"));QVERIFY(status->text().contains("复核 5 件"));
+        auto rows=window->findChild<QTreeWidget*>("echoReviewList");
+        auto filter=window->findChild<QComboBox*>("echoReviewFilter");
+        QVERIFY(rows&&filter);QCOMPARE(rows->topLevelItemCount(),7);
+        filter->setCurrentIndex(1);QCOMPARE(rows->topLevelItemCount(),5);
+        editor->setPlainText("生命值\n\n气动伤害加成\n防御力+12%");
+        QCOMPARE(rows->topLevelItemCount(),1);
+        QCOMPARE(rows->topLevelItem(0)->text(0),QString("3"));
+        filter->setCurrentIndex(2);QCOMPARE(rows->topLevelItemCount(),2);
+        QCOMPARE(rows->topLevelItem(1)->text(0),QString("4"));
+        quantity->setValue(342); QStringList amounts;
+        for(auto label:window->findChildren<QLabel*>("statNumber"))amounts<<label->text();
+        QVERIFY(amounts.contains("3 批")&&amounts.contains("60 组")&&amounts.contains("42 件"));
+        QVERIFY(WindowStartupTestAccess::queue(*window).items().isEmpty());
+    }
+    void towerSplitAndCrossTeamLocksRoundTrip() {
+        QTemporaryDir data;auto seed=profile(data);
+        const auto roster=seed.catalog()["characters"].toArray();
+        QStringList names;for(auto c:roster)names<<c.toObject()["name"].toString();
+        QVERIFY(names.size()>=12);
+        const auto a=names.mid(0,3).join(','),b=names.mid(3,3).join(','),c=names.mid(6,3).join(',');
+        seed.set("TowerTask","Echo Tower Team",a);seed.set("TowerTask","Echo Tower Upper Team",b);
+        seed.set("WastesTask","Upper Half Team",a);seed.set("WastesTask","Lower Half Team",b);
+        seed.set("MatrixTask","Team List",a+";"+b+";"+c);
+        auto window=create(data);window->resize(1600,900);
+        QTRY_VERIFY_WITH_TIMEOUT(WindowStartupTestAccess::ready(*window),30000);
+        navigate(*window,"endgame");
+        auto groups=window->findChild<QComboBox*>("endgameTeamGroup");
+        auto modes=window->findChild<QListWidget*>("endgameModes");
+        auto active=window->findChild<QListWidget*>("endgameTeamSlots");
+        auto split=window->findChild<QCheckBox*>("splitTower");
+        auto part=window->findChild<QComboBox*>("towerPart");
+        auto card=window->findChild<QToolButton*>("endgameCharacter0");
+        auto matrixRail=window->findChild<QWidget*>("matrixPlanRail");
+        auto element=window->findChild<QComboBox*>("rosterElement");
+        auto role=window->findChild<QComboBox*>("rosterRole");
+        QVERIFY(groups&&modes&&active&&split&&part&&card&&matrixRail&&element&&role);
+        QCOMPARE(active->item(0)->text(),names[0]);split->click();
+        QTRY_VERIFY(WindowStartupTestAccess::fieldsSaved(*window));QVERIFY(part->isVisible());
+        QVERIFY(profile(data).value("TowerTask","Split Tower Teams").toBool());
+        auto top=window->findChild<QPushButton*>("formationPreview0");
+        QVERIFY(top);top->click();QCOMPARE(active->item(0)->text(),names[3]);
+        part->setCurrentIndex(0);QCOMPARE(active->item(0)->text(),names[0]);
+        split->click();QTRY_VERIFY(WindowStartupTestAccess::fieldsSaved(*window));
+        QVERIFY(!part->isVisible());QCOMPARE(profile(data).value("TowerTask","Echo Tower Upper Team").toString(),b);
+        modes->setCurrentRow(1); groups->setCurrentIndex(1);
+        QVERIFY(!card->isEnabled());QCOMPARE(card->property("usedBy").toString(),QString("上半已用"));
+        element->setCurrentIndex(2);QCOMPARE(card->property("element").toInt(),1);
+        element->setCurrentIndex(0);role->setCurrentIndex(3);
+        QVERIFY(card->property("characterTags").toString().contains("辅助"));role->setCurrentIndex(0);
+        modes->setCurrentRow(2);groups->setCurrentIndex(1);
+        QVERIFY(!card->isEnabled());QVERIFY(card->property("usedBy").toString().contains("第 1 队"));
+        auto selected=matrixRail->findChild<QPushButton*>("formationPreview1");
+        QVERIFY(selected&&selected->isVisible()&&selected->isChecked());
+        QTest::keyClick(selected,Qt::Key_Left,Qt::AltModifier);
+        QTRY_VERIFY(WindowStartupTestAccess::fieldsSaved(*window));
+        QCOMPARE(profile(data).value("MatrixTask","Team List").toString(),b+";"+a+";"+c);
+        QCOMPARE(groups->currentIndex(),0);
+    }
+    void logFilteringDoesNotDeleteUnderlyingHistory() {
+        QTemporaryDir data;auto window=create(data);
+        QTRY_VERIFY_WITH_TIMEOUT(WindowStartupTestAccess::ready(*window),30000);
+        navigate(*window,"logs");
+        auto filter=window->findChild<QComboBox*>("logSeverity");
+        auto view=window->findChild<QPlainTextEdit*>("filteredLog");
+        auto raw=window->findChild<QPlainTextEdit*>("logs");
+        auto search=window->findChild<QLineEdit*>("logSearch");
+        auto matches=window->findChild<QLabel*>("logMatchCount");
+        QVERIFY(filter&&view&&raw&&search&&matches);
+        WindowStartupTestAccess::appendLog(*window,"[WARN] 第一次重试");
+        WindowStartupTestAccess::appendLog(*window,"[INFO] 初始化完成");
+        WindowStartupTestAccess::appendLog(*window,"[ERROR] 收尾失败");
+        filter->setCurrentIndex(2);QVERIFY(view->isVisible());
+        QVERIFY(view->toPlainText().contains("第一次重试"));QVERIFY(!view->toPlainText().contains("初始化完成"));
+        filter->setCurrentIndex(4);QVERIFY(!view->toPlainText().contains("重试"));
+        search->setText("收尾失败");QTRY_COMPARE(matches->text(),QString("1 处匹配"));
+        WindowStartupTestAccess::appendLog(*window,"第二次收尾失败");
+        QTRY_COMPARE(matches->text(),QString("2 处匹配"));
+        filter->setCurrentIndex(0);QVERIFY(raw->isVisible());
+        QVERIFY(raw->toPlainText().contains("初始化完成")&&raw->toPlainText().contains("第一次重试"));
+    }
+    void localClipSeeksAndRejectsNonVideo() {
+        QTemporaryDir data;
+        const auto path=data.filePath("capture.avi");
+        cv::VideoWriter writer(path.toStdString(),cv::CAP_FFMPEG,cv::VideoWriter::fourcc('M','J','P','G'),10.,cv::Size(96,54));
+        QVERIFY(writer.isOpened());
+        for(int i=0;i<8;++i)writer.write(cv::Mat(54,96,CV_8UC3,i<4?cv::Scalar(20,40,230):cv::Scalar(225,50,10)));
+        writer.release();
+        axis::Decoder decoder(path);
+        const auto early=decoder.read(.1),late=decoder.read(.5),again=decoder.read(.2);
+        QVERIFY(!early.image.isNull()&&!late.image.isNull()&&!again.image.isNull());
+        QVERIFY(early.image.pixelColor(50,25).red()>190);
+        QVERIFY(late.image.pixelColor(50,25).blue()>190);
+        QVERIFY(again.image.pixelColor(50,25).red()>190);
+        QVERIFY(!decoder.read(9).message.isEmpty());
+        axis::Decoder invalid(data.filePath("config.json"));QVERIFY(!invalid.read(0).message.isEmpty());
+    }
+
+    void queueSkipWaitsForCancellationBeforeNextTask() {
+        QTemporaryDir data; const auto marker=data.filePath("skip-order.txt");
+        auto makeScript=[&](const QString &name,const QString &body) {
+            const auto id=runtime::scriptManage(root,data.path(),{{"op","create"},{"name",name}})["selected"].toString();
+            const auto source="from ok import BaseTask\nfrom pathlib import Path\nclass "+name+"(BaseTask):\n    def run(self):\n"+body;
+            runtime::scriptManage(root,data.path(),{{"op","save"},{"script",id},{"code",source}}); return id;
+        };
+        const auto a=makeScript("SkipFirst","        Path(r'"+marker+"').write_text('A')\n        self.sleep(5)\n        with Path(r'"+marker+"').open('a') as f: f.write('X')\n");
+        const auto b=makeScript("SkipSecond","        with Path(r'"+marker+"').open('a') as f: f.write('B')\n");
+        auto config=Config::defaults(); config.set("kmbox.host","127.0.0.1"); config.set("kmbox.port",12345);
+        config.set("kmbox.uuid","12345678"); config.set("kmbox.dry_run",true);
+        config.set("kmbox.position_settle",0.11); config.save(data.path()+"/dualpc.json");
+        auto window=std::make_unique<Window>(root,data.path(),QString{},[](Backend &backend,const Config &cfg) { backend.start(cfg,true); });
+        window->resize(1440,900); window->show(); QTRY_VERIFY_WITH_TIMEOUT(WindowStartupTestAccess::ready(*window),30000);
+        navigate(*window,"queue"); auto choices=window->findChild<QComboBox *>("queueTaskChoice");
+        auto add=window->findChild<QPushButton *>("queueAdd"); auto skip=window->findChild<QPushButton *>("queueSkip");
+        QVERIFY(choices && add && skip); QTRY_VERIFY_WITH_TIMEOUT(choices->findData(a)>=0 && choices->findData(b)>=0,30000);
+        choices->setCurrentIndex(choices->findData(a)); add->click(); choices->setCurrentIndex(choices->findData(b)); add->click();
+        QPushButton *start=nullptr; for(auto button:window->findChildren<QPushButton *>()) if(button->text()=="开始队列") { start=button; break; }
+        QVERIFY(start); start->click(); QTRY_VERIFY_WITH_TIMEOUT(QFile::exists(marker),45000);
+        skip->click(); const auto &queue=WindowStartupTestAccess::queue(*window);
+        QTRY_VERIFY_WITH_TIMEOUT(queue.items()[1].status==runtime::TaskQueue::Status::Completed,45000);
+        QCOMPARE(queue.items()[0].status,runtime::TaskQueue::Status::Skipped);
+        QTest::qWait(5500);
+        QFile output(marker); QVERIFY(output.open(QIODevice::ReadOnly)); QCOMPARE(output.readAll(),QByteArray("AB"));
+    }
+    void queuePauseAtBoundaryAndResumeWithoutLosingState() {
+        QTemporaryDir data; const auto marker=data.filePath("pause-order.txt");
+        auto makeScript=[&](const QString &name,const QString &body) {
+            const auto id=runtime::scriptManage(root,data.path(),{{"op","create"},{"name",name}})["selected"].toString();
+            const auto source="from ok import BaseTask\nfrom pathlib import Path\nclass "+name+"(BaseTask):\n    def run(self):\n"+body;
+            runtime::scriptManage(root,data.path(),{{"op","save"},{"script",id},{"code",source}}); return id;
+        };
+        const auto a=makeScript("PauseFirst","        Path(r'"+marker+"').write_text('A')\n        self.sleep(1.5)\n        Path(r'"+marker+"').write_text('Aa')\n");
+        const auto b=makeScript("PauseSecond","        with Path(r'"+marker+"').open('a') as f: f.write('B')\n");
+        auto config=Config::defaults(); config.set("kmbox.host","127.0.0.1"); config.set("kmbox.port",12345);
+        config.set("kmbox.uuid","12345678"); config.set("kmbox.dry_run",true);
+        config.set("kmbox.position_settle",0.11); config.save(data.path()+"/dualpc.json");
+        auto window=std::make_unique<Window>(root,data.path(),QString{},[](Backend &backend,const Config &cfg) { backend.start(cfg,true); });
+        window->resize(1440,900); window->show(); QTRY_VERIFY_WITH_TIMEOUT(WindowStartupTestAccess::ready(*window),30000);
+        navigate(*window,"queue"); auto choices=window->findChild<QComboBox *>("queueTaskChoice");
+        auto add=window->findChild<QPushButton *>("queueAdd"); auto pause=window->findChild<QPushButton *>("queuePause");
+        auto resume=window->findChild<QPushButton *>("queueResume"); QVERIFY(choices && add && pause && resume);
+        QTRY_VERIFY_WITH_TIMEOUT(choices->findData(a)>=0 && choices->findData(b)>=0,30000);
+        choices->setCurrentIndex(choices->findData(a)); add->click(); choices->setCurrentIndex(choices->findData(b)); add->click();
+        QPushButton *start=nullptr; for(auto button:window->findChildren<QPushButton *>()) if(button->text()=="开始队列") { start=button; break; }
+        QVERIFY(start); start->click(); QTRY_VERIFY_WITH_TIMEOUT(QFile::exists(marker),45000);
+        pause->click(); QTRY_VERIFY_WITH_TIMEOUT(!WindowStartupTestAccess::queue(*window).running(),45000);
+        const auto &queue=WindowStartupTestAccess::queue(*window);
+        QCOMPARE(queue.items()[0].status,runtime::TaskQueue::Status::Completed);
+        QCOMPARE(queue.items()[1].status,runtime::TaskQueue::Status::Waiting);
+        QFile paused(marker); QVERIFY(paused.open(QIODevice::ReadOnly)); QCOMPARE(paused.readAll(),QByteArray("Aa")); paused.close();
+        resume->click(); QTRY_VERIFY_WITH_TIMEOUT(queue.items()[1].status==runtime::TaskQueue::Status::Completed,45000);
+        QFile finished(marker); QVERIFY(finished.open(QIODevice::ReadOnly)); QCOMPARE(finished.readAll(),QByteArray("AaB"));
+    }
+    void queueRunsTwoScriptsInOrderWithoutHardwareInput() {
+        QTemporaryDir data;
+        const auto marker=data.filePath("queue-order.txt");
+        auto makeScript=[&](const QString &name,const QString &letter) {
+            const auto id=runtime::scriptManage(root,data.path(),{{"op","create"},{"name",name}})["selected"].toString();
+            const auto source="from ok import BaseTask\nfrom pathlib import Path\nclass "+name+"(BaseTask):\n"
+                "    def __init__(self, *args, **kwargs):\n        super().__init__(*args, **kwargs)\n        self.default_config = {'Value': 1}\n"
+                "    def run(self):\n        with Path(r'"+marker+"').open('a') as f: f.write('"+letter+"'+str(self.config['Value']))\n";
+            runtime::scriptManage(root,data.path(),{{"op","save"},{"script",id},{"code",source}}); return id;
+        };
+        const auto first=makeScript("QueueFirst","A"), second=makeScript("QueueSecond","B");
+        QVERIFY(!first.isEmpty() && !second.isEmpty());
+        auto config=Config::defaults();
+        config.set("kmbox.host","127.0.0.1"); config.set("kmbox.port",12345);
+        config.set("kmbox.uuid","12345678"); config.set("kmbox.dry_run",true);
+        config.set("kmbox.position_settle",0.11); config.save(data.path()+"/dualpc.json");
+        auto window=std::make_unique<Window>(root,data.path(),QString{},
+            [](Backend &backend,const Config &cfg) { backend.start(cfg,true); });
+        window->resize(1440,900); window->show();
+        QTRY_VERIFY_WITH_TIMEOUT(WindowStartupTestAccess::ready(*window),30000);
+        navigate(*window,"queue");
+        auto choices=window->findChild<QComboBox *>("queueTaskChoice");
+        auto add=window->findChild<QPushButton *>("queueAdd"); QVERIFY(choices && add);
+        QTRY_VERIFY_WITH_TIMEOUT(choices->findData(first)>=0 && choices->findData(second)>=0,30000);
+        choices->setCurrentIndex(choices->findData(first)); add->click();
+        choices->setCurrentIndex(choices->findData(second)); add->click();
+        bool configured=false;
+        WindowStartupTestAccess::setTaskField(*window,first,"Value",2,[&] { configured=true; });
+        QTRY_VERIFY_WITH_TIMEOUT(configured,10000);
+        QPushButton *start=nullptr;
+        for(auto button:window->findChildren<QPushButton *>()) if(button->text()=="开始队列") { start=button; break; }
+        QVERIFY(start); start->click();
+        QTRY_VERIFY_WITH_TIMEOUT(WindowStartupTestAccess::queue(*window).items().size()==2 &&
+            WindowStartupTestAccess::queue(*window).items()[1].status==runtime::TaskQueue::Status::Completed,90000);
+        QFile output(marker); QVERIFY(output.open(QIODevice::ReadOnly)); QCOMPARE(output.readAll(),QByteArray("A1B1"));
+        QCOMPARE(readJson(data.filePath("native-scripts.json"))[first].toObject()["values"].toObject()["Value"].toInt(),2);
+        const auto &queue=WindowStartupTestAccess::queue(*window);
+        QCOMPARE(queue.items()[0].status,runtime::TaskQueue::Status::Completed);
+        QVERIFY(!queue.running());
+    }
+    void wideFormationSelectorAndElementKeysStayInSync() {
+        QTemporaryDir data; auto window=create(data); window->resize(1600,900);
+        QTRY_VERIFY_WITH_TIMEOUT(WindowStartupTestAccess::ready(*window),30000);
+        navigate(*window,"endgame");
+        auto tabs=window->findChild<QTabBar*>("towerTabs");
+        auto groups=window->findChild<QComboBox*>("endgameTeamGroup");
+        auto filter=window->findChild<QComboBox*>("rosterElement");
+        auto chip=window->findChild<QToolButton*>("rosterAffinity2");
+        auto card=window->findChild<QToolButton*>("endgameCharacter0");
+        auto modes=window->findChild<QListWidget*>("endgameModes");
+        QVERIFY(tabs&&groups&&filter&&chip&&card&&modes);
+        QTRY_VERIFY(tabs->isVisible()&&chip->isVisible());
+        QCOMPARE(tabs->count(),3);QCOMPARE(tabs->currentIndex(),groups->currentIndex());
+        QTest::mouseClick(tabs,Qt::LeftButton,Qt::NoModifier,tabs->tabRect(1).center());
+        QCOMPARE(groups->currentIndex(),1);
+        groups->setCurrentIndex(0);QCOMPARE(tabs->currentIndex(),0);
+        QTest::mouseClick(chip,Qt::LeftButton);
+        QCOMPARE(filter->currentIndex(),2);QVERIFY(chip->isChecked());
+        QCOMPARE(card->property("element").toInt(),1);
+        QTest::mouseClick(chip,Qt::LeftButton);
+        QCOMPARE(filter->currentIndex(),0);QVERIFY(!chip->isChecked());
+        filter->setCurrentIndex(2);QVERIFY(chip->isChecked());
+        window->resize(1180,800);QTRY_VERIFY(filter->isVisible()&&!chip->isVisible());
+        QCOMPARE(filter->currentIndex(),2);
+        modes->setCurrentRow(1);QVERIFY(!tabs->isVisible());
+    }
+    void queueEditorSavesOnlyTheSelectedSnapshotAndNeverDispatchesIt() {
+        QTemporaryDir data;auto window=create(data);window->resize(1600,900);
+        QTRY_VERIFY_WITH_TIMEOUT(WindowStartupTestAccess::ready(*window),30000);
+        navigate(*window,"queue");
+        auto tower=window->findChild<QPushButton*>("queueQuick-TowerTask");
+        auto daily=window->findChild<QPushButton*>("queueQuick-TacetTask2");
+        auto recognize=window->findChild<QPushButton*>("queueRecognize");
+        auto forced=window->findChild<QPushButton*>("queueForcedF");
+        auto panel=window->findChild<QWidget*>("queueBattleChoice");
+        auto list=window->findChild<QListWidget*>("queueItems");
+        auto startDraft=window->findChild<QPushButton*>("queueSavePlan");
+        auto name=window->findChild<QLineEdit*>("queuePlanName");
+        auto save=window->findChild<QPushButton*>("queuePlanConfirm");
+        auto cancel=window->findChild<QPushButton*>("queuePlanCancel");
+        auto plans=window->findChild<QListWidget*>("queuePlans");
+        QVERIFY(tower&&daily&&recognize&&forced&&panel&&list&&startDraft&&name&&save&&cancel&&plans);
+        startDraft->click();QVERIFY(name->isVisible());name->setText("  示例方案  ");QVERIFY(save->isEnabled()); // empty plans are valid
+        tower->click();QVERIFY(panel->isVisible());QVERIFY(save->isEnabled());
+        const auto &model=WindowStartupTestAccess::queue(*window);
+        const auto original=model.items()[0].config;
+        forced->click();QVERIFY(forced->isChecked()&&!recognize->isChecked());
+        QCOMPARE(model.items()[0].config["Battle Start Mode"].toString(),QString("forced_f"));
+        tower->click();QCOMPARE(model.items()[1].config,original);
+        QVERIFY(recognize->isChecked());recognize->click();QVERIFY(!recognize->isChecked()&&!forced->isChecked());
+        QCOMPARE(model.items()[1].config["Battle Start Mode"].toString(),QString("off"));
+        recognize->click();QVERIFY(recognize->isChecked()&&!forced->isChecked());
+        QCOMPARE(model.items()[0].config["Battle Start Mode"].toString(),QString("forced_f"));
+        daily->click();QVERIFY(!panel->isVisible());
+        list->setCurrentRow(0);QVERIFY(panel->isVisible()&&forced->isChecked());
+        save->click();QCOMPARE(plans->count(),1);QVERIFY(!name->isVisible());
+        auto plan=plans->item(0)->data(Qt::UserRole).toJsonObject();
+        QCOMPARE(plan["name"].toString(),QString("示例方案"));
+        runtime::TaskQueue copy;QVERIFY(copy.restore(plan["queue"].toObject()));
+        QCOMPARE(copy.items()[0].config,model.items()[0].config);QCOMPARE(copy.items()[1].config,model.items()[1].config);
+        startDraft->click();name->setText("取消");cancel->click();QCOMPARE(plans->count(),1);
+        QVERIFY(!copy.running()&&!model.running());QCOMPARE(model.items().size(),3);
+    }
+    void queueRowArrowsAndInlineSwitchUpdateTheSameQueue() {
+        QTemporaryDir data; writeJson(data.path()+"/native-ui.json",{{"theme","dark"}});
+        auto window=create(data); window->resize(1600,900);
+        QTRY_VERIFY_WITH_TIMEOUT(WindowStartupTestAccess::ready(*window),30000);
+        navigate(*window,"queue");
+        auto choices=window->findChild<QComboBox*>("queueTaskChoice");
+        auto list=window->findChild<QListWidget*>("queueItems");
+        auto add=window->findChild<QPushButton*>("queueAdd");
+        QVERIFY(choices&&list&&add);QVERIFY(choices->count()>=2);
+        choices->setCurrentIndex(0);add->click();choices->setCurrentIndex(1);add->click();
+        QTRY_VERIFY(list->isVisible()&&list->count()==2);
+        QCoreApplication::processEvents();
+        const auto key=list->item(1)->data(Qt::UserRole).toString();
+        auto hit=[&](int row,int offset) {
+            auto r=list->visualItemRect(list->item(row));
+            QPoint pt(r.right()-offset,r.center().y());
+            QVERIFY(list->viewport()->rect().contains(pt));
+            QTest::mouseClick(list->viewport(),Qt::LeftButton,Qt::NoModifier,pt);
+        };
+        hit(1,123);QTRY_COMPARE(list->item(0)->data(Qt::UserRole).toString(),key);
+        QCOMPARE(WindowStartupTestAccess::queue(*window).items().first().id,key);
+        hit(0,37);QTRY_COMPARE(list->item(0)->checkState(),Qt::Unchecked);
+        QTRY_VERIFY(list->item(0)->text().contains("已停用"));
+        hit(0,37);QTRY_COMPARE(list->item(0)->checkState(),Qt::Checked);
+        hit(0,86);QTRY_COMPARE(list->item(1)->data(Qt::UserRole).toString(),key);
+        QCOMPARE(WindowStartupTestAccess::queue(*window).items().last().id,key);
+        QVERIFY(!WindowStartupTestAccess::queue(*window).running());
+    }
+    void queuePanelAddsAndReordersRealTasks() {
+        QTemporaryDir data; auto config=Config::defaults();
+        config.set("kmbox.host","127.0.0.1"); config.set("kmbox.port",12345);
+        config.set("kmbox.uuid","12345678"); config.set("kmbox.dry_run",true);
+        config.set("kmbox.position_settle",0.11); config.save(data.path()+"/dualpc.json");
+        auto window=std::make_unique<Window>(root,data.path(),QString{});
+        window->resize(1440,900); window->show();
+        QTRY_VERIFY_WITH_TIMEOUT(WindowStartupTestAccess::ready(*window),30000);
+        navigate(*window,"queue");
+        auto choices=window->findChild<QComboBox *>("queueTaskChoice");
+        auto list=window->findChild<QListWidget *>("queueItems");
+        auto add=window->findChild<QPushButton *>("queueAdd"); auto up=window->findChild<QPushButton *>("queueUp");
+        auto start=window->findChild<QPushButton *>("queueStart");
+        auto down=window->findChild<QPushButton *>("queueDown");
+        auto remove=window->findChild<QPushButton *>("queueRemove");
+        QVERIFY(choices && list && add && up && down && remove && start); QVERIFY(choices->count()>=2);
+        QVERIFY(!start->isEnabled()); QVERIFY(!up->isEnabled()); QVERIFY(!remove->isEnabled());
+        choices->setCurrentIndex(0); add->click();
+        choices->setCurrentIndex(1); add->click();
+        QCOMPARE(list->count(),2); const auto second=list->item(1)->data(Qt::UserRole).toString();
+        list->setCurrentRow(1); QVERIFY(up->isEnabled()); QVERIFY(!down->isEnabled());
+        up->click(); QCOMPARE(list->item(0)->data(Qt::UserRole).toString(),second);
+        QVERIFY(!up->isEnabled()); QVERIFY(down->isEnabled()); QVERIFY(start->isEnabled());
+        list->item(0)->setCheckState(Qt::Unchecked); QCOMPARE(list->item(0)->checkState(),Qt::Unchecked);
+        QTRY_VERIFY(list->item(0)->text().contains("已停用"));
+        const auto artifacts=qEnvironmentVariable("OKWW_UI_ARTIFACTS");
+        if(!artifacts.isEmpty()) { QDir().mkpath(artifacts); QVERIFY(window->grab().save(artifacts+"/task-queue.png")); }
+    }
+    void logPageFindsRealEntriesWithoutRemovingThem() {
+        QTemporaryDir data; auto window=create(data);
+        QTRY_VERIFY_WITH_TIMEOUT(WindowStartupTestAccess::ready(*window),30000);
+        WindowStartupTestAccess::appendLog(*window,"诊断标记 Alpha");
+        WindowStartupTestAccess::appendLog(*window,"诊断标记 Beta");
+        navigate(*window,"logs");
+        auto search=window->findChild<QLineEdit *>("logSearch");
+        auto count=window->findChild<QLabel *>("logMatchCount");
+        auto next=window->findChild<QPushButton *>("logNext");
+        auto previous=window->findChild<QPushButton *>("logPrevious");
+        auto copy=window->findChild<QPushButton *>("logCopy");
+        auto logs=window->findChild<QPlainTextEdit *>("logs");
+        QVERIFY(search && count && next && previous && copy && logs && logs->isVisible());
+        const auto before=logs->toPlainText();
+        search->setText("诊断标记");
+        QTRY_COMPARE(count->text(),QString("2 处匹配"));
+        QVERIFY(next->isEnabled() && previous->isEnabled());
+        next->click(); QCOMPARE(logs->textCursor().selectedText(),QString("诊断标记"));
+        previous->click(); QCOMPARE(logs->textCursor().selectedText(),QString("诊断标记"));
+        search->setText("不存在的检索词"); QTRY_COMPARE(count->text(),QString("0 处匹配"));
+        QVERIFY(!next->isEnabled()); QVERIFY(!logs->textCursor().hasSelection()); QCOMPARE(logs->toPlainText(),before);
+        copy->click(); QCOMPARE(QApplication::clipboard()->text(),before);
+        const auto artifacts=qEnvironmentVariable("OKWW_UI_ARTIFACTS");
+        if(!artifacts.isEmpty()) QVERIFY(window->grab().save(artifacts+"/logs-search.png"));
+    }
+    void homeUsesTopNavigation() {
+        QTemporaryDir data;
+        auto config=Config::defaults();
+        config.set("kmbox.host", "127.0.0.1"); config.set("kmbox.port",12345);
+        config.set("kmbox.uuid","12345678"); config.set("kmbox.dry_run",true);
+        config.set("kmbox.position_settle",0.11); config.save(data.path()+"/dualpc.json");
+        auto window=std::make_unique<Window>(root,data.path(),QString{});
+        window->resize(1440,900); window->show();
+        navigate(*window,"home");
+        auto bar=window->findChild<QWidget *>("topNavigation");
+        QVERIFY(bar && bar->isVisible());
+        bool selected=false;
+        for(auto button : bar->findChildren<QToolButton *>())
+            if(button->property("topPage").toString()=="home") selected=button->isChecked();
+        QVERIFY(selected);
+        auto rail=window->findChild<QListWidget *>("navigation");
+        auto toggle=window->findChild<QToolButton *>("navigationToggle");
+        QVERIFY(rail && toggle);
+        QListWidgetItem *home=nullptr, *devices=nullptr;
+        for(int row=0;row<rail->count();++row) {
+            auto item=rail->item(row);
+            if(item->data(Qt::UserRole)=="home") home=item;
+            if(item->data(Qt::UserRole)=="dualpc") devices=item;
+        }
+        QVERIFY(home && devices);
+        QVERIFY(home->isHidden());
+        QVERIFY(!devices->isHidden() && !devices->icon().isNull());
+        toggle->click();
+        QVERIFY(!home->isHidden() && rail->currentItem()==home);
+        toggle->click();
+        QVERIFY(home->isHidden() && !devices->isHidden());
+        QVERIFY(window->findChild<QStackedWidget *>("classicPages")->currentWidget()->objectName()=="home");
+        const auto artifacts=qEnvironmentVariable("OKWW_UI_ARTIFACTS");
+        if(!artifacts.isEmpty()) { QDir().mkpath(artifacts); QVERIFY(window->grab().save(artifacts+"/home-layout.png")); }
+    }
+    void endgamePageSavesThreeSelectedCharacters() {
+        QTemporaryDir data;
+        auto config=Config::defaults();
+        config.set("kmbox.host", "127.0.0.1"); config.set("kmbox.port",12345);
+        config.set("kmbox.uuid","12345678"); config.set("kmbox.dry_run",true);
+        config.set("kmbox.position_settle",0.11); config.save(data.path()+"/dualpc.json");
+        auto window=std::make_unique<Window>(root,data.path(),QString{});
+        window->resize(1440,900); window->show();
+        QTRY_VERIFY_WITH_TIMEOUT(WindowStartupTestAccess::ready(*window), 30000);
+        navigate(*window,"endgame");
+        auto slotList=window->findChild<QListWidget *>("endgameTeamSlots");
+        auto group=window->findChild<QComboBox *>("endgameTeamGroup");
+        QVERIFY(slotList && group); QCOMPARE(slotList->count(),3);
+        bool hasDelay=false;
+        auto fieldHost=window->findChild<QWidget *>("endgameFields");
+        QVERIFY(fieldHost);
+        for(auto label : fieldHost->findChildren<QLabel *>())
+            if(label->text().contains("F 后等待") && label->isVisible()) hasDelay=true;
+        QVERIFY(hasDelay);
+        QStringList names;
+        QString lastSelectedId;
+        for(int i=0;i<3;++i) {
+            auto button=window->findChild<QToolButton *>(QString("endgameCharacter%1").arg(i));
+            QVERIFY(button && button->isVisible()); names.append(button->text()); lastSelectedId=button->property("characterId").toString();
+            const auto position=button->pos();
+            slotList->setCurrentRow(i); button->click();
+            QCOMPARE(button->property("characterId").toString(),lastSelectedId);
+            QCOMPARE(button->pos(),position);
+        }
+        QVERIFY(!window->findChild<QRadioButton *>("endgameForcedMode")->isEnabled());
+        auto enqueue=window->findChild<QPushButton *>("endgameEnqueue");
+        QVERIFY(enqueue && enqueue->isVisible());
+        enqueue->click();
+        QVERIFY(WindowStartupTestAccess::queue(*window).items().isEmpty());
+        auto sort=window->findChild<QComboBox *>("endgameSort"); QVERIFY(sort);
+        sort->setCurrentIndex(2);
+        auto firstCard=window->findChild<QToolButton *>("endgameCharacter0");
+        auto secondCard=window->findChild<QToolButton *>("endgameCharacter1");
+        QVERIFY(firstCard && secondCard);
+        QVERIFY(QString::compare(firstCard->property("characterId").toString(),secondCard->property("characterId").toString(),Qt::CaseInsensitive)<=0);
+        sort->setCurrentIndex(1); QCOMPARE(firstCard->property("characterId").toString(),lastSelectedId);
+        slotList->setCurrentRow(0);
+        firstCard->click();
+        QVERIFY(firstCard->isChecked());
+        QCOMPARE(slotList->item(0)->data(Qt::UserRole).toString(),names[0]);
+        QTest::qWait(50);
+        const auto from=slotList->visualItemRect(slotList->item(0)).center();
+        const auto to=slotList->visualItemRect(slotList->item(2)).center();
+        QVERIFY(from!=to);
+        QTest::mousePress(slotList->viewport(),Qt::LeftButton,Qt::NoModifier,from);
+        QMouseEvent dragMove(QEvent::MouseMove,QPointF(to),QPointF(slotList->viewport()->mapToGlobal(to)),
+                             Qt::NoButton,Qt::LeftButton,Qt::NoModifier);
+        QApplication::sendEvent(slotList->viewport(),&dragMove);
+        QTest::mouseRelease(slotList->viewport(),Qt::LeftButton,Qt::NoModifier,to);
+        names.move(0,2);
+        QCOMPARE(slotList->item(2)->data(Qt::UserRole).toString(),names[2]);
+        auto left=window->findChild<QToolButton *>("endgameSlotLeft"); QVERIFY(!left || !left->isVisible());
+        slotList->setCurrentRow(2); QTest::keyClick(slotList,Qt::Key_Left,Qt::AltModifier); names.swapItemsAt(1,2);
+        QCOMPARE(slotList->item(1)->data(Qt::UserRole).toString(),names[1]);
+        auto savePreset=window->findChild<QPushButton *>("endgameSavePreset"); QVERIFY(savePreset);
+        QTimer::singleShot(50,[] {
+            if(auto dialog=qobject_cast<QInputDialog *>(QApplication::activeModalWidget())) {
+                dialog->setTextValue("测试方案"); dialog->accept();
+            }
+        });
+        savePreset->click();
+        const auto presets=readJson(data.filePath("native-ui.json"))["endgame_team_presets"].toArray();
+        QCOMPARE(presets.size(),1); QCOMPARE(presets.first().toObject()["name"].toString(),QString("测试方案"));
+        auto scroll=window->findChild<QScrollArea *>("endgameScroller");
+        auto lastCard=window->findChild<QToolButton *>("endgameCharacter11"); QVERIFY(scroll && lastCard);
+        const QRect viewport(scroll->viewport()->mapTo(window.get(),QPoint(0,0)),scroll->viewport()->size());
+        const QRect cardRect(lastCard->mapTo(window.get(),QPoint(0,0)),lastCard->size());
+        QVERIFY2(viewport.contains(cardRect),"3×4 角色网格在常规窗口内被裁切");
+        QPushButton *save=nullptr;
+        for (auto button : window->findChildren<QPushButton *>())
+            if(button->text()=="保存当前队伍") { save=button; break; }
+        QVERIFY(save); save->click();
+        QTRY_VERIFY_WITH_TIMEOUT(WindowStartupTestAccess::fieldsSaved(*window),5000);
+        QTRY_COMPARE_WITH_TIMEOUT(profile(data).value("TowerTask","Echo Tower Team").toString(),names.join(','),5000);
+        QVERIFY(window->findChild<QRadioButton *>("endgameForcedMode")->isEnabled());
+        const auto priorF=profile(data).value("TowerTask","Start with F");
+        const auto priorAuto=profile(data).value("TowerTask","Auto Combat");
+        group->setCurrentIndex(1);
+        auto forced=window->findChild<QRadioButton *>("endgameForcedMode");
+        auto automatic=window->findChild<QRadioButton *>("endgameRecognitionMode");
+        QVERIFY(forced && automatic);
+        QVERIFY(forced->height()>=72 && automatic->height()>=72);
+        QTest::mouseClick(forced,Qt::LeftButton,Qt::NoModifier,QPoint(forced->width()-6,forced->height()-6));
+        QTRY_VERIFY_WITH_TIMEOUT(WindowStartupTestAccess::fieldsSaved(*window),5000);
+        QTRY_COMPARE_WITH_TIMEOUT(profile(data).value("TowerTask","Battle Start Mode").toString(),QString("forced_f"),5000);
+        QVERIFY(forced->isChecked() && !automatic->isChecked());
+        QCOMPARE(group->currentIndex(),1);
+        QCOMPARE(profile(data).value("TowerTask","Start with F"),priorF);
+        QCOMPARE(profile(data).value("TowerTask","Auto Combat"),priorAuto);
+        auto legacy=window->findChild<QPushButton *>("endgameRestoreLegacy");
+        QVERIFY(legacy && legacy->isVisible()); legacy->click();
+        QTRY_COMPARE_WITH_TIMEOUT(profile(data).value("TowerTask","Battle Start Mode").toString(),QString("legacy"),5000);
+        QTRY_VERIFY_WITH_TIMEOUT(WindowStartupTestAccess::fieldsSaved(*window),5000);
+        QCOMPARE(group->currentIndex(),1);
+        QCOMPARE(profile(data).value("TowerTask","Start with F"),priorF);
+        QCOMPARE(profile(data).value("TowerTask","Auto Combat"),priorAuto);
+        group->setCurrentIndex(0);
+        int checked=0;
+        for(int i=0;i<12;++i) {
+            auto button=window->findChild<QToolButton *>(QString("endgameCharacter%1").arg(i));
+            if(button && button->isVisible() && button->isChecked()) ++checked;
+        }
+        QCOMPARE(checked,3);
+        forced->click();
+        QTRY_COMPARE_WITH_TIMEOUT(profile(data).value("TowerTask","Battle Start Mode").toString(),QString("forced_f"),5000);
+        QTRY_VERIFY_WITH_TIMEOUT(WindowStartupTestAccess::fieldsSaved(*window),5000);
+        const auto artifacts=qEnvironmentVariable("OKWW_UI_ARTIFACTS");
+        if(!artifacts.isEmpty()) { QDir().mkpath(artifacts); QVERIFY(window->grab().save(artifacts+"/endgame-config.png")); }
+        enqueue->click();
+        const auto &queued=WindowStartupTestAccess::queue(*window).items();
+        QCOMPARE(queued.size(),1);
+        QCOMPARE(queued[0].task,QString("TowerTask"));
+        QCOMPARE(queued[0].config["Echo Tower Team"].toString(),names.join(','));
+        QCOMPARE(queued[0].config["Battle Start Mode"].toString(),QString("forced_f"));
+        QCOMPARE(queued[0].status,runtime::TaskQueue::Status::Waiting);
+        QVERIFY(window->findChild<QListWidget *>("queueItems")->isVisible());
+        auto inspect=window->findChild<QPushButton *>("queueInspect");
+        QVERIFY(inspect && inspect->isEnabled());
+        bool displayedMode=false, displayedTeam=false;
+        QTimer::singleShot(50,window.get(),[&] {
+            auto dialog=window->findChild<QDialog *>("queueSnapshotDialog");
+            if(!dialog) { QTest::keyClick(QApplication::activeModalWidget(),Qt::Key_Escape); return; }
+            if(auto table=dialog->findChild<QTableWidget *>("queueSnapshotTable")) {
+                for(int row=0;row<table->rowCount();++row) {
+                    const auto value=table->item(row,1)->text();
+                    displayedMode |= value=="按 F 开启战斗";
+                    displayedTeam |= value==names.join(',');
+                }
+                if(!artifacts.isEmpty()) dialog->grab().save(artifacts+"/queue-snapshot.png");
+            }
+            dialog->reject();
+        });
+        inspect->click();
+        QVERIFY(displayedMode && displayedTeam);
+    }
+    void endgameRetainsSelectedTeamAcrossModeUpdates() {
+        QTemporaryDir data;
+        auto config=Config::defaults(); config.set("kmbox.dry_run",true); config.save(data.path()+"/dualpc.json");
+        const auto characters=readJson(root+"/native/resources/catalog.json")["characters"].toArray();
+        QVERIFY(characters.size()>=6);
+        QStringList names;
+        for(int i=0;i<6;++i) names << characters[i].toObject()["name"].toString();
+        const auto upper=names.mid(0,3).join(','); const auto lower=names.mid(3,3).join(',');
+        auto settings=profile(data);
+        settings.set("WastesTask","Upper Half Team",upper); settings.set("WastesTask","Lower Half Team",lower);
+        settings.set("MatrixTask","Team List",upper+";"+lower);
+        auto window=std::make_unique<Window>(root,data.path(),QString{}); window->resize(1440,900); window->show();
+        QTRY_VERIFY_WITH_TIMEOUT(WindowStartupTestAccess::ready(*window),30000);
+        navigate(*window,"endgame");
+        auto modes=window->findChild<QListWidget *>("endgameModes");
+        auto group=window->findChild<QComboBox *>("endgameTeamGroup");
+        auto teamSlots=window->findChild<QListWidget *>("endgameTeamSlots");
+        auto automatic=window->findChild<QRadioButton *>("endgameRecognitionMode");
+        auto upperButton=window->findChild<QToolButton *>("endgameUpperTeam");
+        auto lowerButton=window->findChild<QToolButton *>("endgameLowerTeam");
+        auto search=window->findChild<QLineEdit *>("endgameCharacterSearch");
+        auto empty=window->findChild<QLabel *>("endgameRosterEmpty");
+        QVERIFY(modes && group && teamSlots && automatic && search && empty);
+        modes->setCurrentRow(1); QCOMPARE(group->count(),2);
+        QVERIFY(group->isHidden() && !upperButton && !lowerButton);
+        auto preview=[&](int i){return window->findChild<QPushButton *>("formationPreview"+QString::number(i));};
+        QVERIFY(preview(0) && preview(0)->isVisible() && preview(0)->isChecked());
+        QVERIFY(preview(1) && preview(1)->isVisible());preview(1)->click();
+        QVERIFY(preview(1) && preview(1)->isChecked() && preview(0) && !preview(0)->isChecked());
+        search->setText("unmatched-character-test");
+        QVERIFY(empty->isVisible());
+        search->clear();
+        QVERIFY(empty->isHidden());
+        QCOMPARE(teamSlots->item(0)->data(Qt::UserRole).toString(),names[3]);
+        QVERIFY(window->findChild<QPushButton*>("endgameInheritMode")->isChecked());
+        window->findChild<QPushButton*>("endgameOffMode")->click();
+        QTRY_COMPARE_WITH_TIMEOUT(profile(data).value("WastesTask","Battle Start Mode").toString(),QString("off"),5000);
+        QTRY_VERIFY_WITH_TIMEOUT(WindowStartupTestAccess::fieldsSaved(*window),5000);
+        automatic->click();
+        QTRY_COMPARE_WITH_TIMEOUT(profile(data).value("WastesTask","Battle Start Mode").toString(),QString("recognition"),5000);
+        QTRY_VERIFY_WITH_TIMEOUT(WindowStartupTestAccess::fieldsSaved(*window),5000);
+        QCOMPARE(group->currentIndex(),1);
+        QCOMPARE(teamSlots->item(0)->data(Qt::UserRole).toString(),names[3]);
+        const auto artifacts=qEnvironmentVariable("OKWW_UI_ARTIFACTS");
+        if(!artifacts.isEmpty()) QVERIFY(window->grab().save(artifacts+"/endgame-wastes.png"));
+        modes->setCurrentRow(2); QCOMPARE(group->count(),2); group->setCurrentIndex(1);
+        QVERIFY(group->isHidden());
+        const auto atlas=window->findChild<QAbstractButton *>("endgameAtlas");
+        QVERIFY(atlas && atlas->isVisible());
+        auto matrixSelected=window->findChild<QPushButton*>("formationPreview1");
+        QVERIFY(matrixSelected&&matrixSelected->isVisible()&&matrixSelected->isChecked());
+        QCOMPARE(teamSlots->item(0)->data(Qt::UserRole).toString(),names[3]);
+        QVERIFY(window->findChild<QPushButton*>("endgameInheritMode")->isChecked());
+        window->findChild<QPushButton*>("endgameOffMode")->click();
+        QTRY_COMPARE_WITH_TIMEOUT(profile(data).value("MatrixTask","Battle Start Mode").toString(),QString("off"),5000);
+        QTRY_VERIFY_WITH_TIMEOUT(WindowStartupTestAccess::fieldsSaved(*window),5000);
+        automatic->click();
+        QTRY_COMPARE_WITH_TIMEOUT(profile(data).value("MatrixTask","Battle Start Mode").toString(),QString("recognition"),5000);
+        QTRY_VERIFY_WITH_TIMEOUT(WindowStartupTestAccess::fieldsSaved(*window),5000);
+        QCOMPARE(group->currentIndex(),1);
+        QCOMPARE(teamSlots->item(0)->data(Qt::UserRole).toString(),names[3]);
+    }
+    void axisPageShowsRealEventsAndSeeks() {
+        QTemporaryDir data;
+        runtime::AxisRunRecorder recorder(data.path());
+        recorder.beginRun("test",{"char_yinlin","char_verina","unknown"},10);
+        recorder.recordEvent("switch",15,{{"from_name","char_yinlin"},{"to",2}});
+        recorder.recordEvent("skill_input",17,{{"character","char_verina"},{"skill","resonance"},{"key","e"}});
+        recorder.recordEvent("mouse_input",19,{{"character","char_verina"},{"button","left"}});
+        const auto recordPath=recorder.finishRun(20,"test");
+        QVERIFY(!recordPath.isEmpty() && QFile::exists(recordPath));
+        auto config = Config::defaults();
+        config.set("kmbox.host", "127.0.0.1");
+        config.set("kmbox.port", 12345);
+        config.set("kmbox.uuid", "12345678");
+        config.set("kmbox.dry_run", true);
+        config.set("kmbox.position_settle", 0.11);
+        config.save(data.path() + "/dualpc.json");
+        auto window = std::make_unique<Window>(root, data.path(), QString{});
+        window->show();
+        window->resize(1440, 900);
+        navigate(*window, "axis");
+        auto runs = window->findChild<QComboBox *>("axisRuns");
+        auto seek = window->findChild<QSlider *>("axisSeek");
+        auto raw = window->findChild<QPlainTextEdit *>("axisEventJson");
+        auto play = window->findChild<QPushButton *>("axisPlay");
+        auto info = window->findChild<QLabel *>("axisEventInfo");
+        auto previous = window->findChild<QPushButton *>("axisPreviousEvent");
+        auto next = window->findChild<QPushButton *>("axisNextEvent");
+        auto timeline = window->findChild<QWidget *>("axisTimeline");
+        auto replay = window->findChild<QWidget *>("axisReplay");
+        auto events = window->findChild<QListWidget *>("axisEventList");
+        auto reload = window->findChild<QPushButton *>("axisReload");
+        QVERIFY(runs && seek && raw && play && info && previous && next && timeline && replay && events && reload);
+        QCOMPARE(runs->count(), 1);
+        QCOMPARE(replay->property("axisPortraitCount").toInt(),2);
+        seek->setValue(6000);
+        QVERIFY(raw->toPlainText().contains("switch"));
+        QVERIFY(info->text().contains("角色：维里奈（队伍槽位）"));
+        QCOMPARE(events->currentRow(),1);
+        QCOMPARE(events->count(),5);
+        auto zoom=window->findChild<QPushButton*>("axisZoomIn");
+        auto reset=window->findChild<QPushButton*>("axisZoomReset");
+        auto lanes=window->findChild<QToolButton*>("axisByMember");
+        QVERIFY(zoom&&reset&&lanes);
+        const bool before=lanes->isChecked();
+        lanes->click();QCOMPARE(lanes->isChecked(),!before);lanes->click();
+        zoom->click();QVERIFY(reset->text().contains("2×"));QCOMPARE(seek->value(),6000);
+        reset->click();QVERIFY(reset->text().contains("1×"));QCOMPARE(events->currentRow(),1);
+        reload->click();
+        QCOMPARE(seek->value(),6000);
+        events->setCurrentRow(0);
+        QCOMPARE(seek->value(),0);
+        QVERIFY(raw->toPlainText().contains("combat_start"));
+        events->setCurrentRow(2);
+        QCOMPARE(seek->value(),7000);
+        QVERIFY(info->text().contains("技能按键"));
+        QVERIFY(raw->toPlainText().contains("resonance"));
+        events->setCurrentRow(1);
+        previous->click();
+        QVERIFY(raw->toPlainText().contains("combat_start"));
+        next->click();
+        QVERIFY(raw->toPlainText().contains("switch"));
+        QCOMPARE(seek->value(), 5000);
+        const QPoint switchPoint(90+(timeline->width()-108)/2,
+                                 30+(timeline->height()-45)/8);
+        QTest::mouseClick(timeline,Qt::LeftButton,Qt::NoModifier,switchPoint);
+        QVERIFY(raw->toPlainText().contains("switch"));
+        seek->setValue(6000);
+        play->click();
+        QTRY_VERIFY_WITH_TIMEOUT(seek->value() > 6000, 1500);
+        play->click();
+        const auto artifacts = qEnvironmentVariable("OKWW_UI_ARTIFACTS");
+        if (!artifacts.isEmpty()) {
+            QDir().mkpath(artifacts);
+            QVERIFY(window->grab().save(artifacts + "/axis-event-replay.png"));
+        }
+    }
     void previewRecognitionDisplaysValuesAndExpiresOldReadings() {
         QTemporaryDir data;
         auto window = create(data);
@@ -614,6 +1520,7 @@ class ClassicUiTests final : public QObject {
             connected = &backend;
         });
         QTRY_VERIFY(card(*window, "AutoCombatTask"));
+        navigate(*window, "dualpc");
         auto embedded = dynamic_cast<Preview *>(window->findChild<QWidget *>("embeddedPreview"));
         QVERIFY(embedded);
         window->findChild<QPushButton *>("previewConnection")->click();
@@ -650,6 +1557,67 @@ class ClassicUiTests final : public QObject {
         QTRY_COMPARE(embedded->imageSize(), expected(embedded->pixelSize()));
         window->findChild<QPushButton *>("stopThread")->click();
         QTRY_VERIFY(!connected->snapshot()["running"].toBool());
+    }
+    void previewControlsSaveOriginalFramesAndKeepTopmostInSync() {
+        QTemporaryDir data;
+        Backend *connected = nullptr;
+        auto window = create(data, [&](Backend &backend, const Config &config) {
+            backend.start(config, true);
+            connected = &backend;
+        });
+        auto *embeddedShot = window->findChild<QPushButton *>("pagePreviewScreenshot");
+        auto *deviceShot = window->findChild<QPushButton *>("devicePreviewScreenshot");
+        auto *openFloating = window->findChild<QPushButton *>("floatingPreviewToggle");
+        auto *embeddedTop = window->findChild<QCheckBox *>("previewTopmost");
+        QVERIFY(embeddedShot && deviceShot && openFloating && embeddedTop);
+        QDir screenshots(data.path() + "/screenshots/manual");
+        embeddedShot->click();
+        QCOMPARE(screenshots.entryList({"*.png"}, QDir::Files).size(), 0);
+
+        navigate(*window, "dualpc");
+        window->findChild<QPushButton *>("previewConnection")->click();
+        QTRY_VERIFY(connected && connected->latestFrame());
+        QTRY_VERIFY(window->findChild<QPushButton *>("previewConnection")->isEnabled());
+        openFloating->click();
+        QWidget *floating = nullptr;
+        for (auto *widget : QApplication::topLevelWidgets())
+            if (widget->findChild<QPushButton *>("floatingPreviewScreenshot")) floating = widget;
+        QVERIFY(floating && floating->isVisible());
+        auto *floatingShot = floating->findChild<QPushButton *>("floatingPreviewScreenshot");
+        auto *floatingTop = floating->findChild<QCheckBox *>("floatingPreviewTopmost");
+        QVERIFY(floatingShot && floatingTop);
+
+        floatingTop->setChecked(true);
+        QVERIFY(embeddedTop->isChecked());
+        QVERIFY(floating->windowFlags().testFlag(Qt::WindowStaysOnTopHint));
+        QVERIFY(floating->isVisible());
+        QVERIFY(readJson(data.path() + "/native-preview.json")["topmost"].toBool());
+
+        for (auto *button : {embeddedShot, deviceShot, floatingShot}) button->click();
+        screenshots.refresh();
+        const auto files = screenshots.entryList({"*.png"}, QDir::Files);
+        QCOMPARE(files.size(), 3);
+        for (const auto &file : files)
+            QCOMPARE(QImage(screenshots.filePath(file)).size(), QSize(1280, 720));
+        const auto artifacts = qEnvironmentVariable("OKWW_UI_ARTIFACTS");
+        if (!artifacts.isEmpty()) {
+            const auto picture = floating->findChild<Preview *>("floatingPreview");
+            QVERIFY(picture);
+            QTRY_VERIFY(!picture->imageSize().isEmpty());
+            QVERIFY(floating->grab().save(artifacts + "/floating-preview-controls.png"));
+            navigate(*window, "deviceHub");
+            QApplication::processEvents();
+            QVERIFY(window->grab().save(artifacts + "/device-preview-controls.png"));
+        }
+
+        floating->close();
+        embeddedTop->setChecked(false);
+        QVERIFY(!floatingTop->isChecked());
+        QVERIFY(!floating->windowFlags().testFlag(Qt::WindowStaysOnTopHint));
+        QVERIFY(!floating->isVisible());
+        QVERIFY(!readJson(data.path() + "/native-preview.json")["topmost"].toBool(true));
+        openFloating->click();
+        QVERIFY(floating->isVisible());
     }
     void previewEnlargementIsSmoothAndKeepsTheCompleteAspectRatio() {
         Preview view;
@@ -1228,7 +2196,7 @@ class ClassicUiTests final : public QObject {
             QCOMPARE(buttons.button(QDialogButtonBox::Save)->text().remove('&'), QString("保存"));
             QCOMPARE(buttons.button(QDialogButtonBox::Cancel)->text().remove('&'), QString("取消"));
             QCOMPARE(buttons.button(QDialogButtonBox::Close)->text().remove('&'), QString("关闭"));
-            QCOMPARE(qApp->palette().color(QPalette::Highlight), QColor(theme == "light" ? "#3269e8" : "#8caeff"));
+            QCOMPARE(qApp->palette().color(QPalette::Highlight), QColor(theme == "light" ? "#3269e8" : "#8b6cf0"));
             const auto artifacts = qEnvironmentVariable("OKWW_UI_ARTIFACTS");
             for (const auto &id : {"dualpc", "capture", "tasks", "triggers", "characters", "scripts", "templates", "schedule"}) {
                 navigate(*window, id);
@@ -1439,7 +2407,11 @@ class ClassicUiTests final : public QObject {
         auto editor = window->findChild<QPlainTextEdit *>("scriptEditor");
         auto repeat = window->findChild<QSpinBox *>("scriptRepeat");
         auto continuous = window->findChild<QCheckBox *>("scriptContinuous");
-        QVERIFY(editor && repeat && continuous);
+        auto progress=dynamic_cast<classic::ExpandCard *>(window->findChild<QFrame *>("scriptProgressCard"));
+        QVERIFY(editor && repeat && continuous && progress);
+        QVERIFY(!progress->expanded());
+        progress->setExpanded(true); QVERIFY(progress->body()->isVisible());
+        progress->setExpanded(false); QVERIFY(!progress->body()->isVisible());
         QVERIFY(editor->toPlainText().contains("class UiExample"));
         editor->appendPlainText("# unsaved marker");
         editor->document()->setModified(true);
@@ -1471,8 +2443,22 @@ class ClassicUiTests final : public QObject {
         auto window = create(data);
         navigate(*window, "templates");
         auto grid = window->findChild<QListWidget *>("templateImages");
+        auto count = window->findChild<QLabel *>("templateCount");
+        auto detail = window->findChild<QLabel *>("templateDetail");
+        auto empty = window->findChild<QLabel *>("templateEmpty");
+        auto search = window->findChild<QLineEdit *>("templateSearch");
+        QVERIFY(grid && count && detail && empty && search);
         QCOMPARE(grid->count(), 1);
+        QCOMPARE(count->text(),QString("1 / 1 张")); QVERIFY(empty->isHidden());
         grid->setCurrentRow(0);
+        QVERIFY(detail->text().contains("1280 × 720")); QVERIFY(detail->text().contains("old_name"));
+        QVERIFY(detail->height() >= detail->fontMetrics().lineSpacing()*3);
+        QVERIFY(grid->item(0)->text().startsWith("old_name"));
+        search->setText("没有此名称"); QVERIFY(empty->isVisible()); QVERIFY(grid->isHidden());
+        QCOMPARE(count->text(),QString("0 / 1 张"));
+        search->clear(); QCOMPARE(grid->count(),1); grid->setCurrentRow(0);
+        const auto pageArtifacts=qEnvironmentVariable("OKWW_UI_ARTIFACTS");
+        if(!pageArtifacts.isEmpty()) QVERIFY(window->grab().save(pageArtifacts+"/template-gallery.png"));
         bool opened = false;
         QTimer::singleShot(10, window.get(), [&] {
             auto dialog = qobject_cast<QDialog *>(QApplication::activeModalWidget());
@@ -1517,6 +2503,8 @@ class ClassicUiTests final : public QObject {
         QTRY_VERIFY(popup->isVisible());
         QVERIFY(popup->y() >= combo.mapToGlobal(QPoint(0, combo.height())).y());
         QCOMPARE(combo.currentIndex(), 35);
+        QCOMPARE(combo.view()->verticalScrollBar()->value(), 0);
+        for(int i=0;i<combo.count();++i)QCOMPARE(combo.itemData(i).toInt(),i);
         QVERIFY(popup->height() < 40 * 28);
         const auto artifacts = qEnvironmentVariable("OKWW_UI_ARTIFACTS");
         if (!artifacts.isEmpty()) {
@@ -1718,7 +2706,7 @@ class ClassicUiTests final : public QObject {
         QTRY_VERIFY(!start->property("deviceBusy").toBool());
         QVERIFY(!start->property("devicesRunning").toBool());
     }
-    void devicesAreFirstAndStartIsInTheirFixedHeader() {
+    void deviceStartIsInItsFixedHeader() {
         QTemporaryDir data;
         auto window = create(data);
         QTRY_VERIFY(card(*window, "DailyTask2"));
@@ -1728,9 +2716,12 @@ class ClassicUiTests final : public QObject {
                 controls.append(button);
         QCOMPARE(controls.size(), 1);
         auto nav = window->findChild<QListWidget *>("navigation");
-        QCOMPARE(nav->item(0)->data(Qt::UserRole).toString(), QString("dualpc"));
-        QCOMPARE(nav->item(1)->data(Qt::UserRole).toString(), QString("capture"));
-        QCOMPARE(nav->currentRow(), 0);
+        auto navigationToggle=window->findChild<QToolButton *>("navigationToggle");
+        QVERIFY(navigationToggle); navigationToggle->click();
+        QCOMPARE(nav->item(1)->data(Qt::UserRole).toString(), QString("dualpc"));
+        QCOMPARE(nav->item(2)->data(Qt::UserRole).toString(), QString("capture"));
+        navigate(*window, "dualpc");
+        QCOMPARE(nav->currentRow(), 1);
         QVERIFY(controls[0]->isVisible());
         QVERIFY(controls[0]->isEnabled());
         auto editor = window->findChild<QWidget *>("deviceSettings");
@@ -1961,6 +2952,18 @@ class ClassicUiTests final : public QObject {
             if (button->property("automationControl").toBool())
                 button->click();
     }
+    void schedulePageShowsAnHonestEmptyState() {
+        QTemporaryDir data;
+        auto window=create(data);
+        navigate(*window,"schedule");
+        auto empty=window->findChild<QLabel *>("scheduleEmpty");
+        auto count=window->findChild<QLabel *>("scheduleCount");
+        auto table=window->findChild<QTableWidget *>("scheduleTable");
+        QVERIFY(empty && count && table);
+        QVERIFY(empty->isVisible()); QVERIFY(table->isHidden());
+        QVERIFY(count->text().contains("0"));
+        QVERIFY(empty->text().contains("没有定时任务"));
+    }
     void scheduleCreateAndModifyUseOneFormAndRetainOriginalValues() {
         QTemporaryDir data;
         runtime::Scheduler fixture(QCoreApplication::applicationFilePath(), root, data.path(), "S-1-5-21-123",
@@ -1973,6 +2976,11 @@ class ClassicUiTests final : public QObject {
         auto window = create(data);
         QTRY_VERIFY(card(*window, "DailyTask2"));
         navigate(*window, "schedule");
+        QVERIFY(window->findChild<QTableWidget *>("scheduleTable")->isVisible());
+        QVERIFY(window->findChild<QLabel *>("scheduleEmpty")->isHidden());
+        QVERIFY(window->findChild<QLabel *>("scheduleCount")->text().contains("1"));
+        const auto pageArtifacts=qEnvironmentVariable("OKWW_UI_ARTIFACTS");
+        if(!pageArtifacts.isEmpty()) QVERIFY(window->grab().save(pageArtifacts+"/schedule-filled.png"));
         auto modify = window->findChild<QPushButton *>("scheduleModify");
         QVERIFY(modify);
         bool retained = false;
@@ -2120,6 +3128,15 @@ class ClassicUiTests final : public QObject {
         QTemporaryDir data;int connections=0;
         auto window=create(data,[&](Backend &,const Config &){++connections;});
         navigate(*window, "dualpc");
+        auto captureCard=window->findChild<QWidget *>("deviceCaptureCard");
+        auto inputCard=window->findChild<QWidget *>("deviceInputCard");
+        QVERIFY(captureCard && inputCard);
+        window->resize(1440,900);
+        QTRY_VERIFY(inputCard->x()>captureCard->x());
+        window->resize(850,900);
+        QTRY_VERIFY(inputCard->y()>captureCard->y());
+        window->resize(1440,900);
+        QTRY_VERIFY(inputCard->x()>captureCard->x());
         auto protocols=window->findChild<QComboBox *>("boxProtocol");
         auto boxForms=window->findChild<QStackedWidget *>("boxConnectionForms");
         QVERIFY(protocols && boxForms);QCOMPARE(protocols->count(),2);
@@ -2230,15 +3247,19 @@ class ClassicUiTests final : public QObject {
                 QCOMPARE(sample(target.right() - 2, target.bottom() - 2), QColor(Qt::yellow));
             }
     }
-    void originalNavigationAndInlineCardsAreRestored() {
+    void expandedNavigationAndInlineCardsRemainAvailable() {
         QTemporaryDir data;
         auto window = create(data);
         QTRY_VERIFY_WITH_TIMEOUT(card(*window, "AutoCombatTask"), 5000);
         auto nav = window->findChild<QListWidget *>("navigation");
-        QCOMPARE(nav->item(0)->text(), QString("双机设置"));
-        QCOMPARE(nav->item(1)->text(), QString("截图"));
-        QCOMPARE(nav->item(2)->text(), QString("实时触发"));
-        QCOMPARE(nav->item(3)->text(), QString("任务"));
+        auto toggle = window->findChild<QToolButton *>("navigationToggle");
+        QVERIFY(toggle);
+        toggle->click();
+        QCOMPARE(nav->item(0)->text(), QString("首页"));
+        QCOMPARE(nav->item(1)->text(), QString("双机设置"));
+        QCOMPARE(nav->item(2)->text(), QString("截图"));
+        QCOMPARE(nav->item(3)->text(), QString("实时触发"));
+        QCOMPARE(nav->item(4)->text(), QString("任务"));
         auto bottom = window->findChild<QListWidget *>("bottomNavigation");
         QVERIFY(bottom);
         QCOMPARE(bottom->count(), 3);
@@ -2514,6 +3535,121 @@ class ClassicUiTests final : public QObject {
         QTRY_COMPARE_WITH_TIMEOUT(exited.count(), 1, 10000);
         QCOMPARE(readJson(folder+"/team.json")["code_mode"].toString(), QString("builtin"));
         QVERIFY(QFile::exists(folder+"/Verina.import.py"));
+    }
+    void dailyFarm4CRowSelectionAndExpandedHeaderButtonsStayStable() {
+        QTemporaryDir data;
+        profile(data).set("FarmEchoTask2", "Farm Mode", "Single Boss");
+        profile(data).set("FarmEchoTask2", "Teleport to Boss", "Weekly Challenge");
+        profile(data).set("FarmEchoTask2", "Which Weekly Boss to Teleport", 10);
+        profile(data).set("FarmEchoTask2", "Which Boss Challenge to Teleport", 6);
+        auto window = create(data);
+        window->resize(1440, 900);
+        QTRY_VERIFY_WITH_TIMEOUT(WindowStartupTestAccess::ready(*window), 30000);
+        navigate(*window, "daily");
+        QTest::qWait(50);
+
+        auto *farmCard = dynamic_cast<classic::ExpandCard *>(window->findChild<QFrame *>("daily-FarmEchoTask2"));
+        QVERIFY(farmCard);
+        QVERIFY(!farmCard->expanded());
+
+        const auto headerButtons = [](classic::ExpandCard *c) {
+            QList<QPair<QString, QRect>> result;
+            for (auto *btn : c->findChildren<QToolButton *>()) {
+                if (!btn->property("dailyHeaderAction").toBool()) continue;
+                result.append({btn->objectName() + ":" + btn->text(), btn->geometry()});
+            }
+            return result;
+        };
+        const auto beforeExpand = headerButtons(farmCard);
+        QCOMPARE(beforeExpand.size(), 4);
+        for (auto *btn : farmCard->findChildren<QToolButton *>())
+            if (btn->property("dailyHeaderAction").toBool())
+                QVERIFY(btn->isVisible());
+
+        farmCard->setExpanded(true);
+        QTest::qWait(50);
+        QVERIFY(farmCard->expanded());
+
+        // Original header buttons remain visible at identical positions; redundant footer buttons are gone.
+        const auto afterExpand = headerButtons(farmCard);
+        QCOMPARE(afterExpand, beforeExpand);
+        for (auto *btn : farmCard->findChildren<QToolButton *>())
+            if (btn->property("dailyHeaderAction").toBool())
+                QVERIFY(btn->isVisible());
+        auto *editor = farmCard->body()->findChild<QWidget *>("dailyInlineEditor");
+        QVERIFY(editor);
+        QVERIFY(!editor->findChild<QPushButton *>("dailyEnqueue"));
+        QVERIFY(!editor->findChild<QPushButton *>("dailyStart"));
+
+        // Weekly Challenge mode binds f2TargetRow to Which Weekly Boss to Teleport.
+        auto *rowHost = editor->findChild<QWidget *>("f2TargetRowHost");
+        auto *label = editor->findChild<QLabel *>("f2OrdinalLabel");
+        auto *spin = editor->findChild<QSpinBox *>("f2TargetRow");
+        auto *slider = editor->findChild<QSlider *>("f2TargetSlider");
+        QVERIFY(rowHost && label && spin && slider);
+        QVERIFY(rowHost->isVisible());
+        QCOMPARE(label->text(), QString("战歌重奏 · F2 行号"));
+        QCOMPARE(spin->value(), 10);
+
+        // Sliding updates Weekly Boss index only.
+        slider->setValue(4);
+        QTRY_VERIFY_WITH_TIMEOUT(WindowStartupTestAccess::fieldsSaved(*window) &&
+            profile(data).value("FarmEchoTask2", "Which Weekly Boss to Teleport").toInt() == 4, 5000);
+        QCOMPARE(profile(data).value("FarmEchoTask2", "Which Boss Challenge to Teleport").toInt(), 6);
+
+        // Direct keyboard text editing without pressing Enter also auto-saves instead of getting stuck.
+        auto *lineEdit = spin->findChild<QLineEdit *>();
+        QVERIFY(lineEdit);
+        lineEdit->setFocus();
+        lineEdit->selectAll();
+        QTest::keyClicks(lineEdit, "12");
+        QTRY_VERIFY_WITH_TIMEOUT(WindowStartupTestAccess::fieldsSaved(*window) &&
+            profile(data).value("FarmEchoTask2", "Which Weekly Boss to Teleport").toInt() == 12, 5000);
+        QCOMPARE(profile(data).value("FarmEchoTask2", "Which Boss Challenge to Teleport").toInt(), 6);
+
+        // Switching Teleport to Boss -> Boss Challenge binds f2TargetRow to Which Boss Challenge to Teleport.
+        QComboBox *teleportCombo = nullptr;
+        for (auto *combo : editor->findChildren<QComboBox *>()) {
+            if (combo->findData("Boss Challenge") >= 0 && combo->findData("Weekly Challenge") >= 0) {
+                teleportCombo = combo;
+                break;
+            }
+        }
+        QVERIFY(teleportCombo);
+        const int bossIdx = teleportCombo->findData("Boss Challenge");
+        QVERIFY(bossIdx >= 0);
+        teleportCombo->setCurrentIndex(bossIdx);
+        QMetaObject::invokeMethod(teleportCombo, "activated", Qt::DirectConnection, Q_ARG(int, bossIdx));
+        QTRY_VERIFY_WITH_TIMEOUT(WindowStartupTestAccess::fieldsSaved(*window) &&
+            label->text() == QString("讨伐强敌 · F2 行号"), 5000);
+        QVERIFY(rowHost->isVisible());
+        QCOMPARE(spin->value(), 6);
+        slider->setValue(9);
+        QTRY_VERIFY_WITH_TIMEOUT(WindowStartupTestAccess::fieldsSaved(*window) &&
+            profile(data).value("FarmEchoTask2", "Which Boss Challenge to Teleport").toInt() == 9, 5000);
+        QCOMPARE(profile(data).value("FarmEchoTask2", "Which Weekly Boss to Teleport").toInt(), 12);
+
+        // Switching Teleport to Boss -> No hides f2TargetRowHost cleanly.
+        teleportCombo = nullptr;
+        for (auto *combo : editor->findChildren<QComboBox *>()) {
+            if (combo->findData("No") >= 0 && combo->findData("Boss Challenge") >= 0) {
+                teleportCombo = combo;
+                break;
+            }
+        }
+        QVERIFY(teleportCombo);
+        const int noIdx = teleportCombo->findData("No");
+        teleportCombo->setCurrentIndex(noIdx);
+        QMetaObject::invokeMethod(teleportCombo, "activated", Qt::DirectConnection, Q_ARG(int, noIdx));
+        QTRY_VERIFY_WITH_TIMEOUT(WindowStartupTestAccess::fieldsSaved(*window) && !rowHost->isVisible(), 5000);
+
+        // Switching Farm Mode -> Cycle All Dungeons keeps f2TargetRowHost hidden and shows Cycle Start Index.
+        auto *cycleBtn = editor->findChild<QPushButton *>("dailyAlternate");
+        QVERIFY(cycleBtn);
+        cycleBtn->click();
+        QTRY_VERIFY_WITH_TIMEOUT(WindowStartupTestAccess::fieldsSaved(*window) &&
+            editor->findChild<QSpinBox *>("field-Cycle Start Index") != nullptr, 5000);
+        QVERIFY(!rowHost->isVisible());
     }
 };
 QTEST_MAIN(ClassicUiTests)

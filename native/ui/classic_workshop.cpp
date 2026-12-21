@@ -1,4 +1,5 @@
 #include "window.hpp"
+#include "review_boundary.hpp"
 #ifdef OKWW_NATIVE_ONLY
 #include "runtime/workshop.hpp"
 #include <array>
@@ -172,7 +173,7 @@ void Window::workshopRequest(QJsonObject request, std::function<void(QJsonObject
     }));
 }
 void Window::updateWorkshop(bool startup) {
-    if (closing_ || workshopBusy_)
+    if (closing_ || workshopBusy_ || property("workshopImportPending").toBool())
         return;
     try {
         const auto settingsPath = data_ + "/workshop-library/settings.json";
@@ -191,6 +192,7 @@ void Window::updateWorkshop(bool startup) {
         emit workshopActivityChanged(workshopActivity_);
         return;
     }
+    if(startup)log("启动资源更新 · 正在检查工坊");
     workshopRequest({{"op", "library_refresh"}, {"due", !startup}}, [this](auto result) {
         const auto error = result.value("_error").toString(result.value("error").toString());
         if (!error.isEmpty())
@@ -199,6 +201,112 @@ void Window::updateWorkshop(bool startup) {
             log(QString("角色工坊：本地 %1 / %2 份代码，可在“角色代码 → 工坊”选择导入。")
                     .arg(result["downloaded"].toInt())
                     .arg(result["total"].toInt()));
+    });
+}
+// The hub and the detailed workshop use exactly the same import path. The
+// immutable entry ID, not the row number, survives filtering and cache updates.
+void Window::importWorkshopEntry(const QJsonObject &entry, QWidget *owner,
+                                 std::function<void(const QString &)> progress,
+                                 std::function<void(bool, const QString &)> finished) {
+    QPointer<QWidget> guard(owner);
+    if (!guard) return;
+    if (review::blockedAction("workshopImport")) {
+        finished(false, "离线验收不导入工坊代码。");
+        return;
+    }
+    if (property("workshopImportPending").toBool()) {
+        finished(false, "正在处理另一个工坊方案，请稍候。");
+        return;
+    }
+    setProperty("workshopImportPending", true);
+    const auto finish = [this, guard, finished](bool ok, const QString &message) {
+        setProperty("workshopImportPending", false);
+        if (guard && !closing_) finished(ok, message);
+    };
+    const auto failImport = [this, guard, finish](const QString &message) {
+        log("工坊导入失败：" + message);
+        finish(false, "导入失败：" + message);
+        if (guard && guard->isVisible() && !closing_)
+            QMessageBox::warning(guard, "队伍未导入", message.toHtmlEscaped());
+    };
+    const auto available = [this, guard, finish, failImport] {
+        if (!guard || !guard->isVisible() || closing_) {
+            finish(false, "已取消导入，当前队伍未改变。");
+            return false;
+        }
+        if (workshopBusy_ || teamOperation_ || busy_) {
+            failImport("工坊或队伍正在处理中，请稍候再试。");
+            return false;
+        }
+        if (automation_ || pendingStart_ || taskQueue_.running() || !taskQueue_.activeId().isEmpty()
+            || taskQueue_.waitingForIdle() || !nativeEngine_ || !nativeEngine_->idle()) {
+            failImport("请先暂停任务队列、自动任务和实时触发，再导入工坊版本；设备连接可以保持。");
+            return false;
+        }
+        return true;
+    };
+    if (!available()) return;
+    const auto id = entry["id"].toString();
+    if (id.trimmed().isEmpty()) {
+        failImport("请先选择一个工坊方案。");
+        return;
+    }
+    if (!entry["compatible"].toBool(true) || !entry["unsupported_members"].toArray().isEmpty()) {
+        failImport("该方案含暂未适配的角色，不能导入。");
+        return;
+    }
+    if (!settleCodeEdits()) {
+        finish(false, "未导入，请先处理未保存的队伍代码。");
+        return;
+    }
+    if (!available()) return;
+    progress("正在校验所选工坊包，请稍候…");
+    workshopRequest({{"op", "library_select"}, {"entry", id}},
+                    [this, guard, entry, progress, finish, failImport, available](QJsonObject result) {
+        if (!available()) return;
+        if (result.contains("_error")) {
+            failImport(result["_error"].toString());
+            return;
+        }
+        const auto manifest = result["manifest"].toObject();
+        const auto path = result["path"].toString();
+        const auto version = manifest["version"].toString();
+        if (manifest["team"].toString().trimmed().isEmpty() || path.isEmpty() || version.trimmed().isEmpty()) {
+            failImport("工坊包未返回完整队伍信息，请重新刷新后重试。");
+            return;
+        }
+        const auto expected = entry["version"].toString().trimmed();
+        if (!expected.isEmpty() && version.trimmed() != expected) {
+            failImport("校验得到的版本与所选方案不同，请刷新工坊后重新选择。");
+            return;
+        }
+        const auto revision = workshopRevision_;
+        const auto text = QString("%1\n%2\n作者：%3 · 版本：%4\n\n导入并启用此工坊代码？相同队伍原有代码会保存一份备份。"
+                                  "\n请仅导入可信作者的 Python 代码。")
+                              .arg(result["team_display"].toString(manifest["team"].toString()),
+                                   manifest["name"].toString(), manifest["author"].toString(), version);
+        QMessageBox question(QMessageBox::Question, "导入工坊队伍", QString{},
+                             QMessageBox::Yes | QMessageBox::No, guard);
+        question.setTextFormat(Qt::PlainText);
+        question.setText(text);
+        question.setDefaultButton(QMessageBox::No);
+        if (question.exec() != QMessageBox::Yes) {
+            finish(false, "已取消导入，当前队伍未改变。");
+            return;
+        }
+        // No update, task start or code edit that happened while the
+        // confirmation was open may be silently overwritten.
+        if (!available()) return;
+        if (revision != workshopRevision_ || (code_ && code_->document()->isModified())) {
+            failImport("工坊或本地代码已改变，请核对后重新导入。");
+            return;
+        }
+        progress("正在导入并校验队伍代码，请稍候…");
+        importTeamArchive(path, [this, finish](QJsonObject) {
+            finish(true, "队伍已导入并启用，当前使用此版本的 Python 工坊代码。");
+            if (!closing_)
+                workshopRequest({{"op", "library"}}, [](QJsonObject) {});
+        }, failImport);
     });
 }
 void Window::openWorkshop() {
@@ -292,6 +400,9 @@ void Window::openWorkshop() {
     searchBar->addWidget(count);
     layout->addLayout(searchBar);
     auto split = new QSplitter;
+    split->setObjectName("workshopLibrarySplit");
+    split->setHandleWidth(12);
+    split->setStyleSheet("QSplitter#workshopLibrarySplit::handle:horizontal { width:12px; background:transparent; }");
     split->setChildrenCollapsible(false);
     auto table = new QTableWidget(0, 5);
     table->setObjectName("workshopTable");
@@ -586,72 +697,24 @@ void Window::openWorkshop() {
         hint->setText("正在下载代码包，完成后可离线选择…");
         workshopRequest({{"op", "library_download"}}, show);
     });
-    auto finishImport = [guard, importing, importButton, describe] {
-        *importing = false;
-        if (!guard) return;
-        importButton->setText("导入选中版本");
-        describe();
-    };
-    auto importFailure = [this, guard, hint, notice, finishImport](const QString &error) {
-        finishImport();
-        log("工坊导入失败：" + error);
-        if (!guard) return;
-        notice->setText("导入失败：" + error);
-        hint->setText(notice->text());
-        QMessageBox::warning(guard, "队伍未导入", error);
-    };
     connect(importButton, &QPushButton::clicked, &dialog,
-            [this, guard, table, hint, notice, importButton, importing, finishImport, importFailure] {
-        if (*importing) return;
-        if (automation_ || pendingStart_ || !nativeEngine_ || !nativeEngine_->idle()) {
-            importFailure("请先暂停自动任务和实时触发，再导入工坊版本；设备连接可以保持。");
-            return;
-        }
+            [this, guard, table, hint, notice, importButton, importing, describe] {
+        if (*importing || !guard) return;
         const auto item = table->item(table->currentRow(), 0);
-        if (!item) {
-            importFailure("请先在左侧选择一个工坊方案。");
-            return;
-        }
+        if (!item) return;
+        const auto entry = item->data(Qt::UserRole + 1).toJsonObject();
         *importing = true;
         importButton->setEnabled(false);
-        importButton->setText("正在校验…");
-        notice->setText("正在校验所选工坊包，请稍候…");
-        workshopRequest(
-            {{"op", "library_select"}, {"entry", item->data(Qt::UserRole).toString()}},
-            [this, guard, hint, notice, importButton, finishImport, importFailure](auto result) {
-                if (!guard) {
-                    finishImport();
-                    return;
-                }
-                if (result.contains("_error")) {
-                    importFailure(result["_error"].toString());
-                    return;
-                }
-                const auto m = result["manifest"].toObject();
-                if (m.isEmpty() || result["path"].toString().isEmpty()) {
-                    importFailure("工坊包未返回完整队伍信息，请重新刷新后重试。");
-                    return;
-                }
-                const auto text =
-                    QString(
-                        "%1\n作者：%2 · 版本：%3\n\n导入并启用此工坊代码？相同队伍原有代码会保存一份备份。")
-                        .arg(result["team_display"].toString(m["team"].toString()), m["author"].toString(), m["version"].toString());
-                if (QMessageBox::question(guard, "导入工坊队伍", text) != QMessageBox::Yes) {
-                    notice->setText("已取消导入，当前队伍未改变。");
-                    finishImport();
-                    return;
-                }
-                importButton->setText("正在导入…");
-                notice->setText("正在导入并校验队伍代码，可等待完成或查看运行日志。");
-                importTeamArchive(result["path"].toString(),
-                    [guard, hint, notice, finishImport](auto) {
-                        finishImport();
-                        if (guard) {
-                            notice->setText("队伍已导入并启用，可关闭工坊查看队伍代码。");
-                            hint->setText("队伍已导入，当前使用此版本的 Python 工坊代码。");
-                        }
-                    },
-                    importFailure);
+        importWorkshopEntry(entry, guard,
+            [guard, notice](const QString &message) {
+                if (guard) notice->setText(message);
+            },
+            [guard, importing, describe, notice, hint](bool, const QString &message) {
+                *importing = false;
+                if (!guard) return;
+                notice->setText(message);
+                hint->setText(message);
+                describe();
             });
     });
     workshopRequest({{"op", "library"}}, show);

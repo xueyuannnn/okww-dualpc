@@ -9,7 +9,7 @@ import zipfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'tools_release'))
 from prepare_environment import environment_manifest, make_environment, write_cumulative, UPDATE_NAME
-from verify_package import verify
+from verify_package import verify, WORKSHOP_REQUIRED, check_full_workshop
 
 
 def entry(path, data):
@@ -52,6 +52,21 @@ class EnvironmentPackageTests(unittest.TestCase):
             (stage / 'Qt6Core.dll').write_bytes(b'changed runtime')
             with self.assertRaisesRegex(RuntimeError, 'new environment'):
                 write_cumulative(stage, environment, '0.4.0', review)
+
+    def test_complete_package_requires_portable_workshop_not_only_an_exe(self):
+        files = [entry(name, b'fixture') for name in sorted(WORKSHOP_REQUIRED)]
+        manifest = dict(variant='full', platform='win10-11-x64', files=files)
+        check_full_workshop(manifest)
+        for absent in WORKSHOP_REQUIRED:
+            with self.subTest(absent=absent):
+                partial = [e for e in files if e['path'] != absent]
+                with self.assertRaisesRegex(RuntimeError, 'portable workshop'):
+                    check_full_workshop(dict(manifest, files=partial))
+                with self.assertRaisesRegex(RuntimeError, 'portable workshop'):
+                    check_full_workshop(dict(manifest, files=partial+[entry(absent,b'')]))
+        # Existing deltas rely on the separate immutable environment; these
+        # remain checked by the delta-specific verification code in verify().
+        check_full_workshop(dict(manifest, package_kind='environment-update', files=[]))
 
     def test_private_base_is_not_a_public_environment(self):
         with self.assertRaises(RuntimeError):

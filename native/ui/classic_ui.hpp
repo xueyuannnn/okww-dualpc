@@ -52,6 +52,13 @@ class Switch final : public QAbstractButton {
   protected:
     void paintEvent(QPaintEvent *) override;
 };
+class CenteredToolButton : public QToolButton {
+  public:
+    using QToolButton::QToolButton;
+    static QSize actionSize() { return {94, 32}; }
+  protected:
+    void paintEvent(QPaintEvent *) override;
+};
 class ExpandCard final : public QFrame {
     QWidget *header_, *body_;
     QLabel *title_, *description_;
@@ -72,6 +79,7 @@ class ExpandCard final : public QFrame {
     bool expanded() const { return expanded_; }
     void setText(QString title, QString description);
     void setCompactHeader();
+    void useCenteredSettingsButton();
     void setHeaderIcon(const QString &name);
 };
 class TitleBar final : public QWidget {
@@ -80,6 +88,7 @@ class TitleBar final : public QWidget {
 
   public:
     explicit TitleBar(QMainWindow *window, const QIcon &icon);
+    void setCenterWidget(QWidget *widget);
 
   protected:
     void mousePressEvent(QMouseEvent *) override;

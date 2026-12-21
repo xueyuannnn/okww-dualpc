@@ -17,6 +17,11 @@ class Input {
     double positionReadyAt_ = -1;
     QString gameEntryWindow_;
     friend struct InputContractAccess;
+    friend class CombatSession;
+    // Scoped to a combat execution, never physical keys or text entry.
+    using TransportObserver = std::function<void(const QJsonObject &)>;
+    TransportObserver combatObserver_;
+    QJsonObject deliver(const QJsonObject &command);
     struct RustRequest {
         QJsonObject command;
         QString key, text;

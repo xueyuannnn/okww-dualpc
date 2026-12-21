@@ -1,4 +1,5 @@
 #pragma once
+#include "navigation_startup.hpp"
 #include "task.hpp"
 namespace okww::runtime {
 class NavigationFailure : public std::runtime_error {
@@ -30,6 +31,7 @@ class Navigation {
     bool inWorld();
     bool waitTeam(double timeout = 10, bool required = true, bool back = false);
     void ensureMain(double timeout = 30, bool back = true, bool allowBook = false);
+    void waitForRaidStartup(const std::function<RaidStartupScene()> &scene);
     void confirmDialog(bool right = true);
     void exitRealm(double timeout = 120);
     Match openBook(const QString &feature = "gray_book_all_monsters", bool reuseExisting = true);

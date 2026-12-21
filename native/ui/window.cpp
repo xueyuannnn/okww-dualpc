@@ -1,10 +1,19 @@
+#include "kmbox_timing_limits.hpp"
+#include "review_boundary.hpp"
 #include "window.hpp"
+#include "startup_error_timing.hpp"
 #include "windows_compat.hpp"
 #include "browser_cloud.hpp"
 #include <QDesktopServices>
 #include <QUrlQuery>
+#include <QCursor>
+#include <QScreen>
 #ifdef OKWW_NATIVE_ONLY
 #include "runtime/diagnostics.hpp"
+#include "runtime/endgame_plan.hpp"
+#include "runtime/raid_revival_policy.hpp"
+#include "role_archive.hpp"
+#include "seasonal/seasonal_catalog_sync.hpp"
 #endif
 namespace okww {
 QRect Preview::imageRect() const {
@@ -27,8 +36,18 @@ void Preview::paintEvent(QPaintEvent *) {
     p.setRenderHint(QPainter::SmoothPixmapTransform);
     p.fillRect(rect(), QColor("#111827"));
     if (image_.isNull()) {
-        p.setPen(QColor("#94a3b8"));
-        p.drawText(rect(), Qt::AlignCenter, "启动连接线程后显示采集画面");
+        p.setRenderHint(QPainter::Antialiasing);
+        QRadialGradient halo(rect().center(),qreal(std::max(width(),height()))*.62);
+        halo.setColorAt(0,QColor("#222641"));halo.setColorAt(1,QColor("#0b101c"));p.fillRect(rect(),halo);
+        p.setPen(QColor(113,129,170,20));
+        for(int x=width()/2%32;x<width();x+=32)p.drawLine(x,0,x,height());
+        for(int y=height()/2%32;y<height();y+=32)p.drawLine(0,y,width(),y);
+        p.setPen(QPen(QColor("#68668c"),1.5));
+        auto c=rect().center(); c.ry()-=14;
+        p.drawRoundedRect(QRect(c.x()-18,c.y()-13,36,24),4,4);
+        p.drawLine(c.x()-7,c.y()+16,c.x()+7,c.y()+16);
+        p.setPen(QColor("#afb8d8"));
+        p.drawText(rect().translated(0,24),Qt::AlignCenter, "连接后显示实时画面");
         return;
     }
     const auto dst = imageRect();
@@ -76,7 +95,7 @@ static QFrame *card(const QString &name, QVBoxLayout *layout) {
     outer->addWidget(new QLabel(name));
     const QString subtitle = name.startsWith("01") ? "选择采集卡或本机截图方式，展开对应参数。"
                              : name.startsWith("02") ? "选择 KMBox Net 或本机 SendInput，展开对应连接设置。"
-                                                     : "修改后点击右上角“开始”生效；设备调试可单独应用配置。";
+                                                     : "修改后点击右上角的“启动线程”生效；设备调试可单独应用配置。";
     auto hint = new QLabel(subtitle);
     hint->setWordWrap(true);
     hint->setObjectName("caption");
@@ -138,6 +157,11 @@ Window::Window(QString root, QString data, QString python,
     startupTimer_.setInterval(30000);
     connect(&startupTimer_, &QTimer::timeout, this, [this] {
         if (!pendingStart_) return;
+        if (pendingStart_->realtimeTicket) {
+            pauseExecution();
+            failStartup("实时任务启动确认超时，已请求暂停。请检查任务引擎后重试。");
+            return;
+        }
         const auto state = backend_.snapshot();
         const bool connected = state["capture_connected"].toBool() && state["box"].toObject()["connected"].toBool();
         failStartup(connected && !engineReady_
@@ -158,11 +182,32 @@ Window::Window(QString root, QString data, QString python,
         close();
     });
     setWindowTitle(product::title);
-    resize(1250, 860);
     setMinimumSize(1000, 680);
+#ifndef OKWW_NATIVE_ONLY
+    resize(1250, 860);
+#endif
     qApp->installEventFilter(new NoWheel(qApp));
     updateClient_ = new update::Client(this);
+#ifdef OKWW_NATIVE_ONLY
+    const bool interactive=qApp->property("interactiveRoleAtlas").toBool()&&!qApp->property("offlineReview").toBool();
+    roleAtlas_=new art::Archive(interactive||qApp->property("previewRoleAtlas").toBool()?art::Archive::directory():QString{},interactive,this);
+    setProperty("okww.characterArchive",QVariant::fromValue(static_cast<QObject*>(roleAtlas_)));
+    if(interactive)roleAtlas_->startTimer();
+#endif
     buildUi();
+#ifdef OKWW_NATIVE_ONLY
+    // Size the workspaces against the monitor's usable desktop in logical pixels.
+    // Do not set a fixed window aspect: each page can reflow as the user resizes.
+    auto *openingScreen=QGuiApplication::screenAt(QCursor::pos());
+    if(!openingScreen)openingScreen=QGuiApplication::primaryScreen();
+    const auto work=openingScreen?openingScreen->availableGeometry():QRect(0,0,1600,960);
+    const QSize comfortable(1600,960);
+    const auto target=comfortable.boundedTo(work.size()-QSize(24,24)).expandedTo(minimumSize());
+    resize(target);
+    move(QPoint(work.x()+qMax(0,(work.width()-width())/2),work.y()+qMax(0,(work.height()-height())/2)));
+    setProperty("startupWorkArea",work);
+    setProperty("startupLayoutSize",size());
+#endif
     if (!draftError.isEmpty()) log("设备配置草稿读取失败，已载入上次应用的配置：" + draftError);
     QIcon icon(root_ + "/icons/icon.png");
     if (icon.isNull())
@@ -187,7 +232,7 @@ Window::Window(QString root, QString data, QString python,
             activateWindow();
         }
     });
-    if (QSystemTrayIcon::isSystemTrayAvailable())
+    if (!qApp->property("offlineReview").toBool() && QSystemTrayIcon::isSystemTrayAvailable())
         tray_->show();
     connect(&engine_, &QProcess::readyReadStandardOutput, this, &Window::readEngine);
     connect(&engine_, &QProcess::readyReadStandardError, this, [this] {
@@ -234,17 +279,41 @@ Window::Window(QString root, QString data, QString python,
     recognitionTimer_.setInterval(500);
     connect(&recognitionTimer_, &QTimer::timeout, this, &Window::refreshPreviewRecognition);
     if (previewRecognition_) recognitionTimer_.start();
-    RegisterHotKey(reinterpret_cast<HWND>(winId()), 1, MOD_NOREPEAT, VK_F9);
+    if(!qApp->property("offlineReview").toBool()) RegisterHotKey(reinterpret_cast<HWND>(winId()), 1, MOD_NOREPEAT, VK_F9);
     QTimer::singleShot(0, this, &Window::startEngine);
 #ifdef OKWW_NATIVE_ONLY
-    if (qEnvironmentVariable("QT_QPA_PLATFORM") != "offscreen") {
-        QTimer::singleShot(3000, this, [this] { updateWorkshop(true); });
+    if (!qApp->property("offlineReview").toBool() && qEnvironmentVariable("QT_QPA_PLATFORM") != "offscreen") {
+        // One startup scheduler; opening a view only reads the shared cache.
+        QTimer::singleShot(600, this, [this] {
+            if(closing_)return;
+            updateWorkshop(true);
+        });
+        const auto startResource=[this](seasonal::Challenge mode,const QString &name,int delay){
+            QTimer::singleShot(delay,this,[this,mode,name]{
+                using namespace seasonal;
+                if(closing_||CatalogSync::offlineOnly())return;
+                auto *sync=CatalogSync::shared(mode,data_);
+                const auto observer=std::make_shared<QMetaObject::Connection>();
+                *observer=connect(sync,&CatalogSync::changed,this,[this,sync,name,observer]{
+                    if(sync->busy())return;
+                    QObject::disconnect(*observer);
+                    const auto &current=sync->catalog();
+                    const auto status=sync->message();
+                    log(QString("启动资源更新 · %1：%2").arg(name,
+                        status.isEmpty()?(current.valid()?QString("已校验第 %1 期").arg(current.cycle):QString("未确认当期")):status));
+                });
+                sync->refreshAtLaunch();
+            });
+        };
+        startResource(seasonal::Challenge::Tower,"深塔敌情",800);
+        startResource(seasonal::Challenge::Sea,"海墟敌情与信物",3000);
+        startResource(seasonal::Challenge::Matrix,"矩阵敌情与增幅",5200);
         workshopTimer_.setInterval(60000);
         connect(&workshopTimer_, &QTimer::timeout, this, [this] { updateWorkshop(); });
         workshopTimer_.start();
     }
 #endif
-    if (qEnvironmentVariable("QT_QPA_PLATFORM") != "offscreen") {
+    if (!qApp->property("offlineReview").toBool() && qEnvironmentVariable("QT_QPA_PLATFORM") != "offscreen") {
         QTimer::singleShot(8000, this, [this] { checkAppUpdates(false); });
         auto timer = new QTimer(this);
         timer->setInterval(6*60*60*1000);
@@ -289,12 +358,42 @@ Window::~Window() {
 }
 bool Window::nativeEvent(const QByteArray &, void *message, qintptr *result) {
     auto m = static_cast<MSG *>(message);
-    if (m->message == WM_NCHITTEST && !isMaximized()) {
+    const auto hwnd=m->hwnd;
+    const auto edgeCode=[](int hit){return hit>=HTLEFT&&hit<=HTBOTTOMRIGHT;};
+    if(m->message==WM_NCLBUTTONDOWN&&edgeCode(int(m->wParam))&&!isMaximized()&&!isFullScreen()){
+        POINT screen{};GetCursorPos(&screen);
+        borderStart_=QPoint(int(screen.x),int(screen.y));borderGeometry_=geometry();borderScale_=devicePixelRatioF();
+        borderDrag_=int(m->wParam);SetCapture(hwnd);*result=0;return true;
+    }
+    if(borderDrag_&&m->message==WM_MOUSEMOVE){
+        POINT screen{};GetCursorPos(&screen);
+        const int dx=qRound((screen.x-borderStart_.x())/borderScale_);
+        const int dy=qRound((screen.y-borderStart_.y())/borderScale_);
+        const auto old=borderGeometry_;
+        const bool left=borderDrag_==HTLEFT||borderDrag_==HTTOPLEFT||borderDrag_==HTBOTTOMLEFT;
+        const bool right=borderDrag_==HTRIGHT||borderDrag_==HTTOPRIGHT||borderDrag_==HTBOTTOMRIGHT;
+        const bool top=borderDrag_==HTTOP||borderDrag_==HTTOPLEFT||borderDrag_==HTTOPRIGHT;
+        const bool bottom=borderDrag_==HTBOTTOM||borderDrag_==HTBOTTOMLEFT||borderDrag_==HTBOTTOMRIGHT;
+        const int w=qBound(minimumWidth(),old.width()+(right?dx:left?-dx:0),maximumWidth());
+        const int h=qBound(minimumHeight(),old.height()+(bottom?dy:top?-dy:0),maximumHeight());
+        setGeometry(old.x()+(left?old.width()-w:0),old.y()+(top?old.height()-h:0),w,h);
+        *result=0;return true;
+    }
+    if(borderDrag_&&(m->message==WM_LBUTTONUP||m->message==WM_NCLBUTTONUP||
+                     m->message==WM_CAPTURECHANGED||m->message==WM_CANCELMODE)){
+        borderDrag_=0;if(GetCapture()==hwnd)ReleaseCapture();
+    }
+    if(m->message==WM_SETCURSOR&&edgeCode(LOWORD(m->lParam))){
+        const int hit=LOWORD(m->lParam);
+        const auto cursor=hit==HTLEFT||hit==HTRIGHT?IDC_SIZEWE:hit==HTTOP||hit==HTBOTTOM?IDC_SIZENS:
+            hit==HTTOPLEFT||hit==HTBOTTOMRIGHT?IDC_SIZENWSE:IDC_SIZENESW;
+        SetCursor(LoadCursorW(nullptr,cursor));*result=TRUE;return true;
+    }
+    if (m->message == WM_NCHITTEST && !isMaximized() && !isFullScreen()) {
         RECT r{};
-        POINT point{};
-        GetWindowRect(reinterpret_cast<HWND>(winId()), &r);
-        GetCursorPos(&point);
-        const int edge = std::max(5, int(wincompat::dpiForWindow(reinterpret_cast<HWND>(winId())) * 6 / 96));
+        const POINT point{short(LOWORD(m->lParam)),short(HIWORD(m->lParam))};
+        if(!GetWindowRect(hwnd,&r)||!PtInRect(&r,point))return false;
+        const int edge = std::max(7, int(wincompat::dpiForWindow(hwnd) * 8 / 96));
         const bool left = point.x < r.left + edge, right = point.x >= r.right - edge,
                    top = point.y < r.top + edge, bottom = point.y >= r.bottom - edge;
         if (top || bottom || left || right) {
@@ -401,7 +500,11 @@ void Window::closeEvent(QCloseEvent *e) {
     emit exitAccepted();
 }
 void Window::log(QString msg) {
+    auto bar=logs_->verticalScrollBar();
+    const int position=bar->value();
+    const bool frozen=logs_->property("freezeScroll").toBool();
     logs_->appendPlainText(QTime::currentTime().toString("HH:mm:ss  ") + msg);
+    if(frozen)bar->setValue(position);
     banner_->setText(msg);
     if (msg.contains("失败") || msg.contains("错误") || msg.startsWith("请") || msg.contains("已保存")) {
         banner_->show();
@@ -442,12 +545,15 @@ QWidget *Window::devicePage() {
     deviceSaveStatus_->setObjectName("deviceSaveStatus");
     deviceSaveStatus_->setProperty("caption", true);
     deviceSaveStatus_->setWordWrap(true);
-    deviceSaveStatus_->setFixedSize(300, 34);
+    deviceSaveStatus_->setFixedHeight(34);
+    deviceSaveStatus_->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
+    deviceSaveStatus_->setMinimumWidth(90);
+    deviceSaveStatus_->setMaximumWidth(300);
     deviceSaveStatus_->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
-    pageHeader->addWidget(deviceSaveStatus_);
+    pageHeader->addWidget(deviceSaveStatus_, 8);
     retryExecution_ = button("重试任务", [this] { startTask(retryTaskId_); }, this);
     retryExecution_->setObjectName("retryExecution");
-    retryExecution_->setFixedHeight(34);
+    device_ui::reserve(retryExecution_, 116);
     retryExecution_->hide();
     pageHeader->addWidget(retryExecution_);
     cancelRecovery_ = button("取消自动重试", [this] {
@@ -455,14 +561,14 @@ QWidget *Window::devicePage() {
         updateStartControl();
         banner_->setText("已取消自动重试 · " + executionError_);
     }, this);
-    cancelRecovery_->setFixedHeight(34);
+    device_ui::reserve(cancelRecovery_, 124);
     cancelRecovery_->hide();
     pageHeader->addWidget(cancelRecovery_);
-    start_ = button("开始(F9)", [this] { toggleDevices(); }, this);
-    start_->setObjectName("primary");
+    start_ = button("启动线程", [this] { toggleDevices(); }, this);
+    start_->setObjectName("deviceThreadStart");
+    start_->setProperty("primary", true);
     start_->setProperty("automationControl", true);
-    start_->setMinimumWidth(118);
-    start_->setFixedHeight(34);
+    device_ui::reserve(start_, 132);
     pageHeader->addWidget(start_);
     layout->addLayout(pageHeader);
     auto pageLayout = layout;
@@ -471,9 +577,11 @@ QWidget *Window::devicePage() {
     layout = new QVBoxLayout(deviceSettings_);
     layout->setContentsMargins(0, 0, 0, 0);
     layout->setSpacing(12);
-    pageLayout->addWidget(scrollArea(deviceSettings_), 1);
-    auto pageNote = new QLabel("右上角“开始”连接设备并运行实时任务；“停止”释放设备。F9 仅暂停或继续自动任务。");
+    auto deviceScroll = qobject_cast<QScrollArea *>(scrollArea(deviceSettings_));
+    pageLayout->addWidget(deviceScroll, 1);
+    auto pageNote = new QLabel("右上角的“启动线程”连接设备并运行实时任务；“停止”释放设备。F9 仅暂停或继续自动任务。");
     pageNote->setObjectName("caption");
+    pageNote->setWordWrap(true);
     layout->addWidget(pageNote);
     auto connection = new QFrame;
     connection->setObjectName("classicCard");
@@ -484,6 +592,13 @@ QWidget *Window::devicePage() {
     connectionTitle_->setObjectName("cardTitle");
     controls->addWidget(connectionTitle_);
     controls->addStretch();
+    auto phase = new QLabel;
+    phase->setObjectName("deviceThreadStatus");
+    phase->setProperty("caption", true);
+    phase->setFixedSize(168, 34);
+    phase->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
+    controls->addWidget(phase);
+    phase->setText(deviceThreadState().description());
     connectionLayout->addLayout(controls);
     auto diagnostics = new classic::ExpandCard("设备调试（可选）", "仅预览、校准或测试设备时展开，不运行自动任务。");
     diagnostics->setObjectName("deviceDiagnostics");
@@ -494,12 +609,14 @@ QWidget *Window::devicePage() {
     auto startThread = button("仅连接预览", [this] { connectDevices(); }, this);
     startConnection_ = startThread;
     startThread->setObjectName("previewConnection");
+    device_ui::reserve(startThread, 150);
     debugControls->addWidget(startThread);
     auto stopThread = button(
         "断开设备",
         [this] { stopDevices(); },
         this);
     stopThread->setObjectName("stopThread");
+    device_ui::reserve(stopThread, 125);
     debugControls->addWidget(stopThread);
     debugControls->addStretch();
     auto moveTest = button(
@@ -507,6 +624,7 @@ QWidget *Window::devicePage() {
         [this] {
             if (busy_ || pendingStart_ || closing_ || stoppingDevices_ || stopRequested_)
                 return;
+            if (review::blockedAction("device/testMove")) return;
             boxTestStatus_->setText("正在测试移动…");
             boxTestStatus_->show();
             runAsync(
@@ -538,6 +656,7 @@ QWidget *Window::devicePage() {
         column->addWidget(caption);
         value = new QLabel("—");
         value->setObjectName("metricValue");
+        value->setFixedHeight(std::max(44, 2 * value->fontMetrics().lineSpacing() + 6));
         value->setWordWrap(true);
         column->addWidget(value);
         statuses->addLayout(column, 1);
@@ -547,15 +666,26 @@ QWidget *Window::devicePage() {
     status("实际画面", frameParameters_);
     status("软件帧龄", frameAge_);
     connectionLayout->addLayout(statuses);
-    deviceStatus_ = new QLabel("点击右上角“开始”自动连接设备并运行任务。");
+    deviceStatus_ = new QLabel("点击右上角的“启动线程”自动连接设备并运行任务。");
     deviceStatus_->setObjectName("caption");
-    deviceStatus_->setWordWrap(true);
+    deviceStatus_->setWordWrap(false);
+    deviceStatus_->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
+    deviceStatus_->setFixedHeight(22);
     connectionLayout->addWidget(deviceStatus_);
     connectionTaskStatus_ =
         new QLabel("副本等任务可在任务页直接开始，设备会自动连接。");
     connectionTaskStatus_->setObjectName("caption");
     connectionTaskStatus_->setWordWrap(true);
+    connectionTaskStatus_->setFixedHeight(std::max(38, 2 * connectionTaskStatus_->fontMetrics().lineSpacing() + 4));
     connectionLayout->addWidget(connectionTaskStatus_);
+    // A previously saved value must remain editable, not be silently clamped
+    // or overwritten by an unrelated change (including a source switch).
+    auto fixTiming = new QPushButton("修正无效时长 · 恢复默认");
+    fixTiming->setObjectName("deviceTimingRepair");
+    fixTiming->setToolTip("仅修正不在校验范围内的定位等待或界面点击按住时长，保存草稿，不连接设备。");
+    device_ui::reserve(fixTiming, 158);
+    fixTiming->hide();
+    controls->insertWidget(2, fixTiming);
     layout->addWidget(connection);
     layout->addWidget(diagnostics);
     auto captureLayout = new QVBoxLayout;
@@ -625,16 +755,16 @@ QWidget *Window::devicePage() {
     fps_->setPlaceholderText("暂无可用帧率");
     fps_->addItem(QString::number(deviceDraftConfig_.d("capture.fps")), deviceDraftConfig_.d("capture.fps"));
     fps_->setCurrentIndex(0);
-    auto parameters = new QHBoxLayout;
-    parameters->setSpacing(14);
-    for (auto entry : {qMakePair(QString("图像格式"), format_), qMakePair(QString("分辨率"), resolution_),
-                       qMakePair(QString("帧率"), fps_)}) {
-        auto column = new QVBoxLayout;
-        auto caption = new QLabel(entry.first);
-        caption->setObjectName("caption");
-        column->addWidget(caption);
-        column->addWidget(entry.second);
-        parameters->addLayout(column, 1);
+    auto parameters = new QGridLayout;
+    parameters->setObjectName("classicVideoParameters");
+    parameters->setContentsMargins(0,0,0,0);
+    parameters->setHorizontalSpacing(12);
+    int column=0;
+    for(auto [title,control]:QList<QPair<QString,QComboBox*>>{{"图像格式",format_},{"分辨率",resolution_},{"帧率",fps_}}){
+        auto *caption=new QLabel(title);caption->setObjectName("caption");caption->setBuddy(control);
+        parameters->addWidget(caption,0,column);
+        parameters->addWidget(control,1,column);
+        parameters->setColumnStretch(column++,1);
     }
     cap->addLayout(parameters);
     const int hwThreads = std::max(1, QThread::idealThreadCount());
@@ -720,7 +850,7 @@ QWidget *Window::devicePage() {
     ocrThreadsBrowser_ = makeOcrThreadsBox("ocrThreadsBrowser", "capture.ocr_threads_browser", 2);
     cloudBrowserRow->addRow("文字识别线程", ocrThreadsBrowser_);
     cloudLayout->addLayout(cloudBrowserRow);
-    auto cloudHint = new QLabel("先打开云游戏浏览器并登录，再点右上角“开始”。开始只连接现有专用窗口；登录状态会保留。");
+    auto cloudHint = new QLabel("先打开云游戏浏览器并登录，再点右上角的“启动线程”。开始只连接现有专用窗口；登录状态会保留。");
     cloudHint->setWordWrap(true);
     cloudLayout->addWidget(cloudHint);
     captureForms_->addWidget(cloudPanel);
@@ -771,7 +901,12 @@ QWidget *Window::devicePage() {
     remoteFullscreenHint->setObjectName("remoteFullscreenHint");
     remoteFullscreenHint->setWordWrap(true);
     captureLayout->addWidget(remoteFullscreenHint);
-    layout->addWidget(card("01  视频采集", captureLayout));
+    auto deviceColumns = new QVBoxLayout;
+    deviceColumns->setSpacing(12);
+    auto captureCard = card("01  视频采集", captureLayout);
+    captureCard->setObjectName("deviceCaptureCard");
+    captureCard->setProperty("classicCard", true);
+    deviceColumns->addWidget(captureCard);
     connect(resolution_, &QComboBox::currentIndexChanged, this, [this] { filterModes(); });
     connect(format_, &QComboBox::currentIndexChanged, this, [this] {
         const auto device = QJsonObject::fromVariantMap(deviceChoice_->currentData().toMap());
@@ -831,14 +966,22 @@ QWidget *Window::devicePage() {
                              double high) {
         auto spin = new QDoubleSpinBox;
         spin->setDecimals(4);
-        spin->setRange(low, high);
-        spin->setValue(deviceDraftConfig_.d(key));
+        const bool timing = key == "kmbox.position_settle" || key == "kmbox.ui_click_hold";
+        // Config::get uses local-mode effective constants. The form edits the
+        // persisted network settings, even when that form is currently hidden.
+        const auto value = timing ? deviceDraftConfig_.json["kmbox"].toObject().value(key.section('.', 1)).toDouble(
+                                      Config::defaults().json["kmbox"].toObject().value(key.section('.', 1)).toDouble())
+                                  : deviceDraftConfig_.d(key);
+        spin->setRange(timing && std::isfinite(value) ? std::min(low, value) : low,
+                       timing && std::isfinite(value) ? std::max(high, value) : high);
+        spin->setValue(value);
         settings_[key] = spin;
         spin->setObjectName(key);
         spin->setAccessibleName(label);
         f->addRow(label, classic::sliderEditor(spin));
     };
     auto captureAdvanced = new QWidget;
+    captureAdvanced->setObjectName("captureAdvancedFields");
     auto caf = new QFormLayout(captureAdvanced);
     caf->addRow(dxgiTargetSettings);
     caf->addRow("采集后端", backendChoice_);
@@ -913,19 +1056,12 @@ QWidget *Window::devicePage() {
     captureAdvanced->hide();
     connect(expandCapture, &QPushButton::toggled, captureAdvanced, &QWidget::setVisible);
     auto net = new QWidget;
-    auto networkRow = new QHBoxLayout(net);
-    networkRow->setContentsMargins(0, 0, 0, 0);
-    networkRow->setSpacing(14);
-    for (const auto &pair : {qMakePair(QString("IP 地址"), QString("kmbox.host")),
-                             qMakePair(QString("端口"), QString("kmbox.port")),
-                             qMakePair(QString("UUID · 8 位十六进制"), QString("kmbox.uuid"))}) {
-        auto column = new QWidget;
-        auto form = new QFormLayout(column);
-        form->setContentsMargins(0, 0, 0, 0);
-        form->setRowWrapPolicy(QFormLayout::WrapAllRows);
-        addField(form, pair.first, pair.second, pair.second == "kmbox.port", 0, 65535);
-        networkRow->addWidget(column, 1);
-    }
+    auto networkForm = new QFormLayout(net);
+    networkForm->setContentsMargins(0, 0, 0, 0);
+    networkForm->setFieldGrowthPolicy(QFormLayout::AllNonFixedFieldsGrow);
+    addField(networkForm, "IP 地址", "kmbox.host");
+    addField(networkForm, "端口", "kmbox.port", true, 0, 65535);
+    addField(networkForm, "UUID · 8 位十六进制", "kmbox.uuid");
     qobject_cast<QLineEdit *>(settings_["kmbox.host"])->setPlaceholderText("例如 192.168.2.188");
     qobject_cast<QLineEdit *>(settings_["kmbox.uuid"])->setPlaceholderText("盒子屏幕上的 UUID");
     qobject_cast<QSpinBox *>(settings_["kmbox.port"])->setSpecialValueText("未填写");
@@ -966,6 +1102,10 @@ QWidget *Window::devicePage() {
     boxTestStatus_->setObjectName("boxTestStatus");
     boxTestStatus_->setProperty("caption", true);
     boxTestStatus_->setWordWrap(true);
+    boxTestStatus_->setFixedHeight(38);
+    auto testPolicy = boxTestStatus_->sizePolicy();
+    testPolicy.setRetainSizeWhenHidden(true);
+    boxTestStatus_->setSizePolicy(testPolicy);
     boxTestStatus_->hide();
     box->addWidget(boxTestStatus_);
     auto moveHint = new QLabel("连接盒子后可测试鼠标向右、向下各移动 40 px。实际移动距离受游戏机鼠标速度、指针加速和移动倍率影响。");
@@ -973,11 +1113,12 @@ QWidget *Window::devicePage() {
     moveHint->setProperty("caption", true);
     moveHint->setWordWrap(true);
     box->addWidget(moveHint);
-    auto expand = new QPushButton("鼠标定位与移动倍率");
+    auto expand = new QPushButton("高级设置");
     expand->setObjectName("inputAdvancedToggle");
     classic::setDisclosureButton(expand);
     box->addWidget(expand);
     auto advanced = new QWidget;
+    advanced->setObjectName("inputAdvancedFields");
     auto af = new QFormLayout(advanced);
     addField(af, "游戏机桌面宽度", "kmbox.desktop_width", true, 1, 16384);
     addField(af, "游戏机桌面高度", "kmbox.desktop_height", true, 1, 16384);
@@ -985,12 +1126,34 @@ QWidget *Window::devicePage() {
     addField(af, "每次最大移动量", "kmbox.move_chunk", true, 1, 32767);
     settings_["kmbox.move_chunk"]->setToolTip("回到角落和移动到目标位置时都按此上限分段发送。");
     addDecimal(af, "回到角落后等待（秒）", "kmbox.home_wait", 0, 1);
-    addDecimal(af, "移动间隔（秒）", "kmbox.move_interval", 0, .1);
-    addDecimal(af, "定位后等待（秒）", "kmbox.position_settle", .02, 1);
-    settings_["kmbox.position_settle"]->setToolTip("默认 0.12 秒；定位完成后再点击或滚轮，最少 0.02 秒。已经等过的时间不重复等待。");
-    addDecimal(af, "界面点击按住（秒）", "kmbox.ui_click_hold", .02, .5);
-    settings_["kmbox.ui_click_hold"]->setToolTip("默认 0.12 秒，界面点击实际按上限 0.06 秒加速执行；角色连招和工坊明确指定的按住时间保留原值。");
-    addDecimal(af, "应答超时（秒）", "kmbox.timeout", .01, 5);
+    using namespace kmbox_timing;
+    addDecimal(af, "移动间隔（秒）", "kmbox.move_interval", moveInterval.low, moveInterval.high);
+    addDecimal(af, "定位后等待（秒）", "kmbox.position_settle", positionSettle.low, positionSettle.high);
+    settings_["kmbox.position_settle"]->setToolTip("项目默认 0.07 秒，可设 0.05 至 2 秒。定位完成后再点击或滚轮；已经等过的时间不重复等待。");
+    addDecimal(af, "界面点击按住（秒）", "kmbox.ui_click_hold", uiClickHold.low, uiClickHold.high);
+    settings_["kmbox.ui_click_hold"]->setToolTip("项目默认 0.12 秒；普通界面点击仍受执行端 0.06 秒上限约束，明确指定的角色操作按自身参数执行。");
+    addDecimal(af, "应答超时（秒）", "kmbox.timeout", responseTimeout.low, responseTimeout.high);
+    settings_["kmbox.timeout"]->setToolTip("项目默认 0.30 秒，可设 0.01 至 10 秒。");
+    const auto settle = qobject_cast<QDoubleSpinBox *>(settings_["kmbox.position_settle"]);
+    const auto hold = qobject_cast<QDoubleSpinBox *>(settings_["kmbox.ui_click_hold"]);
+    const auto checkTiming = [this, settle, hold, fixTiming] {
+        const auto mode = captureSource_->currentData().toString();
+        const bool relevant = mode == "card" || mode == "DXGI_REMOTE";
+        fixTiming->setVisible(relevant && (!positionSettle.contains(settle->value()) || !uiClickHold.contains(hold->value())));
+    };
+    connect(settle, &QDoubleSpinBox::valueChanged, this, checkTiming);
+    connect(hold, &QDoubleSpinBox::valueChanged, this, checkTiming);
+    connect(captureSource_, &QComboBox::currentIndexChanged, this, checkTiming);
+    connect(fixTiming, &QPushButton::clicked, this, [settle, hold] {
+        const bool resetSettle = !positionSettle.contains(settle->value());
+        const bool resetHold = !uiClickHold.contains(hold->value());
+        const auto defaults=Config::defaults().json["kmbox"].toObject();
+        if(resetSettle)settle->setValue(defaults["position_settle"].toDouble());
+        if(resetHold)hold->setValue(defaults["ui_click_hold"].toDouble());
+        settle->setRange(positionSettle.low,positionSettle.high);
+        hold->setRange(uiClickHold.low,uiClickHold.high);
+    });
+    checkTiming();
     for (auto pair : {std::pair{"横向移动倍率", "kmbox.counts_per_pixel_x"},
                       std::pair{"纵向移动倍率", "kmbox.counts_per_pixel_y"}}) {
         auto n = new QDoubleSpinBox;
@@ -1028,7 +1191,6 @@ QWidget *Window::devicePage() {
         expand->setVisible(generic);
         originalInputPanel->setVisible(original);
         boxForms_->setCurrentIndex(local ? 1 : 0);
-        expand->setText(local ? "高级设置" : "鼠标定位与移动倍率");
         advanced->setVisible(generic && !local && expand->isChecked());
         localInputAdvanced->setVisible(generic && local && expand->isChecked());
         moveHint->setText(original ? "PostMessage 将动作发给鸣潮窗口。Pynput 需将游戏置于前台。" :
@@ -1056,7 +1218,11 @@ QWidget *Window::devicePage() {
     connect(captureSource_, &QComboBox::currentIndexChanged, this, updateCaptureForm);
     connect(manualCapture_, &QCheckBox::toggled, this, updateCaptureForm);
     updateCaptureForm();
-    layout->addWidget(card("02  键鼠控制", box));
+    auto inputCard = card("02  键鼠控制", box);
+    inputCard->setObjectName("deviceInputCard");
+    inputCard->setProperty("classicCard", true);
+    deviceColumns->addWidget(inputCard);
+    layout->addLayout(deviceColumns);
     layout->addWidget(buildClassicPreview());
     layout->addStretch();
     const auto manualValues = deviceUiState_["manual_values"].toObject();
@@ -1085,6 +1251,9 @@ QWidget *Window::devicePage() {
     });
     for (auto choice : {backendChoice_, deviceChoice_, resolution_, format_, fps_, protocol_, inferenceResolution_, captureSource_, cloudBrowser_, localCaptureTarget_, dxgiMonitor_, localInputTarget_, originalCapture_, originalInput_, originalResolution_})
         connect(choice, &QComboBox::currentIndexChanged, this, &Window::queueDeviceSave);
+    // Changing only the OCR count must also persist the inactive modes' values.
+    for (auto choice : {ocrThreadsCard_, ocrThreadsDxgiRemote_, ocrThreadsBrowser_, ocrThreadsOriginal_})
+        connect(choice, &QComboBox::currentIndexChanged, this, &Window::queueDeviceSave);
     connect(dxgiCaptureFps_, &QComboBox::currentTextChanged, this, &Window::queueDeviceSave);
     connect(manualCapture_, &QCheckBox::toggled, this, &Window::queueDeviceSave);
     connect(cropToggle, &QCheckBox::toggled, this, &Window::queueDeviceSave);
@@ -1094,7 +1263,7 @@ QWidget *Window::devicePage() {
         const auto rate=dxgiMonitor_->currentData(Qt::UserRole+1).toDouble();
         dxgiRefresh_->setText(rate>0 ? QString("显示器刷新率 · %1 Hz").arg(rate,0,'f',2) : "连接时读取显示器刷新率");
     });
-    scanDesktopTargets();
+    if(!qApp->property("offlineReview").toBool()) scanDesktopTargets();
     deviceAutoSaveReady_ = true;
     return page;
 }
@@ -1130,14 +1299,42 @@ QWidget *Window::tasksPage(bool trigger) {
     guide->setObjectName("caption");
     guide->setWordWrap(true);
     row->addWidget(guide);
-    row->addWidget(buildTaskInfo(trigger));
+    auto columns = new QHBoxLayout;
+    columns->setSpacing(14);
+    row->addLayout(columns, 1);
+    auto taskColumn = new QWidget;
+    auto taskColumnLayout = new QVBoxLayout(taskColumn);
+    taskColumnLayout->setContentsMargins(0,0,0,0);
+    taskColumnLayout->setSpacing(8);
+    columns->addWidget(taskColumn, 3);
+    auto sideColumn = new QWidget;
+    auto sideLayout = new QVBoxLayout(sideColumn);
+    sideLayout->setContentsMargins(0,0,0,0); sideLayout->setSpacing(10);
+    sideColumn->setMinimumWidth(330); sideColumn->setMaximumWidth(440);
+    sideLayout->addWidget(buildTaskInfo(trigger));
+#ifdef OKWW_NATIVE_ONLY
+    if(!trigger){
+    auto shortcuts = new QFrame; shortcuts->setObjectName("classicCard");
+    auto shortcutLayout = new QVBoxLayout(shortcuts);
+    auto shortcutTitle = new QLabel("快捷操作"); shortcutTitle->setObjectName("detailTitle");
+    shortcutLayout->addWidget(shortcutTitle);
+    auto queueShortcut = new QPushButton("打开任务队列");
+    auto endgameShortcut = new QPushButton("打开高难副本配置");
+    shortcutLayout->addWidget(queueShortcut); shortcutLayout->addWidget(endgameShortcut);
+    connect(queueShortcut, &QPushButton::clicked, this, [this] { navigate("queue"); });
+    connect(endgameShortcut, &QPushButton::clicked, this, [this] { navigate("endgame"); });
+    sideLayout->addWidget(shortcuts);
+    }
+#endif
+    sideLayout->addStretch();
+    columns->addWidget(sideColumn, 2);
     if (!trigger) {
         auto empty = new QLabel("没有找到匹配的任务，换个关键词试试。");
         empty->setObjectName("tasksEmpty");
         empty->setAlignment(Qt::AlignCenter);
         empty->setWordWrap(true);
         empty->hide();
-        row->addWidget(empty);
+        taskColumnLayout->addWidget(empty);
     }
     auto list = new QListWidget(page);
     list->hide();
@@ -1146,7 +1343,8 @@ QWidget *Window::tasksPage(bool trigger) {
     cards->setContentsMargins(0, 0, 0, 0);
     cards->setSpacing(10);
     cards->addStretch();
-    row->addWidget(form);
+    taskColumnLayout->addWidget(form);
+    taskColumnLayout->addStretch();
     if (trigger) {
         triggerList_ = list;
         triggerForm_ = form;
@@ -1202,7 +1400,8 @@ void Window::runAsync(std::function<QJsonObject()> work, std::function<void(QJso
     }));
 }
 void Window::scanDesktopTargets() {
-    const auto targets = desktopTargets();
+    // Offline review must never enumerate the owner's actual desktop windows.
+    const auto targets=qApp->property("offlineReview").toBool()?QJsonArray{}:desktopTargets();
     const auto update = [&](QComboBox *choice, bool windowsOnly) {
         const QSignalBlocker blocker(choice);
         const auto previous = QJsonObject::fromVariantMap(choice->currentData().toMap());
@@ -1248,6 +1447,7 @@ void Window::scanDesktopTargets() {
     queueDeviceSave();
 }
 void Window::scanDevices() {
+    if (review::blockedAction("device/scan")) return;
     if (busy_)
         return;
     if (backend_.snapshot()["running"].toBool()) {
@@ -1383,7 +1583,10 @@ Config Window::deviceConfiguration(bool requireSelection) const {
     if (local) current.set("capture.local_backend","DXGI");
     current.set("capture.local_target",QJsonObject::fromVariantMap(localCaptureTarget_->currentData().toMap()));
     current.set("capture.dxgi_follow_refresh",dxgiCaptureFps_->currentText()==dxgiCaptureFps_->itemText(0));
-    if(source == "DXGI_REMOTE" && !current.b("capture.dxgi_follow_refresh"))
+    // The save timer may fire after a source switch. Keep a valid custom DXGI
+    // rate even when the editor has since moved to a different source.
+    if (!current.b("capture.dxgi_follow_refresh") &&
+        (source == "DXGI_REMOTE" || dxgiCaptureFps_->lineEdit()->hasAcceptableInput()))
         current.set("capture.local_fps",dxgiCaptureFps_->currentText().toInt());
     current.set("capture.dxgi_monitor",dxgiMonitor_->currentData().toString());
     const auto inputTarget=QJsonObject::fromVariantMap(localInputTarget_->currentData().toMap());
@@ -1482,7 +1685,8 @@ void Window::collectSettings() {
     deviceDraftConfig_ = current;
 }
 void Window::connectDevices() {
-    if (busy_)
+    if(review::blockedAction("connect"))return;
+    if (busy_ || pendingStart_ || stoppingDevices_ || stopRequested_ || closing_)
         return;
     pendingStart_.reset();
     startupTimer_.stop();
@@ -1497,6 +1701,7 @@ void Window::connectDevices() {
     prepareConnection(config_);
 }
 void Window::openCloudBrowser() {
+    if (review::blockedAction("device/browser")) return;
     if(busy_ || pendingStart_ || stoppingDevices_ || automation_) return;
     saveDeviceSettings();
     const auto preference=cloudBrowser_->currentData().toString();
@@ -1550,6 +1755,36 @@ void Window::prepareConnection(const Config &config) {
                 startEngine();
         });
 }
+device_ui::ThreadState Window::deviceThreadState() const {
+    bool queueOwned = false;
+#ifdef OKWW_NATIVE_ONLY
+    queueOwned = taskQueue_.running() || !taskQueue_.activeId().isEmpty() || taskQueue_.waitingForIdle();
+#endif
+    return {closing_, stopRequested_ || stoppingDevices_, bool(pendingStart_),
+            pendingStart_ && pendingStart_->realtimeTicket != 0,
+            busy_, teamOperation_, taskRecoveryTimer_.isActive(), automation_, devicesRunning_, queueOwned};
+}
+bool Window::consumeRealtimeStart(quint64 ticket) {
+    // A cancelled command must not be allowed to complete a later launch.
+    if (!ticket || !pendingStart_ || pendingStart_->realtimeTicket != ticket) return false;
+    pendingStart_.reset();
+    startupTimer_.stop();
+    return !closing_ && !stopRequested_ && !stoppingDevices_;
+}
+QPushButton *Window::deviceThreadButton(QWidget *parent) {
+    auto action = new QPushButton("启动线程", parent);
+    action->setObjectName("deviceThreadStart");
+    action->setAccessibleName("启动已启用的实时任务线程");
+    device_ui::reserve(action, 128);
+    classic::setFluentIcon(action, "Play");
+    connect(action, &QPushButton::clicked, this, [this] {
+        // Window::startTask({}) owns validation, connection reuse/creation, and
+        // the one engine. This entry is never a toggle or a queue/task start.
+        if (deviceThreadState().canLaunch()) startTask();
+    });
+    device_ui::reflect(action, deviceThreadState());
+    return action;
+}
 void Window::toggleDevices() {
     if (pendingStart_ || devicesRunning_ || automation_)
         stopDevices();
@@ -1557,6 +1792,14 @@ void Window::toggleDevices() {
         startTask();
 }
 void Window::stopDevices() {
+    ++engineLaunchSerial_;engineLaunchTask_.clear();confirmedTask_.clear();
+#ifdef OKWW_NATIVE_ONLY
+    if (!taskQueue_.activeId().isEmpty()) {
+        taskQueue_.interrupted(taskQueue_.activeId(), "设备已停止；重新排队会从任务入口开始");
+        queueSkipPending_.clear(); if (refreshQueue_) refreshQueue_();
+    } else if (taskQueue_.running()) taskQueue_.stopWhenIdle();
+    queueRecoveryTimer_.stop();
+#endif
     cancelTaskRecovery();
     pendingStart_.reset();
     startupTimer_.stop();
@@ -1591,6 +1834,19 @@ void Window::stopDevices() {
 void Window::updateStartControl() {
     if (!start_)
         return;
+    const auto worker = deviceThreadState();
+    for (const auto *name : {"deviceThreadStart", "hubThreadStart"})
+        if (auto action = findChild<QPushButton *>(name); action && action != start_) device_ui::reflect(action, worker);
+    for (const auto *name : {"deviceThreadStatus", "hubThreadStatus"}) {
+        if (auto status = findChild<QLabel *>(name)) {
+            status->setText(worker.description());
+            status->setToolTip(worker.hint());
+        }
+    }
+    if (auto preview = findChild<QPushButton *>("hubPreviewConnection"))
+        preview->setEnabled(worker.canLaunch());
+    if (auto disconnect = findChild<QPushButton *>("hubDisconnect"))
+        disconnect->setEnabled(!worker.stopping && (worker.connected || worker.preparing || worker.active));
     start_->setProperty("startupPending", bool(pendingStart_));
     start_->setProperty("startupStage", pendingStart_ && pendingStart_->waitingForEngine ? "engine" : "devices");
     start_->setProperty("deviceBusy", busy_);
@@ -1611,14 +1867,14 @@ void Window::updateStartControl() {
     if(openCloudBrowser_) openCloudBrowser_->setEnabled(!busy_ && !pendingStart_ && !stopping && !automation_);
     start_->setText(stopping ? "正在停止…" : pendingStart_ ? "取消启动"
                              : devicesRunning_ && !executionError_.isEmpty() ? "终止线程"
-                             : devicesRunning_ || automation_ ? "停止" : "开始(" + hotkey_ + ")");
+                             : devicesRunning_ || automation_ ? "停止" : "启动线程");
     classic::setFluentIcon(start_, pendingStart_ ? "Cancel" : devicesRunning_ || automation_ ? "Stop" : "Play", true);
     start_->setEnabled(!stopping && (bool(pendingStart_) || !busy_));
     start_->setToolTip(pendingStart_ ? "正在准备设备；再次点击或按快捷键取消，不会在取消后启动任务。"
                          : devicesRunning_ ? "停止自动任务并断开采集卡和盒子；F9 仅暂停或继续自动任务。"
                                            : "自动连接采集卡和盒子，再启动已启用的实时任务。");
     if (pendingStart_) {
-        const auto text = pendingStart_->waitingForEngine
+        const auto text = pendingStart_->realtimeTicket ? "已发送实时任务启动请求，正在等待任务引擎确认…" : pendingStart_->waitingForEngine
             ? "设备已连接，正在载入任务引擎与脚本… 可取消"
             : "正在连接视频与键鼠… 可取消";
         connectionTaskStatus_->setText(text);
@@ -1629,10 +1885,12 @@ void Window::updateStartControl() {
     refreshTaskActions();
 }
 void Window::failStartup(const QString &error) {
+    const auto attempted=pendingStart_?pendingStart_->task:engineLaunchTask_;
+    ++engineLaunchSerial_;engineLaunchTask_.clear();confirmedTask_.clear();
     const auto stage = pendingStart_ && pendingStart_->waitingForEngine ? "engine" : "devices";
     pendingStart_.reset();
     startupTimer_.stop();
-    showExecutionError(error, {{"phase", "startup"}, {"startup_stage", stage}, {"device_operation_busy", busy_},
+    showExecutionError(error, {{"phase", "startup"}, {"task", attempted}, {"startup_stage", stage}, {"device_operation_busy", busy_},
                               {"engine_ready", engineReady_}, {"engine_error", engineLoadError_}});
     updateStartControl();
     emit startupFailed(error);
@@ -1677,6 +1935,11 @@ void Window::cancelTaskRecovery() {
     automaticStart_ = false;
 }
 bool Window::scheduleTaskRecovery(const QJsonObject &event) {
+#ifdef OKWW_NATIVE_ONLY
+    if (taskQueue_.running() || !taskQueue_.activeId().isEmpty() || taskQueue_.waitingForIdle() ||
+        runtime::raid::needsManualRaidAction(event["traceback"].toString()))
+        return false;
+#endif
     if (closing_ || !recoveryRequest_ || event["stamina_confirmation_pending"].toBool())
         return false;
     const auto phase = event["phase"].toString();
@@ -1723,6 +1986,28 @@ void Window::resumeFailedTask() {
     startTask(request.task, request.exitAfter, remaining, true);
 }
 void Window::showExecutionError(const QString &error, QJsonObject event) {
+#ifdef OKWW_NATIVE_ONLY
+    const bool queueOwned = !taskQueue_.activeId().isEmpty() || taskQueue_.waitingForIdle();
+    const bool queuePolicyHandled = queueOwned && !runtime::raid::needsManualRaidAction(event["traceback"].toString()) &&
+                                    queueRecoveryFailure(error,event);
+    if (!queuePolicyHandled) queueFailure(error);
+    if (queueOwned) {
+        pendingStart_.reset(); startupTimer_.stop(); cancelTaskRecovery();
+        pauseExecution(); executionError_ = error; retryTaskId_.clear();
+        log("任务队列执行失败：" + error);
+        const auto generation=startupErrorGeneration_;
+        const auto reportQueue = [this, generation, error] {
+            if (closing_ || generation != startupErrorGeneration_ || executionError_ != error || !banner_) return;
+            banner_->setText(queueRecoveryTimer_.isActive()?"等待重试 · "+error:"任务队列执行失败："+error);
+            banner_->show();
+        };
+        const int delay=startup_error_timing::remainingMs(startupErrorClock_.isValid()?startupErrorClock_.elapsed():-1);
+        if(delay) QTimer::singleShot(delay, Qt::PreciseTimer, this, reportQueue);
+        else reportQueue();
+        if (refreshQueue_) refreshQueue_();
+        return;
+    }
+#endif
     pendingStart_.reset();
     startupTimer_.stop();
     const bool retryScheduled = scheduleTaskRecovery(event);
@@ -1743,8 +2028,6 @@ void Window::showExecutionError(const QString &error, QJsonObject event) {
     updateStartControl();
     refreshTaskInfo();
     log(error);
-    banner_->setText(status + "\n" + error);
-    banner_->show();
     if (closing_) return;
 #ifdef OKWW_NATIVE_ONLY
     if (event["diagnostic_report"].toString().isEmpty()) {
@@ -1756,13 +2039,27 @@ void Window::showExecutionError(const QString &error, QJsonObject event) {
         event = runtime::saveDiagnostic(data_, event);
     }
 #endif
-    if (retryScheduled) return;
-    cancelTaskRecovery();
-    if (runtimeErrorDialog_) {
-        runtimeErrorDialog_->raise();
-        runtimeErrorDialog_->activateWindow();
-        return;
+    if (!retryScheduled) cancelTaskRecovery();
+    const auto generation=startupErrorGeneration_;
+    const int delay=startup_error_timing::remainingMs(startupErrorClock_.isValid()?startupErrorClock_.elapsed():-1);
+    const auto report=[this, generation, error, event, status] {
+        if (closing_ || generation != startupErrorGeneration_ || executionError_ != error) return;
+        showExecutionErrorPresentation(error,event,status);
+    };
+    if(delay) QTimer::singleShot(delay, Qt::PreciseTimer, this, report);
+    else report();
+}
+void Window::showExecutionErrorPresentation(const QString &error, const QJsonObject &event, const QString &statusAtFailure) {
+    const bool retryScheduled = recoveryRequest_.has_value() && taskRecoveryTimer_.isActive();
+    const auto status = retryScheduled
+        ? QString("异常已暂停 · %1 秒后自动重试").arg((taskRecoveryTimer_.remainingTime() + 999) / 1000)
+        : statusAtFailure.startsWith("异常已暂停 ·") ? QStringLiteral("异常已暂停 · 可重试任务") : statusAtFailure;
+    if(banner_) {
+        banner_->setText(status + "\n" + error);
+        banner_->show();
     }
+    // A scheduled retry must not hide the fault or block the rest of the app.
+    if (runtimeErrorDialog_) runtimeErrorDialog_->close();
     const auto details = QString::fromUtf8(QJsonDocument(event).toJson(QJsonDocument::Indented));
     auto dialog = new QDialog(this);
     runtimeErrorDialog_ = dialog;
@@ -1772,7 +2069,9 @@ void Window::showExecutionError(const QString &error, QJsonObject event) {
         if (runtimeErrorDialog_ == dialog)
             runtimeErrorDialog_.clear();
     });
-    auto layout = classic::dialogLayout(*dialog, "自动操作已暂停", {}, {620, 345});
+    auto layout = classic::dialogLayout(*dialog, "任务异常暂停", {}, {620, 400});
+    dialog->setWindowTitle("任务异常暂停");
+    dialog->setWindowModality(Qt::NonModal);
     auto addText = [&](const QString &text, const QString &name) {
         auto label = new QLabel(text, dialog);
         label->setObjectName(name);
@@ -1783,6 +2082,22 @@ void Window::showExecutionError(const QString &error, QJsonObject event) {
         return label;
     };
     addText(error.left(500), "runtimeErrorSummary");
+    QString nextStep;
+    if(error.contains("解锁信物"))
+        nextStep="若还停在「解锁信物」，点击底部空白处关闭；等本期海墟地图出现后再重试。";
+    else if(error.contains("上期回顾"))
+        nextStep="在游戏中确认「上期回顾」底部的「确定」，等本期海墟地图显示后再重试。";
+    else if(error.contains("未确认海墟地图"))
+        nextStep="在游戏中确认当前是冥歌海墟本期地图；如仍停在「上期回顾」，先点「确定」。";
+    else if(retryTaskId_=="WastesTask"&&error.contains("从游戏内队伍界面"))
+        nextStep="若游戏停在海墟「上期回顾」，先点底部「确定」；否则关闭菜单，回到能看到角色队伍的大世界画面再重试。";
+    else if(error.contains("从游戏内队伍界面"))
+        nextStep="关闭游戏菜单，回到能看到角色队伍的大世界画面，再点击重试。";
+    else if(error.contains("地图")||error.contains("画面")||error.contains("未确认")||error.contains("未识别"))
+        nextStep="检查预览是否显示正确的游戏页面，关闭挡住画面的弹窗后再重试。";
+    else nextStep="处理上面的失败原因后可重试；如果仍失败，可查看错误详情和诊断截图。";
+    addText(nextStep,"runtimeErrorNextStep");
+    auto retryStatus=addText(status,"runtimeErrorRetryStatus");
     const auto archive = event["diagnostic_archive"].toString();
     const auto folder = event["diagnostic_directory"].toString();
     const bool hasArchive = !archive.isEmpty() && QFileInfo(archive).isFile();
@@ -1854,7 +2169,7 @@ void Window::showExecutionError(const QString &error, QJsonObject event) {
         copy->setVisible(expanded);
         detailsToggle->setText(expanded ? "收起错误详情" : "查看错误详情");
         const auto screen = dialog->screen()->availableGeometry().height();
-        dialog->resize(dialog->width(), qMin(expanded ? 570 : 345, screen - 60));
+        dialog->resize(dialog->width(), qMin(expanded ? 610 : 400, screen - 60));
     });
     auto actions = new QDialogButtonBox(QDialogButtonBox::Close, dialog);
     auto close = actions->button(QDialogButtonBox::Close);
@@ -1868,13 +2183,39 @@ void Window::showExecutionError(const QString &error, QJsonObject event) {
         dialog->accept();
         startTask(id);
     });
+    auto cancelRetry=actions->addButton("取消自动重试",QDialogButtonBox::ActionRole);
+    cancelRetry->setObjectName("cancelFailureRetry");
+    cancelRetry->setVisible(retryScheduled);
+    connect(cancelRetry,&QPushButton::clicked,dialog,[this,cancelRetry,retryStatus]{
+        cancelTaskRecovery();
+        retryStatus->setText("已取消自动重试，可手动重试。");
+        cancelRetry->hide();
+        if(taskStatus_)taskStatus_->setText("自动重试已取消");
+        updateStartControl();
+    });
+    if(retryScheduled){
+        auto tick=new QTimer(dialog);tick->setInterval(250);
+        connect(tick,&QTimer::timeout,dialog,[this,retryStatus,cancelRetry,tick]{
+            if(taskRecoveryTimer_.isActive()){
+                retryStatus->setText(QString("异常已暂停 · %1 秒后自动重试").arg((taskRecoveryTimer_.remainingTime()+999)/1000));
+            }else{
+                cancelRetry->hide();
+                retryStatus->setText(pendingStart_||!engineLaunchTask_.isEmpty()?"正在重新启动任务…":"当前未安排自动重试。");
+                tick->stop();
+            }
+        });
+        tick->start();
+    }
     layout->addWidget(actions);
-    showNormal();
-    raise();
-    activateWindow();
-    dialog->open();
+    if(!isVisible()||isMinimized())showNormal();
+    dialog->show();
+    dialog->raise();
 }
 void Window::pauseExecution() {
+#ifdef OKWW_NATIVE_ONLY
+    endgameStoppingTask_.clear();
+#endif
+    ++engineLaunchSerial_;engineLaunchTask_.clear();confirmedTask_.clear();
     automation_ = false;
     taskStopped_ = false;
     if (engineReady_)
@@ -1887,26 +2228,54 @@ void Window::pauseExecution() {
     updateStartControl();
 }
 void Window::stopTask() {
+#ifdef OKWW_NATIVE_ONLY
+    if (!taskQueue_.activeId().isEmpty() && queueSkipPending_.isEmpty()) {
+        queueSkipPending_=taskQueue_.activeId(); taskQueue_.stopWhenIdle();
+        if (refreshQueue_) refreshQueue_();
+    } else if (queueRecoveryTimer_.isActive()) {
+        queueRecoveryTimer_.stop();taskQueue_.stopWhenIdle();
+        if(refreshQueue_)refreshQueue_();
+    }
+#endif
     cancelTaskRecovery();
     if (pendingStart_) {
         // Cancel the selected task, not the device session being connected.
         pendingStart_->task.clear();
         pendingStart_->exitAfter = false;
         pendingStart_->limitSeconds = 0;
-    } else if (engineReady_ && automation_ && !currentTask_.isEmpty()) {
-        send({{"op", "stop_task"}, {"task", currentTask_}},
-             [this](auto state) {
+    } else if (engineReady_ && (!engineLaunchTask_.isEmpty()||(automation_&&!currentTask_.isEmpty()))) {
+        const auto stopped=engineLaunchTask_.isEmpty()?currentTask_:engineLaunchTask_;
+        const auto serial=++engineLaunchSerial_;
+        engineLaunchTask_.clear();
+        send({{"op", "stop_task"}, {"task", stopped}},
+             [this,serial,stopped](auto state) {
+                 if(serial!=engineLaunchSerial_)return;
                  automation_ = !state["paused"].toBool(true);
-                 currentTask_.clear();
+#ifdef OKWW_NATIVE_ONLY
+                 // A stop request is not confirmation that the worker released input.
+                 if(endgameStoppingTask_==stopped&&automation_){updateStartControl();return;}
+#endif
+                 if(currentTask_==stopped)currentTask_.clear();
+                 if(confirmedTask_==stopped)confirmedTask_.clear();
                  updateStartControl();
-             }, [this](const QString &error) { showExecutionError(error); });
+             }, [this,serial](const QString &error) { if(serial==engineLaunchSerial_)showExecutionError(error); });
     }
     taskStopped_ = true;
     updateStartControl();
     refreshTaskInfo();
+#ifdef OKWW_NATIVE_ONLY
+    if(!endgameStoppingTask_.isEmpty()){log("已请求停止高难副本，正在等待当前任务释放操作。");return;}
+#endif
     log("当前任务已停止，实时触发继续运行；停止线程请到双机设置点击“停止”。");
 }
 void Window::pause() {
+#ifdef OKWW_NATIVE_ONLY
+    if (!taskQueue_.activeId().isEmpty()) {
+        taskQueue_.interrupted(taskQueue_.activeId(), "全局暂停中断了任务；重新排队会从任务入口开始");
+        queueSkipPending_.clear(); if (refreshQueue_) refreshQueue_();
+    } else if (taskQueue_.running()) taskQueue_.stopWhenIdle();
+    queueRecoveryTimer_.stop();
+#endif
     cancelTaskRecovery();
     if (pendingStart_) {
         pendingStart_.reset();
@@ -1921,6 +2290,23 @@ void Window::pause() {
     pauseExecution();
 }
 void Window::startTask(QString id, bool exitAfter, double limitSeconds, bool automatic) {
+#ifdef OKWW_NATIVE_ONLY
+    if(runtime::raid::supported(id)){
+        const auto snapshot=queueDispatching_?queueDispatchSnapshot_:runtime::raid::values(taskById(id));
+        const auto issue=runtime::raid::preflight(id,runtime::raid::Directory(catalog_["characters"].toArray()),snapshot);
+        if(!issue.isEmpty()){log("未启动："+issue);if(taskStatus_)taskStatus_->setText(issue);return;}
+    }
+#endif
+    if(review::blockedAction("task/"+id))return;
+#ifdef OKWW_NATIVE_ONLY
+    if (!queueDispatching_ && (taskQueue_.running() || !taskQueue_.activeId().isEmpty() || taskQueue_.waitingForIdle())) {
+        log("任务队列正在管理执行，请先停止队列。");
+        return;
+    }
+#endif
+#ifdef OKWW_NATIVE_ONLY
+    if(!queueDispatching_&&!id.isEmpty()&&(engineLaunchTask_==id||(!pendingStart_&&automation_&&currentTask_==id)))return;
+#endif
     if (!automatic) cancelTaskRecovery();
     if (teamOperation_) {
         log("正在切换队伍代码，请等待完成后启动。");
@@ -1932,6 +2318,8 @@ void Window::startTask(QString id, bool exitAfter, double limitSeconds, bool aut
         log("设备正在处理操作，请稍候再开始。");
         return;
     }
+    ++startupErrorGeneration_;
+    startupErrorClock_.start();
     try {
         collectSettings();
     } catch (const std::exception &e) {
@@ -1949,7 +2337,12 @@ void Window::startTask(QString id, bool exitAfter, double limitSeconds, bool aut
         showCloudGameHint(hint);
         return;
     }
+    if(!id.isEmpty()&&automation_&&!currentTask_.isEmpty()&&currentTask_!=id)
+        log("正在切换任务："+currentTask_+" → "+id+"；上一任务释放后才运行新任务。");
     pendingStart_ = StartRequest{id, exitAfter, limitSeconds, config_};
+#ifdef OKWW_NATIVE_ONLY
+    if (queueDispatching_) pendingStart_->queueSnapshot=queueDispatchSnapshot_;
+#endif
     automaticStart_ = automatic;
     if (!automatic && !id.isEmpty()) {
         recoveryRequest_ = pendingStart_;
@@ -1963,7 +2356,7 @@ void Window::startTask(QString id, bool exitAfter, double limitSeconds, bool aut
     continueStart();
 }
 void Window::continueStart() {
-    if (!pendingStart_ || busy_ || closing_)
+    if (!pendingStart_ || pendingStart_->realtimeTicket || busy_ || closing_)
         return;
     if (!engineReady_ && !engineLoadError_.isEmpty()) {
         pendingStart_->waitingForEngine = true;
@@ -2006,8 +2399,16 @@ void Window::continueStart() {
     const auto request = *pendingStart_;
     if (!request.connected)
         log("复用现有设备连接，直接准备任务。");
-    pendingStart_.reset();
-    startupTimer_.stop();
+    // Keep the same owner through the real-time engine handoff. Other entry
+    // points, including the queue, already respect pendingStart_.
+    quint64 ticket = 0;
+    if (request.task.isEmpty()) {
+        ticket = pendingStart_->realtimeTicket = ++realtimeStartSerial_;
+        startupTimer_.start(30000);
+    } else {
+        pendingStart_.reset();
+        startupTimer_.stop();
+    }
 #ifndef OKWW_NATIVE_ONLY
     try {
         backend_.arm(true);
@@ -2016,12 +2417,19 @@ void Window::continueStart() {
         return;
     }
 #endif
+    // Engine::start invalidates the prior execution gate. The engine joins
+    // that worker and releases its input before spawning the new one.
+    const auto serial=++engineLaunchSerial_;
+    engineLaunchTask_=request.task;
     send({{"op", "start"}, {"task", request.task}, {"exit_after", request.exitAfter},
-          {"limit_seconds", request.limitSeconds}},
-         [this, id = request.task](auto) {
+          {"limit_seconds", request.limitSeconds}, {"queue_snapshot", request.queueSnapshot}},
+         [this, id = request.task, ticket,serial](auto) {
+             if(serial!=engineLaunchSerial_)return;
+             if (ticket && !consumeRealtimeStart(ticket)) return;
              automation_ = true;
              executionError_.clear();
              retryTaskId_.clear();
+             if(runtimeErrorDialog_)runtimeErrorDialog_->close();
              banner_->hide();
              taskStopped_ = false;
              taskRunClock_.restart();
@@ -2031,7 +2439,9 @@ void Window::continueStart() {
              updateStartControl();
              emit taskStartAccepted(id);
          },
-         [this](const QString &error) { failStartup(error); });
+         [this, ticket,serial](const QString &error) {
+             if (serial==engineLaunchSerial_&&(!ticket || consumeRealtimeStart(ticket))) failStartup(error);
+         });
     currentTask_ = request.task;
     updateStartControl();
 }
@@ -2136,6 +2546,10 @@ void Window::handleEngineMessage(const QJsonObject &o) {
         engineReady_ = true;
         setCatalog(o["data"].toObject());
 #ifdef OKWW_NATIVE_ONLY
+        // A fast navigation can open an editor before the asynchronous
+        // catalogue arrives. Populate it now, not only on the next visit.
+        if(workspaceId_=="endgame"&&refreshEndgame_)refreshEndgame_();
+        if(workspaceId_=="daily"&&refreshDaily_)refreshDaily_();
         engineStatus_->setText("任务引擎已就绪 · 外部采集与硬件键鼠");
         setWindowTitle(product::title);
         banner_->setText("点击“开始”自动连接设备并启用实时任务；副本等任务可在任务页直接开始。");
@@ -2160,7 +2574,13 @@ void Window::handleEngineMessage(const QJsonObject &o) {
     } else if (event == "input_recovered") {
         if(executionError_.isEmpty())banner_->hide();
     } else if (event == "task_done") {
+#ifdef OKWW_NATIVE_ONLY
+        queueTaskFinished(o["task"].toString());
+#endif
         if (recoveryRequest_ && recoveryRequest_->task == o["task"].toString()) cancelTaskRecovery();
+        if(confirmedTask_==o["task"].toString())confirmedTask_.clear();
+        if(engineLaunchTask_==o["task"].toString())engineLaunchTask_.clear();
+        if(refreshDailyRun_)refreshDailyRun_();
         log("任务执行完毕：" + o["task"].toString());
         if (taskProgress_["task"] != o["task"]) taskProgress_ = {};
         taskProgress_["task"] = o["task"];
@@ -2192,6 +2612,12 @@ void Window::handleEngineMessage(const QJsonObject &o) {
         if (automation_ && matches && !(currentTask_.isEmpty() && taskProgress_["finished"].toBool() &&
                                        !taskProgress_["flow"].toArray().isEmpty())) {
             taskProgress_ = progress;
+#ifdef OKWW_NATIVE_ONLY
+            if (!taskQueue_.activeId().isEmpty()) {
+                queueProgress_=progress;
+                if (refreshQueue_) refreshQueue_();
+            }
+#endif
             refreshTaskInfo();
         }
     } else if (event == "recognition_sample") {
@@ -2212,10 +2638,18 @@ void Window::handleEngineMessage(const QJsonObject &o) {
         refreshTaskInfo();
     } else if (event == "status") {
         auto s = o["data"].toObject();
-        automation_ = !s["paused"].toBool(true);
+        automation_ = !closing_ && !stopRequested_ && !stoppingDevices_ && !s["paused"].toBool(true);
         const auto task = s["current"].toString();
         if (task != currentTask_) previewRecognitionValues_.clear();
-        currentTask_ = task;
+        currentTask_=task;
+        confirmedTask_=automation_?task:QString{};
+#ifdef OKWW_NATIVE_ONLY
+        if(!automation_||endgameStoppingTask_!=task)endgameStoppingTask_.clear();
+#endif
+        if(!engineLaunchTask_.isEmpty()&&confirmedTask_==engineLaunchTask_&&!s["warming"].toBool())engineLaunchTask_.clear();
+#ifdef OKWW_NATIVE_ONLY
+        queueEngineStatus(s);
+#endif
         refreshTaskActions();
         updateStartControl();
         taskStatus_->setText(
@@ -2294,16 +2728,18 @@ void Window::updateStatus() {
         s["age_ms"].toDouble(-1) < 0 ? "—" : QString("%1 ms").arg(s["age_ms"].toDouble(), 0, 'f', 1));
     deviceStatus_->setText(!s["error"].toString().isEmpty() ? s["error"].toString()
                            : running                        ? "当前配置已应用。"
-                                                            : "点击右上角“开始”一键连接并运行，无需单独启动线程。");
+                                                            : "可点击“启动线程”连接并运行已启用的实时任务。");
+    deviceStatus_->setToolTip(deviceStatus_->text());
     connectionTaskStatus_->setText(
-        pendingStart_ ? pendingStart_->waitingForEngine ? "设备已连接，正在载入任务引擎与脚本… 可取消"
+        pendingStart_ && pendingStart_->realtimeTicket ? "已发送实时任务启动请求，正在等待任务引擎确认…"
+        : pendingStart_ ? pendingStart_->waitingForEngine ? "设备已连接，正在载入任务引擎与脚本… 可取消"
                                                         : "正在连接视频与键鼠… 可取消"
         : taskRecoveryTimer_.isActive() ? "异常已暂停 · 等待自动重试。点击停止可取消。"
         : !executionError_.isEmpty() ? "异常已暂停 · 设备保持连接。修正问题后点击“重试任务”，无需终止线程。"
         : automation_ ? "自动任务正在运行。"
-        : running && taskStopped_ ? "当前任务已停止，设备保持连接。可开始新任务，或点击右上角“停止”释放设备。"
-        : running ? "自动任务已暂停，设备保持连接。按快捷键继续，或点击右上角“停止”释放设备。"
-                  : "已停止，设备已断开。点击右上角“开始”可重新连接并运行任务。");
+        : running && taskStopped_ ? "当前任务已停止，设备保持连接。可开始新任务，或点击右上角的“停止”释放设备。"
+        : running ? "设备已连接。点击“启动线程”运行实时任务，或点击右上角的“停止”释放设备。"
+                  : "已停止，设备已断开。点击右上角的“启动线程”可重新连接并运行任务。");
     if (homeDevices_ && homeDevices_->count())
         homeDevices_->item(0)->setText(
             QString("PC版 %1：%2 / %3 + %4  %5×%6")
@@ -2324,9 +2760,8 @@ void Window::updateStatus() {
                                        : "预览等待画面");
     if (!captured) {
         previewFrame_.reset();
-        preview_->setImage({});
-        if (floating_)
-            floatingPreview_->setImage({});
+        for(auto view:{preview_,floatingPreview_,overviewPreview_,devicePreview_})
+            if(view)view->setImage({});
     }
     if (!s["error"].toString().isEmpty()) {
         banner_->setText(s["error"].toString());
@@ -2342,8 +2777,18 @@ QJsonObject Window::selectedTeam() const {
     return teamList_->currentItem() ? teamList_->currentItem()->data(Qt::UserRole).toJsonObject()
                                     : QJsonObject{};
 }
+#ifdef OKWW_NATIVE_ONLY
+void Window::openRoleAtlas(int selected){
+    auto current=overviewPreview_?overviewPreview_->currentFrame():QImage{};
+    if(current.isNull()&&preview_)current=preview_->currentFrame();
+    art::showArchive(this,roleAtlas_,selected,current);
+}
+#endif
 void Window::setCatalog(const QJsonObject &c) {
     catalog_ = c;
+#ifdef OKWW_NATIVE_ONLY
+    if(roleAtlas_)roleAtlas_->registerLocal(c.value("characters").toArray());
+#endif
     QStringList warnings;
     for (const auto &entry : c.value("team_warnings").toArray()) {
         const auto warning = entry.toObject();
@@ -2366,7 +2811,7 @@ void Window::setCatalog(const QJsonObject &c) {
     const auto prefs = c["native_preferences"].toObject();
     minimizeToTray_ = prefs["close_to_tray"].toBool();
     auto hotkey = prefs["hotkey"].toString("F9");
-    if (hotkey != hotkey_) {
+    if (!qApp->property("offlineReview").toBool() && hotkey != hotkey_) {
         UnregisterHotKey(reinterpret_cast<HWND>(winId()), 1);
         hotkey_ = hotkey;
         if (QStringList{"F9", "F10", "F11", "F12"}.contains(hotkey_))
@@ -2414,6 +2859,10 @@ void Window::setCatalog(const QJsonObject &c) {
     showTask(true);
     showGlobal();
     showTeam();
+#ifdef OKWW_NATIVE_ONLY
+    if (refreshQueue_) refreshQueue_();
+    if(workspaceId_=="teamHub"&&refreshTeamHub_)refreshTeamHub_();
+#endif
 }
 void Window::buildFields(QWidget *target, const QJsonArray &fields,
                          std::function<void(QString, QJsonValue)> changed) {
@@ -2435,6 +2884,7 @@ void Window::buildFields(QWidget *target, const QJsonArray &fields,
     }
     for (auto value : fields) {
         auto f = value.toObject();
+        if(f["raidInternal"].toBool())continue;
         auto key = f["key"].toString(), kind = f["kind"].toString();
         const QJsonValue val = f.value("value");
         auto group = new QWidget;
@@ -2462,8 +2912,9 @@ void Window::buildFields(QWidget *target, const QJsonArray &fields,
             });
         group->setObjectName("configRow");
         auto row = new QHBoxLayout(group);
-        row->setContentsMargins(14, 8, 14, 8);
-        row->setSpacing(18);
+        const bool compact=target->property("compactFields").toBool();
+        row->setContentsMargins(compact?4:14,compact?3:8,compact?4:14,compact?3:8);
+        row->setSpacing(compact?7:18);
         auto labels = new QWidget;
         auto labelLayout = new QVBoxLayout(labels);
         labelLayout->setContentsMargins(0, 0, 0, 0);
@@ -2513,8 +2964,20 @@ void Window::buildFields(QWidget *target, const QJsonArray &fields,
             editor = f["minimum"].isDouble() && f["maximum"].isDouble()
                          ? classic::sliderEditor(w) : w;
         } else if (kind == "number") {
-            auto w = new QDoubleSpinBox;
+            // Compact panels should not pad short delays with five zeroes.
+            // Retain the backing precision and display every nonzero digit.
+            class SecondsEditor final : public QDoubleSpinBox {
+                QString textFromValue(double n) const override {
+                    auto text=QDoubleSpinBox::textFromValue(n);
+                    const auto decimal=text.indexOf(locale().decimalPoint());
+                    while(decimal>=0&&text.size()>decimal+3&&text.endsWith('0'))text.chop(1);
+                    return text;
+                }
+            };
+            const bool seconds=compact&&(key=="F Start Delay"||key=="F Grace Timeout");
+            auto w = seconds ? static_cast<QDoubleSpinBox*>(new SecondsEditor) : new QDoubleSpinBox;
             w->setDecimals(5);
+            if(seconds) {w->setSuffix(" s");w->setSingleStep(.05);}
             w->setRange(f["minimum"].isDouble() ? f["minimum"].toDouble() : -1e9,
                         f["maximum"].isDouble() ? f["maximum"].toDouble() : 1e9);
             w->setValue(val.toDouble());
@@ -2718,12 +3181,15 @@ void Window::buildFields(QWidget *target, const QJsonArray &fields,
         editor->setObjectName("field-" + key);
         editor->setAccessibleName(f["label"].toString());
         if (kind != "boolean") {
-            editor->setMinimumWidth(230);
+            editor->setMinimumWidth(target->property("compactFields").toBool() ? 110 : 230);
             editor->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
         }
         row->addWidget(labels, 1);
         row->addWidget(editor, kind == "boolean" ? 0 : 1);
-        if (!f["description"].toString().isEmpty()) {
+        if (!f["description"].toString().isEmpty() && target->property("compactFields").toBool()) {
+            label->setToolTip(f["description"].toString());
+            editor->setToolTip(f["description"].toString());
+        } else if (!f["description"].toString().isEmpty()) {
             auto help = new QLabel(f["description"].toString());
             help->setWordWrap(true);
             help->setObjectName("caption");
@@ -2892,6 +3358,9 @@ void Window::loadCode() {
 #endif
 }
 void Window::smoke(const QString &report, bool integration) {
+#ifdef OKWW_NATIVE_ONLY
+    if(qApp->property("offlineReview").toBool()) { captureReview(report);return; }
+#endif
     auto timer = new QTimer(this);
     timer->setInterval(200);
     auto deadline = std::make_shared<QElapsedTimer>();
@@ -2903,7 +3372,7 @@ void Window::smoke(const QString &report, bool integration) {
         QJsonObject result{{"engine_ready", engineReady_},
                            {"tasks", catalog_["tasks"].toArray().size()},
                            {"teams", catalog_["teams"].toArray().size()}};
-        result["ui_layout"] = "original-personal";
+        result["ui_layout"] = "v2-incremental";
         result["ui_icons"] = "original-fluent-assets";
         result["task_cards"] = taskCards_.size();
         QJsonArray navigation;
@@ -2918,7 +3387,7 @@ void Window::smoke(const QString &report, bool integration) {
             pythonLoaded |=
                 GetModuleHandleW(reinterpret_cast<LPCWSTR>(QString("python3%1.dll").arg(minor).utf16())) !=
                 nullptr;
-        result["execution_engine"] = "Rust in-process / Qt frontend";
+        result["execution_engine"] = "C++ in-process / Qt frontend";
         result["python_loaded"] = pythonLoaded;
         bool importsValid = true;
         QJsonArray nativeTeams;
@@ -2933,7 +3402,8 @@ void Window::smoke(const QString &report, bool integration) {
         result["native_teams"] = nativeTeams;
 #endif
         try {
-            backend_.start(Config::defaults(), true);
+            auto dryRunConfig = Config::defaults();
+            backend_.start(dryRunConfig, true);
             uint64_t seq = 0;
             auto image = backend_.preview(QSize(960, 540), seq);
             preview_->setImage(image);
@@ -2946,7 +3416,8 @@ void Window::smoke(const QString &report, bool integration) {
             }
             grab().save(QFileInfo(report).absolutePath() + "/native-ui.png");
             QJsonObject pageReports;
-            const QStringList checkPages{"dualpc",
+            const QStringList checkPages{"home",
+                                         "dualpc",
                                          "tasks",
                                          "triggers",
                                          "characters",
@@ -2956,6 +3427,12 @@ void Window::smoke(const QString &report, bool integration) {
                                          "Notification",
                                          "Character Config",
                                          "Task Recovery",
+                                         "axis",
+                                         "queue",
+                                         "endgame",
+                                         "logs",
+                                         "scripts",
+                                         "templates",
                                          "schedule",
                                          "about"};
             for (int page = 0; page < checkPages.size(); ++page) {

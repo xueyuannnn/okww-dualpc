@@ -1,0 +1,9 @@
+OpenCV 4.12.0 Windows FFmpeg video I/O plugin: FFmpeg under GNU LGPL 2.1 or later.
+See licenses/opencv/third-party/ffmpeg-license.txt.
+Corresponding sources and build scripts:
+https://codeload.github.com/opencv/opencv_3rdparty/tar.gz/ea9240e39bc0d6a69d2b1f0ba4513bdc7612a41e
+https://codeload.github.com/opencv/opencv/tar.gz/e9f1da7e8e977a65b8bf8fe7ea8b92eef9171f19
+https://ffmpeg.org/releases/ffmpeg-4.4.6.tar.xz
+https://codeload.github.com/webmproject/libvpx/tar.gz/refs/tags/v1.15.2
+https://codeload.github.com/cisco/openh264/tar.gz/refs/tags/v1.8.0
+https://storage.googleapis.com/aom-releases/libaom-3.12.1.tar.gz

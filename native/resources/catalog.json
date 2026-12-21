@@ -2510,6 +2510,16 @@
                     "maximum": 3600,
                     "default": 10,
                     "value": 10
+                },
+                {
+                    "key": "Queue Failure Retry Limit",
+                    "kind": "integer",
+                    "label": "队列重试几次后继续下一项",
+                    "description": "设为 1–100：本项重试达到次数仍失败，就标记失败并继续符合前置条件的下一项。0：直接继续；-1：沿用队列的「失败后继续下一项」开关。重试间隔沿用上面的等待时间，不自动重试待确认材料消耗的任务。",
+                    "minimum": -1,
+                    "maximum": 100,
+                    "default": -1,
+                    "value": -1
                 }
             ],
             "id": "Task Recovery",
@@ -4289,6 +4299,16 @@
                     "label": "自动关闭深塔角色特性介绍",
                     "value": true,
                     "kind": "boolean"
+                },
+                {
+                    "key": "Global Battle Mode",
+                    "kind": "select",
+                    "label": "全局战斗方式",
+                    "description": "支持的副本默认跟随此项；单独设置的副本与已入队的快照优先。大世界识别到战斗后接管。",
+                    "options": ["recognition", "forced_f", "off"],
+                    "option_labels": ["自动战斗", "按 F 开启战斗", "关闭"],
+                    "default": "recognition",
+                    "value": "recognition"
                 }
             ],
             "id": "AutoCombatTask",
@@ -4497,6 +4517,336 @@
                     "label": "清理目标声骸聚落",
                     "description": "单独运行养成任务时，清理培养页指定的聚落，不消耗结晶波片。",
                     "value": true
+                }
+            ]
+        },
+        {
+            "id": "TowerTask",
+            "name": "🗼 逆境深塔",
+            "description": "从周期挑战进入逆境深塔深境区，按层推进挑战并自动结算。",
+            "trigger": false,
+            "enabled": false,
+            "support_schedule": false,
+            "fields": [
+                {
+                    "key": "Battle Start Mode",
+                    "kind": "select",
+                    "label": "战斗启动方式",
+                    "description": "继承全局时跟随首页。为本副本单独选择战斗方式、关闭或兼容原有设置时，副本配置优先。",
+                    "options": ["inherit", "legacy", "recognition", "forced_f", "off"],
+                    "option_labels": ["继承全局", "兼容原有设置", "自动战斗", "按 F 开启战斗", "关闭"],
+                    "default": "inherit",
+                    "value": "inherit"
+                },
+                {
+                    "key": "Start with F",
+                    "kind": "boolean",
+                    "label": "按 F 开战",
+                    "description": "进场后自动走到开战点按 F 触发挑战并开启保护期。",
+                    "default": true,
+                    "value": true
+                },
+                {
+                    "key": "Auto Combat",
+                    "kind": "boolean",
+                    "label": "自动战斗",
+                    "description": "开启后自动接管战斗；关闭则仅负责进场/按 F 与结算跳转，由玩家手打。",
+                    "default": true,
+                    "value": true
+                },
+                {
+                    "key": "F Start Delay",
+                    "kind": "number",
+                    "label": "F 后等待(秒)",
+                    "description": "按下 F 后等待多久再接管出招，防止开场动画吞按键。",
+                    "default": 0.0,
+                    "minimum": 0.0,
+                    "maximum": 10.0,
+                    "value": 0.0
+                },
+                {
+                    "key": "F Grace Timeout",
+                    "kind": "number",
+                    "label": "未锁到目标保护(秒)",
+                    "description": "按 F 开战后怪尚未刷新出来的保护期，期间补按中键但不判脱战。",
+                    "default": 8.0,
+                    "minimum": 0.0,
+                    "maximum": 30.0,
+                    "value": 8.0
+                },
+                {
+                    "key": "Retry Count",
+                    "kind": "integer",
+                    "label": "失败重试次数",
+                    "description": "单层挑战失败或超时后点击再次挑战的最大次数。",
+                    "default": 1,
+                    "minimum": 0,
+                    "maximum": 5,
+                    "value": 1
+                },
+                {
+                    "key": "Auto Close Abyss Character Intro",
+                    "kind": "boolean",
+                    "label": "自动关闭深塔角色特性介绍",
+                    "default": true,
+                    "value": true
+                },
+                {
+                    "key": "Raid Plan",
+                    "kind": "string",
+                    "label": "塔区楼层归属与环境记录",
+                    "description": "在副本配置的规划窗口修改。此项随队列快照保存。",
+                    "default": "",
+                    "value": "",
+                    "raidInternal": true
+                },
+                {
+                    "key": "Split Tower Teams",
+                    "kind": "boolean",
+                    "label": "精细分配上下层",
+                    "description": "两侧塔可共用或分别分配。中塔固定两队。分队默认按页面从上至下第一、二行属 A 队，第三、四行属 B 队，可另行规划。",
+                    "default": false,
+                    "value": false,
+                    "raidInternal": true
+                },
+                {
+                    "key": "Echo Tower Upper Team",
+                    "kind": "string",
+                    "label": "残响之塔上层队伍",
+                    "description": "仅开启精细分配时生效；留空则沿用当前游戏编队。",
+                    "default": "",
+                    "value": "",
+                    "raidInternal": true
+                },
+                {
+                    "key": "Resonance Tower Upper Team",
+                    "kind": "string",
+                    "label": "深境之塔上层队伍",
+                    "description": "仅开启精细分配时生效；留空则沿用当前游戏编队。",
+                    "default": "",
+                    "value": "",
+                    "raidInternal": true
+                },
+                {
+                    "key": "Overdrive Tower Upper Team",
+                    "kind": "string",
+                    "label": "回音之塔上层队伍",
+                    "description": "仅开启精细分配时生效；留空则沿用当前游戏编队。",
+                    "default": "",
+                    "value": "",
+                    "raidInternal": true
+                },
+                {
+                    "key": "Echo Tower Team",
+                    "kind": "string",
+                    "label": "残响之塔队伍",
+                    "description": "填写3名角色名（逗号分隔），例如：卡提希娅,莫宁,维里奈；留空则沿用当前编队。",
+                    "default": "",
+                    "value": "",
+                    "raidInternal": true
+                },
+                {
+                    "key": "Resonance Tower Team",
+                    "kind": "string",
+                    "label": "深境之塔队伍",
+                    "description": "填写3名角色名（逗号分隔），留空则沿用当前编队。",
+                    "default": "",
+                    "value": "",
+                    "raidInternal": true
+                },
+                {
+                    "key": "Overdrive Tower Team",
+                    "kind": "string",
+                    "label": "回音之塔队伍",
+                    "description": "填写3名角色名（逗号分隔），留空则沿用当前编队。",
+                    "default": "",
+                    "value": "",
+                    "raidInternal": true
+                }
+            ]
+        },
+        {
+            "id": "WastesTask",
+            "name": "🌊 冥歌海墟",
+            "description": "从周期挑战进入冥歌海墟，自动进入关卡并支持多波次战斗与结算。",
+            "trigger": false,
+            "enabled": false,
+            "support_schedule": false,
+            "fields": [
+                {
+                    "key": "Battle Start Mode",
+                    "kind": "select",
+                    "label": "战斗启动方式",
+                    "description": "继承全局时跟随首页。为本副本单独选择战斗方式、关闭或兼容原有设置时，副本配置优先。",
+                    "options": ["inherit", "legacy", "recognition", "forced_f", "off"],
+                    "option_labels": ["继承全局", "兼容原有设置", "自动战斗", "按 F 开启战斗", "关闭"],
+                    "default": "inherit",
+                    "value": "inherit"
+                },
+                {
+                    "key": "Start with F",
+                    "kind": "boolean",
+                    "label": "按 F 开战",
+                    "description": "进场后自动走到开战点按 F 触发挑战并开启保护期。",
+                    "default": true,
+                    "value": true
+                },
+                {
+                    "key": "Auto Combat",
+                    "kind": "boolean",
+                    "label": "自动战斗",
+                    "description": "开启后自动接管战斗；关闭则仅负责进场/按 F 与结算跳转，由玩家手打。",
+                    "default": true,
+                    "value": true
+                },
+                {
+                    "key": "F Start Delay",
+                    "kind": "number",
+                    "label": "F 后等待(秒)",
+                    "default": 0.0,
+                    "minimum": 0.0,
+                    "maximum": 10.0,
+                    "value": 0.0
+                },
+                {
+                    "key": "F Grace Timeout",
+                    "kind": "number",
+                    "label": "未锁到目标保护(秒)",
+                    "default": 8.0,
+                    "minimum": 0.0,
+                    "maximum": 30.0,
+                    "value": 8.0
+                },
+                {
+                    "key": "Target Zone",
+                    "kind": "select",
+                    "label": "目标海域",
+                    "default": "Forbidden",
+                    "options": ["Forbidden", "Regen"],
+                    "option_labels": ["禁忌海域", "再生海域"],
+                    "value": "Forbidden"
+                },
+                {
+                    "key": "Retry Count",
+                    "kind": "integer",
+                    "label": "失败重试次数",
+                    "default": 1,
+                    "minimum": 0,
+                    "maximum": 5,
+                    "value": 1
+                },
+                {
+                    "key": "Raid Plan",
+                    "kind": "string",
+                    "label": "上下半信物计划（手动核对）",
+                    "description": "在副本配置的规划窗口修改。此项随队列快照保存。",
+                    "default": "",
+                    "value": "",
+                    "raidInternal": true
+                },
+                {
+                    "key": "Upper Half Team",
+                    "kind": "string",
+                    "label": "上半队伍",
+                    "description": "填写上半3名角色名（逗号分隔），留空则沿用当前编队。",
+                    "default": "",
+                    "value": ""
+                },
+                {
+                    "key": "Lower Half Team",
+                    "kind": "string",
+                    "label": "下半队伍",
+                    "description": "填写下半3名角色名（逗号分隔），留空则沿用当前编队。",
+                    "default": "",
+                    "value": ""
+                }
+            ]
+        },
+        {
+            "id": "MatrixTask",
+            "name": "🔷 终焉矩阵",
+            "description": "从周期挑战进入终焉矩阵，自动选增幅回路、按队挑战并推进结算。",
+            "trigger": false,
+            "enabled": false,
+            "support_schedule": false,
+            "fields": [
+                {
+                    "key": "Battle Start Mode",
+                    "kind": "select",
+                    "label": "战斗启动方式",
+                    "description": "继承全局时跟随首页。为本副本单独选择战斗方式、关闭或兼容原有设置时，副本配置优先。",
+                    "options": ["inherit", "legacy", "recognition", "forced_f", "off"],
+                    "option_labels": ["继承全局", "兼容原有设置", "自动战斗", "按 F 开启战斗", "关闭"],
+                    "default": "inherit",
+                    "value": "inherit"
+                },
+                {
+                    "key": "Start with F",
+                    "kind": "boolean",
+                    "label": "按 F 开战",
+                    "description": "进场后自动走到开战点按 F 触发挑战并开启保护期。",
+                    "default": true,
+                    "value": true
+                },
+                {
+                    "key": "Auto Combat",
+                    "kind": "boolean",
+                    "label": "自动战斗",
+                    "description": "开启后自动接管战斗；关闭则仅负责进场/按 F 与结算跳转，由玩家手打。",
+                    "default": true,
+                    "value": true
+                },
+                {
+                    "key": "F Start Delay",
+                    "kind": "number",
+                    "label": "F 后等待(秒)",
+                    "default": 0.0,
+                    "minimum": 0.0,
+                    "maximum": 10.0,
+                    "value": 0.0
+                },
+                {
+                    "key": "F Grace Timeout",
+                    "kind": "number",
+                    "label": "未锁到目标保护(秒)",
+                    "default": 8.0,
+                    "minimum": 0.0,
+                    "maximum": 30.0,
+                    "value": 8.0
+                },
+                {
+                    "key": "Run Stable Protocol",
+                    "kind": "boolean",
+                    "label": "打稳态协议",
+                    "description": "默认只打奇点扩张；开启后改为进入稳态协议。",
+                    "default": false,
+                    "value": false
+                },
+                {
+                    "key": "Retry Count",
+                    "kind": "integer",
+                    "label": "失败重试次数",
+                    "default": 1,
+                    "minimum": 0,
+                    "maximum": 5,
+                    "value": 1
+                },
+                {
+                    "key": "Raid Plan",
+                    "kind": "string",
+                    "label": "使用次数与增幅回路顺位",
+                    "description": "在副本配置的规划窗口修改。此项随队列快照保存。",
+                    "default": "",
+                    "value": "",
+                    "raidInternal": true
+                },
+                {
+                    "key": "Team List",
+                    "kind": "string",
+                    "label": "挑战队伍列表",
+                    "description": "按顺序列出每队角色（分号分隔多队，逗号分隔角色），例如：卡提希娅,莫宁,维里奈;椿,散华,守岸人。",
+                    "default": "",
+                    "value": ""
                 }
             ]
         }

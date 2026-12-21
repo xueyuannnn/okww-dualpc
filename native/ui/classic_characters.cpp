@@ -1,6 +1,9 @@
 #include "window.hpp"
 #include "classic_editor.hpp"
+#include "runtime/axis_recorder.hpp"
 #include <QDesktopServices>
+#include <QHeaderView>
+#include <QTableWidget>
 namespace okww {
 namespace {
 class TeamDelegate final : public QStyledItemDelegate {
@@ -9,14 +12,17 @@ class TeamDelegate final : public QStyledItemDelegate {
     TeamDelegate(QString root, QObject *parent) : QStyledItemDelegate(parent), root_(std::move(root)) {}
     QSize sizeHint(const QStyleOptionViewItem &, const QModelIndex &) const override { return {230, 88}; }
     void paint(QPainter *p, const QStyleOptionViewItem &option, const QModelIndex &index) const override {
-        auto background = option;
-        initStyleOption(&background, index);
-        background.text.clear();
-        auto style = option.widget ? option.widget->style() : QApplication::style();
-        style->drawControl(QStyle::CE_ItemViewItem, &background, p, option.widget);
         const auto team = index.data(Qt::UserRole).toJsonObject();
         p->save();
         p->setRenderHint(QPainter::Antialiasing);
+        const bool chosen=option.state.testFlag(QStyle::State_Selected);
+        const bool hover=option.state.testFlag(QStyle::State_MouseOver);
+        auto surface=option.palette.color(chosen?QPalette::Highlight:hover?QPalette::AlternateBase:QPalette::Base);
+        if(chosen)surface.setAlpha(70);
+        const auto stroke=chosen?option.palette.color(QPalette::Highlight):option.palette.color(QPalette::Mid);
+        p->setPen(QPen(stroke,1));
+        p->setBrush(surface);
+        p->drawRoundedRect(option.rect.adjusted(1,3,-2,-4),8,8);
         p->setPen(option.palette.color(QPalette::Text));
         const auto rect = option.rect.adjusted(10, 5, -10, -5);
         auto font = option.font;
@@ -125,12 +131,17 @@ QWidget *Window::buildClassicCharacters() {
     auto layout = new QVBoxLayout(page);
     layout->setContentsMargins(16, 16, 16, 16);
     auto splitter = new QSplitter;
+    splitter->setObjectName("teamCodeSplit");
+    splitter->setHandleWidth(12);
+    splitter->setStyleSheet("QSplitter#teamCodeSplit::handle:horizontal { width:12px; background:transparent; }");
     splitter->setChildrenCollapsible(false);
     auto left = new QWidget;
     auto teams = new QVBoxLayout(left);
     teams->setContentsMargins(0, 0, 8, 0);
     teams->setSpacing(6);
+#ifndef OKWW_NATIVE_ONLY
     teams->addWidget(new QLabel("队伍"));
+#endif
     teamList_ = new QListWidget;
     teamList_->setObjectName("teamList");
     teamList_->setMinimumWidth(210);
@@ -138,6 +149,18 @@ QWidget *Window::buildClassicCharacters() {
     teamList_->setItemDelegate(new TeamDelegate(root_, teamList_));
     teamList_->setUniformItemSizes(true);
     teams->addWidget(teamList_, 1);
+#ifdef OKWW_NATIVE_ONLY
+    auto emptyTeams=new QLabel("暂无队伍\n创建队伍，或从工坊导入",teamList_->viewport());
+    emptyTeams->setObjectName("workshopEmptyTeams");emptyTeams->setAlignment(Qt::AlignCenter);
+    emptyTeams->setProperty("caption",true);emptyTeams->setAttribute(Qt::WA_TransparentForMouseEvents);
+    auto emptyTeamsLayout=new QVBoxLayout(teamList_->viewport());
+    emptyTeamsLayout->setContentsMargins(8,8,8,8);emptyTeamsLayout->addWidget(emptyTeams,1);
+    auto reflectEmptyTeams=[this,emptyTeams]{emptyTeams->setVisible(teamList_->count()==0);};
+    connect(teamList_->model(),&QAbstractItemModel::rowsInserted,emptyTeams,reflectEmptyTeams);
+    connect(teamList_->model(),&QAbstractItemModel::rowsRemoved,emptyTeams,reflectEmptyTeams);
+    connect(teamList_->model(),&QAbstractItemModel::modelReset,emptyTeams,reflectEmptyTeams);
+    reflectEmptyTeams();
+#endif
     allTeamModesButton_ = action("切换全部队伍为内置代码", "Sync", this, [this] {
         if (!settleCodeEdits())
             return;
@@ -147,6 +170,18 @@ QWidget *Window::buildClassicCharacters() {
             switchTeamCode({{"op", "team_all_mode"}, {"mode", mode}});
     });
     teams->addWidget(allTeamModesButton_);
+#ifdef OKWW_NATIVE_ONLY
+    const auto alignTeamActions=[](QHBoxLayout *row){
+        row->setSpacing(6);
+        for(int i=0;i<row->count();++i)if(auto *button=qobject_cast<QPushButton*>(row->itemAt(i)->widget())){
+            row->setStretch(i,1);
+            button->setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Fixed);
+            button->setMinimumWidth(0);
+            button->setFixedHeight(32);
+            button->setProperty("workshopCommand",true);
+        }
+    };
+#endif
     auto first = new QHBoxLayout;
     first->addWidget(action(
         "创建队伍", "Add", this,
@@ -161,7 +196,7 @@ QWidget *Window::buildClassicCharacters() {
             auto form = new QFormLayout(card);
             classic::polishForm(form);
             content->addWidget(card);
-            std::array<QComboBox *, 3> choices;
+            std::array<QComboBox *, 3> choices{};
             int slot = 0;
             for (auto &choice : choices) {
                 choice = new classic::ComboBox;
@@ -169,7 +204,9 @@ QWidget *Window::buildClassicCharacters() {
                     auto c = value.toObject();
                     choice->addItem(c["name"].toString(), c["id"].toString());
                 }
-                choice->setCurrentIndex(std::min(slot, choice->count() - 1));
+                choice->setObjectName(QString("createTeamSlot%1").arg(slot+1));
+                choice->setPlaceholderText("请选择角色");
+                choice->setCurrentIndex(-1);
                 form->addRow(QString("%1 号位角色").arg(++slot), choice);
             }
             content->addStretch();
@@ -177,6 +214,42 @@ QWidget *Window::buildClassicCharacters() {
             buttons->button(QDialogButtonBox::Ok)->setText("创建队伍");
             buttons->button(QDialogButtonBox::Ok)->setProperty("primary", true);
             content->addWidget(buttons);
+            auto confirm=buttons->button(QDialogButtonBox::Ok);
+            auto validate=[&]{
+                QSet<QString> unique;
+                for(auto *choice:choices) {
+                    const auto name=choice->currentData().toString();
+                    if(!name.isEmpty())unique.insert(name);
+                }
+                confirm->setEnabled(unique.size()==int(choices.size()));
+            };
+            validate();
+            for(int i=0;i<int(choices.size());++i){
+                connect(choices[i], &QComboBox::currentIndexChanged, &dialog, [validate]{validate();});
+                connect(choices[i], &QComboBox::activated, &dialog, [&,i](int selected){
+                    if(selected<0)return;
+                    const auto id=choices[i]->itemData(selected).toString();
+                    for(int j=0;j<int(choices.size());++j){
+                        if(j!=i&&choices[j]->currentData().toString()==id){
+                            choices[i]->setCurrentIndex(-1);
+                            return;
+                        }
+                    }
+                    for(int offset=1;offset<int(choices.size());++offset){
+                        auto *next=choices[(i+offset)%choices.size()];
+                        if(next->currentIndex()>=0)continue;
+                        QTimer::singleShot(55,next,[next]{
+                            if(!next->isVisible()||next->currentIndex()>=0)return;
+                            next->setFocus(Qt::OtherFocusReason);
+                            next->showPopup();
+                            next->setProperty("openedByTeamAdvance",true);
+                        });
+                        return;
+                    }
+                    confirm->setFocus(Qt::OtherFocusReason);
+                });
+            }
+            choices.front()->setFocus(Qt::OtherFocusReason);
             connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
             connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
             if (dialog.exec() == QDialog::Accepted) {
@@ -187,6 +260,7 @@ QWidget *Window::buildClassicCharacters() {
             }
         },
         true));
+    first->itemAt(0)->widget()->setObjectName("createTeamButton");
     first->addWidget(action("删除队伍", "Delete", this, [this] {
         auto team = selectedTeam();
         if (team.isEmpty() || !settleCodeEdits())
@@ -196,6 +270,9 @@ QWidget *Window::buildClassicCharacters() {
                                   QMessageBox::Yes | QMessageBox::Cancel) == QMessageBox::Yes)
             send({{"op", "team_delete"}, {"team", team["team"]}}, [this](auto c) { setCatalog(c); });
     }));
+#ifdef OKWW_NATIVE_ONLY
+    alignTeamActions(first);
+#endif
     teams->addLayout(first);
     auto second = new QHBoxLayout;
     auto workshop = action("工坊", "BookShelf", this, [this] {
@@ -223,6 +300,9 @@ QWidget *Window::buildClassicCharacters() {
                            "导入后可切换内置 / 工坊代码，支持的键鼠操作通过所选盒子输出。\n"
                            "新增角色、额外依赖或特殊输入接口可能需要适配。");
     second->addWidget(importTeam);
+#ifdef OKWW_NATIVE_ONLY
+    alignTeamActions(second);
+#endif
     teams->addLayout(second);
     auto importHint = new QLabel("兼容 OK-WW / OK-WW-E 工坊 ZIP");
     importHint->setObjectName("caption");
@@ -270,10 +350,128 @@ QWidget *Window::buildClassicCharacters() {
     upload->setEnabled(false);
     upload->setToolTip("可在工坊网站提交导出的 Python ZIP 队伍包。");
     third->addWidget(upload);
+#ifndef OKWW_NATIVE_ONLY
+    third->addWidget(action("跑轴复盘", "History", this, [this] {
+        QDialog dialog(this);
+        dialog.setWindowTitle("跑轴记录与复盘");
+        dialog.resize(860, 520);
+        auto rootLayout = new QVBoxLayout(&dialog);
+        auto split = new QHBoxLayout;
+        auto runList = new QListWidget;
+        runList->setMaximumWidth(280);
+        auto timeline = new QTableWidget(0, 4);
+        timeline->setHorizontalHeaderLabels({"时间(s)", "事件", "详情", "变奏"});
+        timeline->horizontalHeader()->setStretchLastSection(false);
+        timeline->horizontalHeader()->setSectionResizeMode(2, QHeaderView::Stretch);
+        timeline->setEditTriggers(QAbstractItemView::NoEditTriggers);
+        timeline->setSelectionBehavior(QAbstractItemView::SelectRows);
+        split->addWidget(runList);
+        split->addWidget(timeline, 1);
+        rootLayout->addLayout(split, 1);
+        auto summary = new QLabel("选择左侧一条战斗记录查看时间线。");
+        summary->setWordWrap(true);
+        rootLayout->addWidget(summary);
+        auto bar = new QHBoxLayout;
+        auto copyBtn = new QPushButton("复制本局 JSON");
+        auto openDirBtn = new QPushButton("打开记录目录");
+        auto closeBtn = new QPushButton("关闭");
+        bar->addWidget(copyBtn);
+        bar->addWidget(openDirBtn);
+        bar->addStretch();
+        bar->addWidget(closeBtn);
+        rootLayout->addLayout(bar);
+
+        const auto runs = runtime::AxisRunRecorder::listRuns(data_, 80);
+        for (const auto &run : runs) {
+            QStringList party;
+            for (const auto &m : run["party"].toArray())
+                party.append(characterName(m.toString()));
+            const auto label = QString("%1 · %2\n%3 · %4s · 切人 %5 次")
+                                   .arg(run["started_at"].toString().mid(5, 14).replace('T', ' '),
+                                        run["task"].toString(),
+                                        party.isEmpty() ? "未知队伍" : party.join("/"))
+                                   .arg(run["duration"].toDouble(), 0, 'f', 1)
+                                   .arg(run["switch_count"].toInt());
+            auto item = new QListWidgetItem(label);
+            item->setData(Qt::UserRole, run);
+            runList->addItem(item);
+        }
+        connect(runList, &QListWidget::currentItemChanged, &dialog, [&](QListWidgetItem *cur) {
+            timeline->setRowCount(0);
+            if (!cur)
+                return;
+            const auto run = cur->data(Qt::UserRole).toJsonObject();
+            const auto events = run["events"].toArray();
+            summary->setText(QString("任务：%1 | 耗时：%2s | 切人：%3 次（变奏 %4 次） | 结束：%5")
+                                 .arg(run["task"].toString())
+                                 .arg(run["duration"].toDouble(), 0, 'f', 1)
+                                 .arg(run["switch_count"].toInt())
+                                 .arg(run["intro_count"].toInt())
+                                 .arg(run["reason"].toString()));
+            timeline->setRowCount(events.size());
+            for (int i = 0; i < events.size(); ++i) {
+                const auto e = events[i].toObject();
+                const auto type = e["type"].toString();
+                QString detail;
+                QString introText;
+                if (type == "switch") {
+                    detail = QString("%1号(%2) → %3号(%4) · %5")
+                                 .arg(e["from"].toInt())
+                                 .arg(characterName(e["from_name"].toString()))
+                                 .arg(e["to"].toInt())
+                                 .arg(characterName(e["to_name"].toString()))
+                                 .arg(e["reason"].toString());
+                    introText = e["has_intro"].toBool() ? "是" : "否";
+                } else if (type == "f_grace_start") {
+                    detail = QString("开启按 F 开战保护期 (%1s)").arg(e["grace"].toDouble(), 0, 'f', 1);
+                } else if (type == "f_grace_end") {
+                    detail = e["locked"].toBool() ? "已锁定目标，结束保护期" : "保护期超时结束";
+                } else if (type == "combat_start") {
+                    detail = "进入战斗：" + e["task"].toString();
+                } else if (type == "combat_end") {
+                    detail = "结束战斗：" + e["reason"].toString();
+                }
+                timeline->setItem(i, 0, new QTableWidgetItem(QString::number(e["t"].toDouble(), 'f', 2)));
+                timeline->setItem(i, 1, new QTableWidgetItem(type));
+                timeline->setItem(i, 2, new QTableWidgetItem(detail));
+                timeline->setItem(i, 3, new QTableWidgetItem(introText));
+            }
+        });
+        if (runList->count() > 0)
+            runList->setCurrentRow(0);
+        connect(copyBtn, &QPushButton::clicked, &dialog, [&] {
+            if (auto item = runList->currentItem()) {
+                QApplication::clipboard()->setText(QString::fromUtf8(
+                    QJsonDocument(item->data(Qt::UserRole).toJsonObject()).toJson(QJsonDocument::Indented)));
+                log("已复制本局跑轴记录 JSON。");
+            }
+        });
+        connect(openDirBtn, &QPushButton::clicked, &dialog, [&] {
+            const QString dir = runtime::AxisRunRecorder::directory(data_);
+            QDir().mkpath(dir);
+            QDesktopServices::openUrl(QUrl::fromLocalFile(dir));
+        });
+        connect(closeBtn, &QPushButton::clicked, &dialog, &QDialog::accept);
+        dialog.exec();
+    }));
+#endif
+#ifdef OKWW_NATIVE_ONLY
+    alignTeamActions(third);
+#endif
     teams->addLayout(third);
+#ifdef OKWW_NATIVE_ONLY
+    auto right = new QFrame;
+    right->setObjectName("workshopEditorFrame");
+    right->setAccessibleName("角色代码编辑区");
+#else
     auto right = new QWidget;
+#endif
     auto editor = new QVBoxLayout(right);
+#ifdef OKWW_NATIVE_ONLY
+    editor->setContentsMargins(10, 8, 10, 8);
+#else
     editor->setContentsMargins(8, 0, 0, 0);
+#endif
     editor->setSpacing(6);
     auto top = new QHBoxLayout;
     characterPortrait_ = new classic::AspectImageLabel;
@@ -323,9 +521,16 @@ QWidget *Window::buildClassicCharacters() {
 #endif
     code_ = new classic::CodeEditor;
     code_->setObjectName("codeEditor");
+#ifdef OKWW_NATIVE_ONLY
+    code_->setMinimumHeight(220);
+#else
     code_->setMinimumHeight(360);
+#endif
     editor->addWidget(code_, 1);
     auto bottom = new QHBoxLayout;
+#ifdef OKWW_NATIVE_ONLY
+    bottom->setSpacing(6);
+#endif
     teamStatus_ = new QLabel;
     teamStatus_->setObjectName("caption");
     bottom->addWidget(teamStatus_, 1);
@@ -344,8 +549,18 @@ QWidget *Window::buildClassicCharacters() {
     saveCodeButton_->setToolTip("保存 C++ 源码草稿；编译并导入原生队伍包后生效。");
     bottom->addWidget(saveCodeButton_);
     editor->addLayout(bottom);
-    splitter->addWidget(left);
-    splitter->addWidget(right);
+#ifdef OKWW_NATIVE_ONLY
+    teamEditorLeft_=left;teamEditorRight_=right;
+    teamEditorDetailLeft_=new QWidget;
+    teamEditorDetailRight_=new QWidget;
+    for(auto host:{teamEditorDetailLeft_,teamEditorDetailRight_}){
+        auto slot=new QVBoxLayout(host);slot->setContentsMargins(0,0,0,0);slot->setSpacing(0);
+        splitter->addWidget(host);
+    }
+    mountTeamEditors(false);
+#else
+    splitter->addWidget(left);splitter->addWidget(right);
+#endif
     splitter->setStretchFactor(0, 0);
     splitter->setStretchFactor(1, 1);
     splitter->setSizes({260, 760});
@@ -357,6 +572,20 @@ QWidget *Window::buildClassicCharacters() {
     connect(codeView_, &QComboBox::activated, this, [this] { loadCode(); });
     return page;
 }
+#ifdef OKWW_NATIVE_ONLY
+void Window::mountTeamEditors(bool home) {
+    auto put=[](QWidget *panel,QWidget *host){
+        if(!panel||!host||panel->parentWidget()==host)return;
+        // Move the real editor and actions: no duplicate documents, unsaved
+        // code, selection signals, or bypasses of the original confirmations.
+        panel->setParent(host);
+        host->layout()->addWidget(panel);
+        panel->show();
+    };
+    put(teamEditorLeft_,home?teamEditorHomeLeft_:teamEditorDetailLeft_);
+    put(teamEditorRight_,home?teamEditorHomeRight_:teamEditorDetailRight_);
+}
+#endif
 void Window::updateCharacterPortrait() {
     if (!characterPortrait_)
         return;
@@ -397,12 +626,20 @@ void Window::requestTeamCode(const QString &requested) {
     const auto member = member_->currentData().toString();
     const auto view = codeView_->currentData().toString();
     if (team.isEmpty() || member.isEmpty()) {
+        ++codeRequest_;
+        QSignalBlocker sourceBlock(codeSource_);
+        codeSource_->clear();
+        codeSource_->setToolTip("选中队伍与角色后显示代码文件");
+        teamCompatibility_->setText("从左侧选择一支队伍，再选角色查看代码。");
+        teamStatus_->setText("尚未选择队伍");
         code_->clear();
+        code_->setPlaceholderText("所选角色的代码会显示在这里");
         code_->setReadOnly(true);
         saveCodeButton_->setEnabled(false);
         characterPortrait_->clear();
         return;
     }
+    code_->setPlaceholderText({});
     if (code_->document()->isModified()) {
         if (team == editingTeam_ && member == editingMember_ && view == editingView_ &&
             requested == editingSource_)

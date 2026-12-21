@@ -1,3 +1,4 @@
+#include "review_boundary.hpp"
 #include "window.hpp"
 #include <QDesktopServices>
 
@@ -37,30 +38,34 @@ QWidget *Window::buildAppUpdates() {
     card->setObjectName("classicCard");
     card->setProperty("aboutSection", "updates");
     auto layout = new QVBoxLayout(card);
-    layout->setContentsMargins(16,14,16,14);
-    layout->setSpacing(10);
+    layout->setContentsMargins(13,11,13,11);
+    layout->setSpacing(8);
     auto row = new QHBoxLayout;
     auto titles = new QVBoxLayout;
     auto heading = new QLabel("版本更新");
-    heading->setObjectName("sectionTitle");
+    heading->setObjectName("detailTitle");
     titles->addWidget(heading);
-    updateStatus_ = new QLabel("当前版本 " + product::releaseVersion + " · 更新来自本项目 GitHub Releases");
+    updateStatus_ = new QLabel("当前版本 " + product::releaseVersion + " · GitHub Releases");
     updateStatus_->setObjectName("appUpdateStatus");
     updateStatus_->setWordWrap(true);
     titles->addWidget(updateStatus_);
     row->addLayout(titles,1);
     checkUpdates_ = new QPushButton("检查更新");
     checkUpdates_->setObjectName("checkAppUpdates");
+    checkUpdates_->setProperty("primary",true);
     classic::setFluentIcon(checkUpdates_,"Sync");
+    // Reserve the longer “查看新版本” state so the target never moves.
+    checkUpdates_->setMinimumWidth(124);
     row->addWidget(checkUpdates_);
     layout->addLayout(row);
     auto project = new QLabel("<a href=\"" + product::github + "\">" + product::github + "</a>");
     project->setObjectName("projectGithubUrl");
     project->setOpenExternalLinks(true);
+    project->setWordWrap(true);
     project->setTextInteractionFlags(Qt::TextBrowserInteraction);
     layout->addWidget(project);
     auto profileRow = new QHBoxLayout;
-    auto profilePath = new QLabel(QDir::toNativeSeparators(data_));
+    auto profilePath = new QLabel(qApp->property("offlineReview").toBool()?QString("离线验收 · 临时配置"):QDir::toNativeSeparators(data_));
     profilePath->setTextFormat(Qt::PlainText);
     profilePath->setTextInteractionFlags(Qt::TextSelectableByMouse);
     profilePath->setWordWrap(true);
@@ -75,7 +80,8 @@ QWidget *Window::buildAppUpdates() {
     auto options = new QHBoxLayout;
     auto automatic = new QCheckBox("启动时自动检查更新");
     automatic->setObjectName("autoCheckAppUpdates");
-    automatic->setChecked(uiPreferences_["check_app_updates"].toBool(true));
+    const bool candidate=QFileInfo::exists(root_+"/.okww-local-ui")||product::releaseVersion.endsWith("-dot");
+    automatic->setChecked(uiPreferences_["check_app_updates"].toBool(!candidate));
     auto preview = new QCheckBox("包含预览版");
     preview->setObjectName("includePreviewUpdates");
     preview->setChecked(uiPreferences_["preview_app_updates"].toBool(true));
@@ -84,6 +90,11 @@ QWidget *Window::buildAppUpdates() {
     options->addStretch();
     layout->addLayout(options);
     auto hint = new QLabel("首次安装下载环境包和目标版本增量包；之后直接更新到所选版本，无需逐版安装。更新保留配置和工坊内容。");
+    if(candidate){
+        automatic->setChecked(false);automatic->setEnabled(false);preview->setEnabled(false);
+        checkUpdates_->setText("查看公开版本");
+        hint->setText("本地 UI 验收版不自动覆盖为 GitHub 公开版；可查看公开版本，如需切换请在独立目录安装。");
+    }
 #ifdef OKWW_WINDOWS7
     updateStatus_->setText("当前版本 " + product::releaseVersion + " · 独立 Win7 测试包");
     checkUpdates_->setEnabled(false);
@@ -105,12 +116,17 @@ QWidget *Window::buildAppUpdates() {
         uiPreferences_["preview_app_updates"]=enabled; save();
         appReleases_.clear();
         checkUpdates_->setText("检查更新");
+        updateStatus_->setText("当前版本 " + product::releaseVersion + " · GitHub Releases");
     });
-    connect(checkUpdates_,&QPushButton::clicked,this,[this] {
+    connect(checkUpdates_,&QPushButton::clicked,this,[this,candidate] {
+        if(candidate){
+            if(!review::blockedAction("updates"))QDesktopServices::openUrl(QUrl(product::github+"/releases"));
+            return;
+        }
         if (!appReleases_.isEmpty()) showAppUpdates(); else checkAppUpdates(true);
     });
-    connect(updateClient_,&update::Client::checked,this,[this](QList<update::Release> releases) {
-        checkUpdates_->setEnabled(true);
+    connect(updateClient_,&update::Client::checked,this,[this,preview](QList<update::Release> releases) {
+        checkUpdates_->setEnabled(true);preview->setEnabled(true);
         appReleases_=std::move(releases);
         if (appReleases_.isEmpty()) {
             updateStatus_->setText("未发现更新版本（当前 "+product::releaseVersion+"）。");
@@ -120,26 +136,28 @@ QWidget *Window::buildAppUpdates() {
         updateStatus_->setText(QString("发现 %1 个新版本 · 最新 %2").arg(appReleases_.size()).arg(appReleases_.first().tag));
         checkUpdates_->setText("查看新版本");
         if (manualUpdateCheck_) showAppUpdates();
-        else if (tray_ && tray_->isVisible()) tray_->showMessage(product::name,"有新版本可用，在“关于”中查看并更新。",QSystemTrayIcon::Information,5000);
+        else if (tray_ && tray_->isVisible()) tray_->showMessage(product::displayName,"有新版本可用，在“关于”中查看并更新。",QSystemTrayIcon::Information,5000);
     });
-    connect(updateClient_,&update::Client::failed,this,[this](const QString &message) {
-        checkUpdates_->setEnabled(true);
-        updateStatus_->setText(message+" 可使用上方 GitHub 入口手动下载。");
+    connect(updateClient_,&update::Client::failed,this,[this,preview](const QString &message) {
+        checkUpdates_->setEnabled(true);preview->setEnabled(true);
+        updateStatus_->setText(message+" 可从 GitHub 手动下载。");
         log("更新检查或下载失败："+message);
     });
     return card;
 }
 void Window::checkAppUpdates(bool manual) {
+    if(review::blockedAction("updates"))return;
 #ifdef OKWW_WINDOWS7
     Q_UNUSED(manual);
     if (updateStatus_) updateStatus_->setText("Win7 测试版使用独立测试包更新，尚未接入公开更新通道。");
     return;
 #endif
-    if (closing_ || updateClient_->busy() || updatePrepare_ || updateDialog_) return;
-    if (!manual && !uiPreferences_["check_app_updates"].toBool(true)) return;
+    if (closing_ || updateClient_->busy() || updatePrepare_ || updateDialog_ || product::releaseVersion.endsWith("-dot")) return;
+    if (!manual && !uiPreferences_["check_app_updates"].toBool(!QFileInfo::exists(root_+"/.okww-local-ui"))) return;
     manualUpdateCheck_=manual;
     checkUpdates_->setEnabled(false);
     updateStatus_->setText("正在连接 GitHub 检查更新…");
+    if(auto preview=pages_->findChild<QCheckBox *>("includePreviewUpdates"))preview->setEnabled(false);
     updateClient_->check(product::releaseVersion,uiPreferences_["preview_app_updates"].toBool(true));
 }
 void Window::showAppUpdates() {
@@ -148,7 +166,7 @@ void Window::showAppUpdates() {
     auto dialog = new QDialog(this);
     dialog->setAttribute(Qt::WA_DeleteOnClose);
     dialog->setObjectName("appUpdateDialog");
-    dialog->setWindowTitle("软件更新 · "+product::name);
+    dialog->setWindowTitle("软件更新 · "+product::displayName);
     updateDialog_=dialog;
     const auto full=appReleases_.first();
     const auto latest=full.preferred();
@@ -169,6 +187,7 @@ void Window::showAppUpdates() {
         .arg(latest.environmentUpdate() ? "累计增量包 · 以固定环境为基准" : latest.incremental() ? "增量更新包" : "完整更新包")
         .arg(latest.size / 1048576.0, 0, 'f', 1));
     status->setObjectName("appUpdateProgressText");
+    status->setTextFormat(Qt::PlainText);
     status->setWordWrap(true);
     layout->addWidget(status);
     auto progress=new QProgressBar;
@@ -181,6 +200,18 @@ void Window::showAppUpdates() {
     classic::setFluentIcon(github,"GitHub");
     connect(github,&QPushButton::clicked,dialog,[latest] { QDesktopServices::openUrl(latest.page); });
     buttons->addWidget(github);
+    auto environmentHelp=new QPushButton("下载匹配的运行环境");
+    environmentHelp->setObjectName("updateEnvironmentHelp");environmentHelp->hide();
+    connect(environmentHelp,&QPushButton::clicked,dialog,[environmentHelp]{
+        const auto id=environmentHelp->property("environmentId").toString();
+        if(QRegularExpression("^win10-11-x64-[0-9a-f]{12}$").match(id).hasMatch())
+            QDesktopServices::openUrl(QUrl(product::github+"/releases/tag/environment-"+id));
+    });
+    buttons->addWidget(environmentHelp);
+    auto copyFailure=new QPushButton("复制失败原因");
+    copyFailure->setObjectName("copyUpdateFailure");copyFailure->hide();
+    connect(copyFailure,&QPushButton::clicked,dialog,[copyFailure]{review::copyText(copyFailure->property("failure").toString());});
+    buttons->addWidget(copyFailure);
     buttons->addStretch();
     auto cancel=new QPushButton("暂不更新");
     connect(cancel,&QPushButton::clicked,dialog,&QDialog::reject);
@@ -195,9 +226,10 @@ void Window::showAppUpdates() {
     if (!latest.installable()) status->setText("最新版本尚未提供可安装的更新包或校验文件，请前往 GitHub 查看。");
     buttons->addWidget(install);
     layout->addLayout(buttons);
-    const auto start=[this,dialog,install,cancel,progress,status](const update::Release &selected) {
+    const auto start=[this,dialog,install,cancel,progress,status,environmentHelp,copyFailure](const update::Release &selected) {
         if (updateClient_->busy() || updatePrepare_ || !install->isEnabled()) return;
         install->setEnabled(false);
+        environmentHelp->hide();copyFailure->hide();
         cancel->setText("取消更新");
         progress->show();
         status->setText("正在下载并校验更新包…");
@@ -292,12 +324,37 @@ void Window::prepareAppUpdate(const update::Release &release, QDialog *dialog) {
                     status->setText("无法启动系统更新组件："+process->errorString());
                     install->setEnabled(true); updatePrepare_=nullptr; process->deleteLater();
                 });
-                connect(process,&QProcess::finished,dialog,[this,process,status,install,plan,release](int code,QProcess::ExitStatus exit) {
+                connect(process,&QProcess::finished,dialog,[this,process,dialog,status,install,plan,release](int code,QProcess::ExitStatus exit) {
                     updatePrepare_=nullptr; process->deleteLater();
                     if (code || exit!=QProcess::NormalExit) {
-                        const QString suggestion = release.incremental() ? "可改用完整包。" : "";
-                        status->setText("更新包准备失败，原程序未修改。"+suggestion+"请查看 "+QFileInfo(plan).absolutePath()+"/update.log");
-                        install->setEnabled(true); return;
+                        const auto job=QFileInfo(plan).absolutePath();
+                        QFile file(job+"/update.log");
+                        QString reason;
+                        if(file.open(QIODevice::ReadOnly)&&file.size()<=1024*1024){
+                            const auto rows=QString::fromUtf8(file.readAll()).split('\n');
+                            for(auto it=rows.crbegin();it!=rows.crend();++it){
+                                int at=it->indexOf(" FAILED: ");
+                                if(at>=0){reason=it->mid(at+9).trimmed().left(700);break;}
+                            }
+                        }
+                        if(reason.isEmpty())reason=QString("更新组件未完成校验（退出码 %1）").arg(code);
+                        const auto help=dialog->findChild<QPushButton*>("updateEnvironmentHelp");
+                        if(help&&release.environmentUpdate()){
+                            QFile env(job+"/stage/ENVIRONMENT.json");
+                            if(env.open(QIODevice::ReadOnly)&&env.size()<=16*1024*1024){
+                                const auto id=QJsonDocument::fromJson(env.readAll()).object()["environment_id"].toString();
+                                if(QRegularExpression("^win10-11-x64-[0-9a-f]{12}$").match(id).hasMatch()){
+                                    help->setProperty("environmentId",id);help->show();
+                                }
+                            }
+                        }
+                        const auto message="更新未应用，原程序未修改。\n"+reason;
+                        if(auto copy=dialog->findChild<QPushButton*>("copyUpdateFailure")){
+                            copy->setProperty("failure",message);copy->show();
+                        }
+                        if(auto spinner=dialog->findChild<QProgressBar*>("appUpdateProgress"))spinner->hide();
+                        log("更新包准备失败："+reason);
+                        status->setText(message);install->setEnabled(true);return;
                     }
                     pendingUpdatePlan_=plan;
                     status->setText("校验完成，正在保存配置并退出，稍后将自动重新打开…");

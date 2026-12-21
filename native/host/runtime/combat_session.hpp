@@ -1,7 +1,9 @@
 #pragma once
 #include "combat_vision.hpp"
+#include "axis_recorder.hpp"
 #include "session_abi.hpp"
 #include "team_store.hpp"
+#include "raid_roster.hpp"
 namespace okww::runtime {
 class CharacterDead final : public CombatEnded {
   public:
@@ -15,6 +17,7 @@ struct CombatOptions {
     double waitSeconds = 200;
     bool required = true, target = false, realmEntryAtHealPoint = false, useLiberation = true;
     double maximumSeconds = 1800;
+    bool confirmedSettlementHandoff = false;
     // A task may restore its own boss location after free healing. It must
     // throw on failure; returning still reports CharacterRevived, never a win.
     std::function<void()> recover;
@@ -55,6 +58,9 @@ class CombatSession final : public CombatHost {
     double lastLockAttemptAt_ = -1;
     double lastLockAttemptSeq_ = -1;
     double lockWindowStartAt_ = -1;
+    double fGraceUntil_ = -1;
+    bool forcedEndgameBattle_ = false;
+    double healthLostSince_ = -1;
     uint64_t checkedVersion_ = UINT64_MAX;
     double lastInterval_ = 0, lastDeathCheck_ = 0, lastBreakCheck_ = 0, lastHealthCheck_ = -1;
     double lastWorkshopObservation_ = -1;
@@ -74,6 +80,19 @@ class CombatSession final : public CombatHost {
     std::array<double, 3> downedAliveCooldownUntil_{{-1, -1, -1}};
     std::optional<bool> roundChallengeResult_;
     bool confirmDownedTeammateWithoutPopup();
+    raid::Roster raidRoster_;
+    bool raidRosterActive_ = false;
+    int raidLastTarget_ = -1, raidLastActor_ = -1;
+    double raidLastInputAt_ = -1.;
+    bool raidSlotUnavailable(int slot);
+    void raidNoteSwitch(int slot);
+    bool raidDeathDialog();
+    AxisRunRecorder axis_;
+    bool axisScope_ = false, axisStarted_ = false;
+    QHash<int, QString> axisSkills_;
+    bool traceCombat(const std::function<bool()> &run);
+    void beginAxis() noexcept;
+    void reportAxisRead(const rust::BattleObservation &sample, uint32_t request) noexcept;
     void recordSwitchInput(size_t mode);
     void recordSwitchConfirmation(size_t mode);
     void publishParty(const QString &codeState = "ready");
@@ -120,8 +139,26 @@ class CombatSession final : public CombatHost {
     bool runAutoCombat();
     bool active();
     bool combatOnce(const CombatOptions &options = {});
+    void armFGrace(double graceSeconds) {
+        fGraceUntil_ = graceSeconds > 0. ? now() + graceSeconds : -1.;
+        macroRearmAt = now();
+        pendingMacroReset_ = true;
+        if (axis_.active())
+            axis_.recordEvent("f_grace_start", now(), {{"grace", graceSeconds}});
+    }
+    void clearFGrace() { fGraceUntil_ = -1.; }
+    void setForcedEndgameBattle(bool enabled) { forcedEndgameBattle_ = enabled; }
+    void setRaidRosterActive(bool enabled) {
+        raidRosterActive_=enabled;
+        raidRoster_={};
+        raidLastTarget_=raidLastActor_=-1;
+        raidLastInputAt_=-1.;
+    }
     void recoverStartingPopup(bool realmEntryAtHealPoint = false);
     std::function<bool()> onCombatCheck, combatEndCondition;
+    // Optional dungeon UI handoff. Only the owning stage may supply new,
+    // explicit settlement evidence while the combat HUD is hidden.
+    std::function<bool()> raidSettlementDuringHudWait;
     double targetEnemyTimeout = 0.9;
     bool hasHealthBar() { return healthBar(); }
     bool hasEchoBossHealth() { return healthBar() || vision_.lowBossHealth() || vision_.shieldedBossHealth(); }

@@ -13,6 +13,9 @@ struct TaskState {
     enum class StaminaConfirmation { Ready, Pending, Confirmed };
     StaminaConfirmation staminaConfirmation = StaminaConfirmation::Ready;
     QString monthlyWindowHandled;
+    // Worker-thread only. Keep the origin across cancellation, before the
+    // next task receives the capture and input devices.
+    QString pendingRaidExit;
 };
 struct PartyHud {
     bool visible = false;
@@ -51,6 +54,10 @@ class TaskContext {
     uint64_t frameVersion = 0;
     i64 frameCapturedAt = 0;
     QString task;
+    QString axisTaskTraceId;
+    double axisTaskTraceBegan=0.;
+    // Supplied by TaskRunner; isolated checks leave these empty and do not write.
+    QString runtimeRootDir, runtimeDataDir;
     QString gameLanguage = "zh_CN";
     bool streamedCapture = false;
     bool browserCapture = false;

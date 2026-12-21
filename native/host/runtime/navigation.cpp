@@ -2,6 +2,8 @@
 #include "combat_vision.hpp"
 #include "workflow_abi.hpp"
 #include "book_rows.hpp"
+#include "raid_exit.hpp"
+#include "raid_revival_policy.hpp"
 #include <opencv2/imgproc.hpp>
 namespace okww::runtime {
 namespace {
@@ -40,6 +42,43 @@ bool matchMinimapIcon(TaskContext &context, const QString &name, double threshol
     return context.streamedCapture && context.streamedImage() &&
            bool(context.find(name, {.threshold = std::max(threshold, .72),
                                      .horizontal = .006, .vertical = .03, .filter = Filter::White}));
+}
+
+// Desktop and browser frames may render the white minimap icon slightly
+// offset from the card reference. Keep both the crop and template narrow;
+// this only supplies the icon witness, never the independent party witness.
+bool desktopWorldIconNearAnchor(TaskContext &c) {
+    const bool raidTask = c.task == "TowerTask" || c.task == "WastesTask" || c.task == "MatrixTask";
+    if (!raidTask || (!c.streamedCapture && !c.cloudGame()) || c.frame.empty())
+        return false;
+    const QString name = "world_earth_icon";
+    const QSize size(c.frame.cols, c.frame.rows);
+    const auto anchor = c.templates.box(name, size);
+    const auto pattern = c.templates.pattern(name, size);
+    if (pattern.empty() || anchor.isEmpty())
+        return false;
+    const int dx = std::max(3, qRound(size.width() * .007));
+    const int dy = std::max(3, qRound(size.height() * .012));
+    const auto region = anchor.adjusted(-dx, -dy, dx, dy).intersected(QRect(QPoint(), size));
+    if (region.isEmpty())
+        return false;
+    const auto search = filtered(c.frame(cv::Rect(region.x(), region.y(), region.width(), region.height())),
+                                 Filter::White);
+    if (search.type() != pattern.type())
+        return false;
+    for (const double scale : {1., 1.05, .95}) {
+        const cv::Size dim(qRound(pattern.cols * scale), qRound(pattern.rows * scale));
+        if (dim.width < 8 || dim.height < 8 || dim.width > search.cols || dim.height > search.rows)
+            continue;
+        cv::Mat candidate, scores;
+        cv::resize(pattern, candidate, dim, 0., 0., cv::INTER_NEAREST);
+        cv::matchTemplate(search, candidate, scores, cv::TM_CCOEFF_NORMED);
+        double confidence = 0.;
+        cv::minMaxLoc(scores, nullptr, &confidence);
+        if (confidence >= .73)
+            return true;
+    }
+    return false;
 }
 
 bool visibleWorldIconRightHalf(TaskContext &c) {
@@ -155,6 +194,7 @@ struct NavigationBridge {
     QVector<int> structure;
     std::function<void()> operation;
     std::function<bool()> condition;
+    std::function<RaidStartupScene()> startupScene;
     QJsonArray catalog;
     std::optional<Match> found, tab, best, item;
     std::optional<TextLine> label;
@@ -367,7 +407,7 @@ struct NavigationBridge {
                     break;
                 }
                 case rust::WorkflowOp::Condition: {
-                    out[0] = condition();
+                    out[0] = startupScene ? double(startupScene()) : double(condition());
                     break;
                 }
                 case rust::WorkflowOp::HasInfo: {
@@ -384,13 +424,14 @@ struct NavigationBridge {
                 case rust::WorkflowOp::RealmIcon: {
                     out[0] = matchMinimapIcon(c, "illusive_realm_exit", a[0]) ||
                              (c.streamedImage() && !matchMinimapIcon(c, "world_earth_icon", .55) &&
-                              bool(c.find("illusive_realm_exit",
+                              !desktopWorldIconNearAnchor(c) && bool(c.find("illusive_realm_exit",
                                           {.threshold = std::min(a[0], .60), .filter = Filter::White, .blurSigma = .55})));
                     break;
                 }
                 case rust::WorkflowOp::WorldIcon: {
                     // A performance overlay can cover the left side of the minimap icon.
                     out[0] = matchMinimapIcon(c, "world_earth_icon", a[0]) ||
+                             desktopWorldIconNearAnchor(c) ||
                              (c.streamedCapture && c.streamedImage() &&
                               !matchMinimapIcon(c, "illusive_realm_exit", .7) && visibleWorldIconRightHalf(c));
                     break;
@@ -424,6 +465,12 @@ struct NavigationBridge {
                     break;
                 }
                 case rust::WorkflowOp::Scroll: {
+                    if (a[0] == 0.) {
+                        c.input.swipe(QPointF(c.frame.cols * a[1], c.frame.rows * a[2]),
+                                      QPointF(c.frame.cols * a[1], c.frame.rows * a[3]), 280., 0.12);
+                        bookWheelPositioned = false;
+                        break;
+                    }
                     const QPointF point(c.frame.cols * a[1], c.frame.rows * a[2]);
                     const bool onBookList = a[1] == .53 && a[2] == .55;
                     c.input.scroll(int(a[0]), onBookList && bookWheelPositioned ? std::nullopt : std::optional(point));
@@ -431,6 +478,14 @@ struct NavigationBridge {
                     break;
                 }
                 case rust::WorkflowOp::FindConfirm: {
+                    // EnsureMain/OpenBook can fall into generic realm recovery.
+                    // Daily startup must never convert a right-hand generic
+                    // button into a confirmation, even if OCR misses the modal.
+                    if((c.task=="DailyTask"||c.task=="DailyTask2")&&
+                       (method==rust::WorkflowMethod::OpenBook||method==rust::WorkflowMethod::EnsureMain)){
+                        throw ExecutionFailure("每日任务：未核对返回大世界，已阻止通用确认按钮。",
+                                               raid::dailyRaidExitUnconfirmed);
+                    }
                     const auto names = a[0] != 0 ? QStringList{"confirm_btn_hcenter_vcenter",
                                                                "confirm_btn_highlight_hcenter_vcenter"}
                                                  : QStringList{"cancel_button_hcenter_vcenter",
@@ -454,6 +509,13 @@ struct NavigationBridge {
                     break;
                 }
                 case rust::WorkflowOp::ClickExitLeft: {
+                    if((c.task=="DailyTask"||c.task=="DailyTask2")&&
+                       (method==rust::WorkflowMethod::OpenBook||method==rust::WorkflowMethod::EnsureMain)){
+                        // The template finds a generic right button, then guesses
+                        // the left coordinate. Only the raid-specific path may exit.
+                        throw ExecutionFailure("每日任务：未确认副本退出按钮，已停止，未点击。",
+                                               raid::dailyRaidExitUnconfirmed);
+                    }
                     c.click(QPointF(found->box.x() - found->box.width(), found->center().y()), a[0]);
                     break;
                 }
@@ -909,7 +971,13 @@ void Navigation::exitRealm(double timeout) {
 }
 void Navigation::ensureMain(double timeout, bool back, bool allowBook) {
     NavigationBridge b{c_};
-    b.run(rust::WorkflowMethod::EnsureMain, {timeout, double(back), double(allowBook)});
+    const auto scene = allowBook ? MainScene::WorldOrGuide : MainScene::World;
+    b.run(rust::WorkflowMethod::EnsureMain, {timeout, double(back), double(scene)});
+}
+void Navigation::waitForRaidStartup(const std::function<RaidStartupScene()> &scene) {
+    NavigationBridge b{c_};
+    b.startupScene = scene;
+    b.run(rust::WorkflowMethod::EnsureMain, {30., 0., double(MainScene::RaidStartup)});
 }
 void Navigation::ensureBookPage(const QString &feature, const QString &label,
                                 const std::function<bool()> &confirmed,

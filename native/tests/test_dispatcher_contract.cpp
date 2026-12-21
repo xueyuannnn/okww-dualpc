@@ -47,12 +47,14 @@ class DispatcherContracts final : public QObject {
     void catalogue() {
         const auto callback = [](const QString &) { return true; };
         const auto actual = businessTasks(callback), expected = reference_businessTasks(callback);
-        QCOMPARE(actual.size(), expected.size() + 3);
-        QCOMPARE(actual[expected.size()].id, QString("GalGameTask"));
-        QCOMPARE(actual[expected.size() + 1].id, QString("RahaiBlocksTask"));
-        QCOMPARE(actual[expected.size() + 2].id, QString("CultivationTask"));
-        for (int i = expected.size(); i < actual.size(); ++i)
-            QVERIFY(!actual[i].trigger && bool(actual[i].step));
+        const QStringList additional{"GalGameTask", "RahaiBlocksTask", "CultivationTask",
+                                     "TowerTask", "WastesTask", "MatrixTask"};
+        QCOMPARE(actual.size(), expected.size() + additional.size());
+        for (int i=0; i<additional.size(); ++i) {
+            const auto &task = actual[expected.size()+i];
+            QCOMPARE(task.id, additional[i]);
+            QVERIFY(!task.trigger && bool(task.step));
+        }
         for (int i = 0; i < expected.size(); ++i) {
             QCOMPARE(actual[i].id, expected[i].id);
             QCOMPARE(actual[i].trigger, expected[i].trigger);

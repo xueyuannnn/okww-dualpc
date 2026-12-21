@@ -48,39 +48,59 @@ QWidget *Window::schedulePage() {
     layout->setContentsMargins(16, 16, 16, 16);
     layout->setSpacing(12);
     auto bar = new QHBoxLayout;
+    auto heading = new QVBoxLayout;
+    auto title = new QLabel("定时任务"); title->setObjectName("pageTitle");
+    auto subtitle = new QLabel("管理当前配置的自动运行计划"); subtitle->setObjectName("caption");
+    heading->addWidget(title); heading->addWidget(subtitle);
+    bar->addLayout(heading, 1);
     auto refresh = new QPushButton("刷新");
     classic::setFluentIcon(refresh, "Sync");
     bar->addWidget(refresh);
     connect(refresh, &QPushButton::clicked, this, &Window::refreshScheduleTable);
     auto create = new QPushButton("创建任务");
     create->setObjectName("scheduleCreate");
+    create->setProperty("primary", true);
     classic::setFluentIcon(create, "Add");
     bar->addWidget(create);
     connect(create, &QPushButton::clicked, this, [this] {
         editSchedules();
     });
-    bar->addStretch();
     layout->addLayout(bar);
-    auto title = new QLabel("当前软件的计划任务");
-    layout->addWidget(title);
+    auto content = new QHBoxLayout;
+    auto listCard = new QFrame; listCard->setObjectName("classicCard");
+    auto listLayout = new QVBoxLayout(listCard);
+    listLayout->setContentsMargins(16, 16, 16, 16);
+    auto listHeader = new QHBoxLayout;
+    auto listTitle = new QLabel("计划列表"); listTitle->setObjectName("detailTitle");
+    auto count = new QLabel("正在读取…"); count->setObjectName("scheduleCount"); count->setProperty("caption", true);
+    listHeader->addWidget(listTitle); listHeader->addStretch(); listHeader->addWidget(count);
+    listLayout->addLayout(listHeader);
     scheduleTable_ = new QTableWidget;
     scheduleTable_->setObjectName("scheduleTable");
     scheduleTable_->setColumnCount(6);
-    scheduleTable_->setHorizontalHeaderLabels({"任务名称", "状态", "触发方式", "下次运行", "启用", "操作"});
+    scheduleTable_->setHorizontalHeaderLabels({"任务名称", "状态", "触发方式", "预计下次运行", "启用", "操作"});
     scheduleTable_->horizontalHeader()->setSectionResizeMode(0, QHeaderView::Stretch);
     for (int col = 1; col < 6; ++col)
         scheduleTable_->horizontalHeader()->setSectionResizeMode(col, QHeaderView::ResizeToContents);
     scheduleTable_->verticalHeader()->setVisible(false);
     scheduleTable_->setEditTriggers(QAbstractItemView::NoEditTriggers);
     scheduleTable_->setSelectionBehavior(QAbstractItemView::SelectRows);
-    scheduleTable_->setMinimumHeight(110);
-    layout->addWidget(scheduleTable_);
-    auto note = new QLabel("仅管理当前个人配置的计划。需保持 Windows "
-                           "已登录、游戏已打开、双机设备可用。计划不会抢占正在执行的任务。");
+    scheduleTable_->setMinimumHeight(220);
+    listLayout->addWidget(scheduleTable_, 1);
+    auto empty = new QLabel("当前没有定时任务\n点击右上角“创建任务”添加计划");
+    empty->setObjectName("scheduleEmpty"); empty->setAlignment(Qt::AlignCenter); empty->setWordWrap(true);
+    empty->setMinimumHeight(220); listLayout->addWidget(empty, 1);
+    content->addWidget(listCard, 1);
+    auto infoCard = new QFrame; infoCard->setObjectName("classicCard");
+    infoCard->setMinimumWidth(230); infoCard->setMaximumWidth(300);
+    auto infoLayout = new QVBoxLayout(infoCard);
+    auto infoTitle = new QLabel("运行说明"); infoTitle->setObjectName("detailTitle"); infoLayout->addWidget(infoTitle);
+    auto note = new QLabel("仅管理当前个人配置的计划。\n\n运行时需保持 Windows 已登录、游戏已打开，且双机设备可用。\n\n计划不会抢占正在执行的任务。\n\n下次运行时间为软件根据计划规则计算的预计值。");
     note->setObjectName("caption");
     note->setWordWrap(true);
-    layout->addWidget(note);
-    layout->addStretch();
+    infoLayout->addWidget(note); infoLayout->addStretch();
+    content->addWidget(infoCard);
+    layout->addLayout(content, 1);
     refreshScheduleTable();
     return page;
 }
@@ -90,6 +110,11 @@ void Window::refreshScheduleTable() {
     try {
         runtime::Scheduler scheduler(QCoreApplication::applicationFilePath(), root_, data_);
         const auto plans = scheduler.list();
+        auto count = scheduleTable_->parentWidget()->findChild<QLabel *>("scheduleCount");
+        auto empty = scheduleTable_->parentWidget()->findChild<QLabel *>("scheduleEmpty");
+        if(count) count->setText(QString("%1 项计划").arg(plans.size()));
+        if(empty) { empty->setText("当前没有定时任务\n点击右上角“创建任务”添加计划"); empty->setVisible(plans.isEmpty()); }
+        scheduleTable_->setVisible(!plans.isEmpty());
         scheduleTable_->setRowCount(plans.size());
         const QHash<QString, QString> kinds{{"Daily", "每天"},      {"Weekly", "每周"},
                                             {"Monthly", "每月"},    {"Once", "仅一次"},
@@ -142,8 +167,12 @@ void Window::refreshScheduleTable() {
             scheduleTable_->setCellWidget(i, 5, actions);
             scheduleTable_->setRowHeight(i, 44);
         }
-        scheduleTable_->setFixedHeight(std::clamp(42 + int(plans.size()) * 44, 110, 360));
     } catch (const std::exception &e) {
+        if(auto count=scheduleTable_->parentWidget()->findChild<QLabel *>("scheduleCount")) count->setText("读取失败");
+        if(auto empty=scheduleTable_->parentWidget()->findChild<QLabel *>("scheduleEmpty")) {
+            empty->setText("无法读取定时计划\n"+errorText(e)); empty->show();
+        }
+        scheduleTable_->hide();
         log(errorText(e));
     }
 }

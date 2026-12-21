@@ -33,6 +33,10 @@ struct BackendCaptureFixture {
         std::lock_guard lock(backend.mutex_);
         backend.capture_->stop();
     }
+    void setCaptureRecovery(QString reason) {
+        std::lock_guard lock(backend.mutex_);
+        backend.capture_->desktopRecovery(std::move(reason));
+    }
     void expireRecovery() {
         std::lock_guard lock(backend.mutex_);
         backend.captureRecoveryBegan_ = nowNs() - Backend::captureRecoveryTimeoutNs;

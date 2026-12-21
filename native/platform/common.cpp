@@ -30,7 +30,7 @@ namespace {
                                       "请选择 KMBox Net 或 SendInput",
                                       "请在高级设置中选择 SendInput 目标窗口，或切回当前前台窗口",
                                       "盒子超时、倍率或桌面尺寸无效",
-                                      "定位后等待需要为 0.11 至 1 秒，界面点击按住需要为 0.1 至 0.5 秒",
+                                      "定位后等待需要为 0.05 to 2 seconds, and click hold from 0.02 to 1 second 秒",
                                       "请填写盒子的 IPv4 地址、端口和 8 位 UUID"};
     fail(QString::fromUtf8(errors[code - 3]));
 }

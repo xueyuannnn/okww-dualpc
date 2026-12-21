@@ -656,6 +656,12 @@ struct SessionRunner {
     }
 
     bool combatActive() const {
+        const bool forcedEndgame = flag(SessionOp::ForcedEndgameBattle);
+        if (forcedEndgame && flag(SessionOp::HasEndCondition) && flag(SessionOp::EndCondition)) {
+            action(SessionOp::ReleaseInput);
+            action(SessionOp::ResetCombat);
+            return false;
+        }
         if (getBool(Bool::InLiberation)) return true;
         const bool echoFarm = flag(SessionOp::EchoFinishAssist);
         const bool local = flag(SessionOp::LocalDesktopGame);
@@ -687,6 +693,13 @@ struct SessionRunner {
                 action(SessionOp::ResetCombat);
                 return false;
             }
+            if (forcedEndgame) {
+                // Lock-on remains a best-effort action; its failure must not
+                // turn the explicitly armed F-start challenge into a win/exit.
+                (void)flag(SessionOp::TargetEnemy);
+                action(SessionOp::SetCheckedVersionFrame);
+                return true;
+            }
             const auto [locked, health, evidence] = battleEvidence(true);
             const bool inCombat = combatObserve(evidence);
             if (locked || health) {
@@ -716,10 +729,10 @@ struct SessionRunner {
         const bool autoTarget =
             !flag(SessionOp::AutoTask) || flag(SessionOp::AutoTargetSetting);
         const bool boss = flag(SessionOp::BossFeatures);
-        if (!target && !(autoTarget && (flag(SessionOp::SessionHealthBar) || boss))) {
+        if (!forcedEndgame && !target && !(autoTarget && (flag(SessionOp::SessionHealthBar) || boss))) {
             return false;
         }
-        if (!target && !flag(SessionOp::TargetEnemy)) return false;
+        if (!forcedEndgame && !target && !flag(SessionOp::TargetEnemy)) return false;
         if (echoFarm || local) action(SessionOp::SetLastHealthSeen, {now()});
         setBool(Bool::HasLevitator, flag(SessionOp::LevitatorFeature));
         if (flag(SessionOp::PythonMacro)) action(SessionOp::MacroReset);
@@ -1147,12 +1160,18 @@ struct SessionRunner {
         }
     }
 
-    bool combatOnceBody(const double *args) const {
+    bool combatOnceBody(const double *args, bool confirmedSettlementHandoff) const {
         if (flag(SessionOp::DeathDialog)) fail(5.);
         const double until = now() + args[0];
         bool found = false;
         for (;;) {
             action(SessionOp::Watchdog);
+            if (flag(SessionOp::ForcedEndgameBattle) && flag(SessionOp::HasEndCondition) &&
+                flag(SessionOp::EndCondition)) {
+                action(SessionOp::ReleaseInput);
+                action(SessionOp::ResetCombat);
+                return false;
+            }
             if (flag(SessionOp::CombatActive)) {
                 found = true;
                 break;
@@ -1177,6 +1196,15 @@ struct SessionRunner {
                 ? std::clamp(int32_t(call(SessionOp::RecoveryRetryLimit)), 1, 10)
                 : 0;
         roundLoop(retryLimit);
+        // Only a stage-owned, verified result lets normal Tower recognition
+        // hand control back before the world-combat healer/HUD cleanup.
+        if ((confirmedSettlementHandoff || flag(SessionOp::ForcedEndgameBattle)) &&
+            flag(SessionOp::HasEndCondition) && flag(SessionOp::EndCondition)) {
+            action(SessionOp::ReleaseInput);
+            setTime(Time::Deadline, 0.);
+            action(SessionOp::ResetCombat);
+            return true;
+        }
         if (flag(SessionOp::DeathDialog)) fail(5.);
         if (flag(SessionOp::EchoFinishAssist)) (void)call(SessionOp::ChallengeResult);
         action(SessionOp::ReleaseInput);
@@ -1201,7 +1229,7 @@ struct SessionRunner {
         action(SessionOp::ResetCombat);
     }
 
-    bool combatOnce(const double *args) const {
+    bool combatOnce(const double *args, bool confirmedSettlementHandoff) const {
         if (!std::isfinite(args[0]) || args[0] < 0. || !std::isfinite(args[5]) ||
             args[5] <= 0. || args[5] > 7200.) {
             fail(20.);
@@ -1212,7 +1240,7 @@ struct SessionRunner {
                 setBool(Bool::UseLiberation, args[4] != 0.);
                 setTime(Time::LastDeathCheck, -1.);
                 try {
-                    return combatOnceBody(args);
+                    return combatOnceBody(args, confirmedSettlementHandoff);
                 } catch (const HostError &) {
                     const int32_t kind = int32_t(call(SessionOp::ExceptionKind));
                     action(SessionOp::ClearException);
@@ -1437,7 +1465,8 @@ struct SessionRunner {
         default:
             throw HostError{kInvalidAction};
         }
-        if (count != expectedCount) throw HostError{kInvalidAction};
+        const bool extendedCombatOnce = SessionMethod(method)==SessionMethod::CombatOnce && count==7;
+        if (count != expectedCount && !extendedCombatOnce) throw HostError{kInvalidAction};
 
         switch (SessionMethod(method)) {
         case SessionMethod::Initialize:
@@ -1524,7 +1553,7 @@ struct SessionRunner {
         case SessionMethod::CloseRevivalDialog:
             return double(closeRevivalDialog() ? 1 : 0);
         case SessionMethod::CombatOnce:
-            return double(combatOnce(args) ? 1 : 0);
+            return double(combatOnce(args, extendedCombatOnce && args[6]==1.) ? 1 : 0);
         case SessionMethod::RecoverDead:
             recoverDead(args[0] != 0.);
             return 0.;

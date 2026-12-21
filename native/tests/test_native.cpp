@@ -596,7 +596,8 @@ class NativeTests : public QObject {
         config.validateBox();
         QCOMPARE(config.n("capture.output_width"), 1600);
         QVERIFY(!config.get("capture.crop").isArray());
-        QCOMPARE(config.d("kmbox.ui_click_hold"), .12);
+        QCOMPARE(config.d("kmbox.position_settle"), .05);
+        QCOMPARE(config.d("kmbox.ui_click_hold"), .06);
         Controller controller(config);
         controller.connect();
         QCOMPARE(controller.state()["protocol"].toString(), QString("postmessage"));
@@ -612,6 +613,7 @@ class NativeTests : public QObject {
         QVERIFY(config.get("capture.crop").isArray());
         QCOMPARE(config.n("capture.output_width"), 1920);
         QCOMPARE(config.s("kmbox.protocol"), QString("kmbox_net"));
+        QCOMPARE(config.d("kmbox.ui_click_hold"), .45);
     }
 #endif
     void previewOwnsConvertedPixelsAfterCaptureBufferIsReused() {

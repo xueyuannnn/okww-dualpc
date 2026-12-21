@@ -1,4 +1,5 @@
 #include "task_registry.hpp"
+#include "endgame.hpp"
 #include "multi_account.hpp"
 #include "instance_flow.hpp"
 #include "task_registry_abi.hpp"
@@ -11,7 +12,7 @@ QVector<TaskDefinition> businessTasks(const std::function<bool(const QString &)>
                             "TacetTask2",      "ForgeryTask",          "ForgeryTask2",      "SimulationTask",
                             "SimulationTask2", "MergeEchoTask",        "EnhanceEchoTask",   "ChangeEchoTask",
                             "GardenTask",      "MultiAccountDailyTask", "GalGameTask", "RahaiBlocksTask",
-                            "CultivationTask"};
+                            "CultivationTask", "TowerTask", "WastesTask", "MatrixTask"};
     QString current;
     QVector<TaskDefinition> result;
     rust::workflowRun(
@@ -34,6 +35,9 @@ QVector<TaskDefinition> businessTasks(const std::function<bool(const QString &)>
             }
         });
     return result;
+}
+void TaskRunner::prepareGameStartup() {
+    prepareGameTaskStartup(c_,combat_);
 }
 bool TaskRunner::dispatch(const QString &id) {
     const std::array args{double(businessTaskKind(id))};
@@ -131,6 +135,10 @@ bool TaskRunner::dispatch(const QString &id) {
             case rust::WorkflowOp::DispatchPythonActivity: {
                 if (id == "CultivationTask") {
                     runCultivationActivity(c_, combat_, detector_, root_, data_);
+                    break;
+                }
+                if (id == "TowerTask" || id == "WastesTask" || id == "MatrixTask") {
+                    runEndgameTask(c_, combat_, id);
                     break;
                 }
                 ScriptRuntime activity(c_, root_, data_, true);

@@ -585,7 +585,7 @@ void Client::runUpdate(int method, UpdateCall call) {
                 out[0] = double(call.release->size);
                 break;
             case rust::WorkflowOp::UpdateClientEmitUnavailable:
-                emit failed("此版本未提供可用的完整包和校验文件，请前往 GitHub 下载。");
+                emit failed("此版本没有可用的安装包或校验文件，请查看 GitHub 发布页。");
                 break;
             case rust::WorkflowOp::UpdateClientAssignRelease:
                 selected_ = *call.release;

@@ -617,6 +617,146 @@ class BookNavigationTests final : public QObject {
         }
         QVERIFY(observed);
     }
+    void adaptiveBookScrollRecoversFromOversizedWheel_data() {
+        QTest::addColumn<double>("rowsPerWheelStep");
+        QTest::addColumn<int>("serial");
+        QTest::addColumn<int>("expectedMinResets");
+        QTest::addColumn<bool>("expectDragFallback");
+        QTest::newRow("three-row-step-single-overlap") << 1.5 << 21 << 1 << false;
+        QTest::newRow("oversized-wheel-downshifts-to-minus-one") << 2.5 << 21 << 2 << false;
+        QTest::newRow("extreme-cloud-wheel-falls-back-to-drag") << 6.0 << 21 << 3 << true;
+        QTest::newRow("extreme-cloud-wheel-middle-row-8") << 6.0 << 8 << 3 << true;
+    }
+    void adaptiveBookScrollRecoversFromOversizedWheel() {
+        QFETCH(double, rowsPerWheelStep);
+        QFETCH(int, serial);
+        QFETCH(int, expectedMinResets);
+        QFETCH(bool, expectDragFallback);
+        const int height = 1080;
+        const QSize size(1920, height);
+        const QString root = OKWW_SOURCE_ROOT;
+        QTemporaryDir data;
+        Templates templates(root + "/assets/coco_annotations.json");
+        Profile profile(data.path(), root + "/native/resources/catalog.json");
+        BookClock clock;
+        ExecutionGate gate;
+        Execution execution(gate, gate.start(), clock);
+        const int total = 23;
+        const double maxOffset = height * ((total - 5) * 0.142 + 0.08);
+        double offset = height * 0.8;
+        int selected = 0, resets = 0, drags = 0;
+        bool leftHeld = false;
+        QPoint mouse, dragStart;
+        const auto rowY = [&](int index) {
+            return height * (0.247 + index * 0.142) - offset;
+        };
+        auto config = Config::defaults();
+        config.set("capture.output_width", size.width());
+        config.set("capture.output_height", height);
+        config.set("kmbox.desktop_width", size.width());
+        config.set("kmbox.desktop_height", height);
+        Input input(config, size, true, [&](QJsonObject q) {
+            if (q["op"] == "absolute") {
+                const QPoint next(q["x"].toInt(), q["y"].toInt());
+                if (leftHeld) {
+                    const int dy = mouse.y() - next.y();
+                    offset = std::clamp(offset + double(dy), 0., maxOffset);
+                }
+                mouse = next;
+            }
+            if (q["op"] == "wheel") {
+                if (mouse.x() < size.width() * .46 || mouse.x() > size.width() * .61)
+                    return QJsonObject{};
+                const int steps = q["steps"].toInt();
+                if (steps > 50) {
+                    ++resets;
+                    offset = 0.;
+                } else {
+                    offset = std::clamp(offset - steps * rowsPerWheelStep * height * 0.142, 0., maxOffset);
+                }
+            }
+            if (q["op"] == "button") {
+                if (q["down"].toBool()) {
+                    leftHeld = true;
+                    dragStart = mouse;
+                } else {
+                    if (leftHeld && std::abs(mouse.y() - dragStart.y()) > 40)
+                        ++drags;
+                    leftHeld = false;
+                    if (mouse.x() > size.width() * .84) {
+                        for (int i = 0; i < total; ++i)
+                            if (std::abs(mouse.y() - rowY(i)) < height * .025)
+                                selected = i + 1;
+                    }
+                }
+            }
+            return QJsonObject{};
+        }, execution);
+        const auto render = [&] {
+            cv::Mat frame(height, size.width(), CV_8UC3, cv::Scalar(35, 43, 52));
+            const auto paint = [&](const QString &name, QPoint pos) {
+                auto pattern = templates.pattern(name, size);
+                pattern.copyTo(frame(cv::Rect(pos.x(), pos.y(), pattern.cols, pattern.rows)));
+            };
+            if (selected) {
+                paint("team_start_challenge", templates.box("team_start_challenge", size).topLeft());
+                return frame;
+            }
+            paint("gray_book_boss", templates.box("gray_book_boss", size).topLeft());
+            const double thumbY = offset <= 1. ? .195 : offset >= maxOffset - 1. ? .817 : .45;
+            cv::rectangle(frame, cv::Rect(qRound(size.width() * .972), qRound(height * thumbY),
+                std::max(2, qRound(size.width() * .004)), qRound(height * .06)), cv::Scalar(240, 240, 240), -1);
+            const auto button = templates.pattern("boss_proceed", size);
+            for (int i = 0; i < total; ++i) {
+                const int y = qRound(rowY(i));
+                if (y < height * .215 || y > height * .865) continue;
+                cv::rectangle(frame, {qRound(size.width() * .823), y - qRound(height * .035),
+                    qRound(size.width() * .021), qRound(height * .070)}, cv::Scalar(215, 215, 215), -1);
+                cv::RNG random(i + 307);
+                for (int k = 0; k < 16; ++k)
+                    cv::rectangle(frame,
+                        cv::Rect(qRound(size.width() * (.42 + (k % 8) * .008)), y - qRound(height * (.09 - (k / 8) * .02)),
+                                 std::max(2, height / 95), std::max(2, height / 95)),
+                        cv::Scalar(random.uniform(40, 250), random.uniform(40, 250), random.uniform(40, 250)), -1);
+                paint("boss_proceed", {qRound(size.width() * .935 - button.cols / 2.), y - button.rows / 2});
+            }
+            return frame;
+        };
+        const QStringList bossNames{
+            "天傀劫煞", "万囤牢朽躯", "梦魔亚当重锤", "无铭探索者", "海维夏",
+            "芬莱克", "荣耀狮像", "叹息古龙", "罗蕾莱", "异构武装",
+            "无归的谬误", "无冠者", "朔雷之鳞", "云闪之鳞", "燎照之骑",
+            "鸣钟之龟", "冰原巨像", "荒野守卫", "飞廉之猩", "哀声鸷",
+            "无常凶鹭", "辉萤军势", "聚械机偶"
+        };
+        QJsonObject failure;
+        TaskContext context(execution, input, templates, profile, render, [&](const auto &, QRect, double) {
+            QVector<TextLine> text;
+            if (selected) return text;
+            for (int i = 0; i < total; ++i) {
+                const auto y = rowY(i);
+                if (y < height * .215 || y > height * .865) continue;
+                text.append({bossNames.at(i),
+                             {qRound(size.width() * .47), qRound(y - height * .030),
+                              qRound(size.width() * .10), std::max(4, height / 60)}, .98});
+            }
+            return text;
+        });
+        context.task = "FarmEchoTask2";
+        context.browserCapture = true;
+        context.diagnostic = [&](QString, QJsonObject info) { failure = info; };
+        context.refresh();
+        Navigation navigation(context);
+        try {
+            QVERIFY(navigation.selectBookEntry(serial, total));
+        } catch (const std::exception &e) {
+            QFAIL(qPrintable(QString::fromUtf8(e.what()) + " " +
+                             QString::fromUtf8(QJsonDocument(failure).toJson(QJsonDocument::Compact))));
+        }
+        QCOMPARE(selected, serial);
+        QVERIFY(resets >= expectedMinResets);
+        QCOMPARE(drags > 0, expectDragFallback);
+    }
 };
 QTEST_GUILESS_MAIN(BookNavigationTests)
 #include "test_book_navigation.moc"

@@ -118,6 +118,9 @@ bool CombatSession::rustAccess(rust::SessionOp op, const double *a, double *out,
     case O::CombatState:
         out[0] = double(combatState_);
         return true;
+    case O::ForcedEndgameBattle:
+        out[0] = forcedEndgameBattle_;
+        return true;
     case O::CombatMaxUncertain: {
         // One tolerance window per capture mode (the same idea as per-mode colour
         // tolerances): the Rust state machine owns a single timer and consumes this
@@ -226,7 +229,11 @@ bool CombatSession::rustAccess(rust::SessionOp op, const double *a, double *out,
         out[0] = context_.profile.value("Task Recovery", "Recovery Retry Limit", 3).toInt();
         return true;
     case O::WaitTeamOrDeath:
-        out[0] = context_.wait([&] { return rustRun(rust::SessionMethod::TeamOrDeath) != 0; }, a[0]);
+        out[0] = context_.wait([&] {
+            if(raidSettlementDuringHudWait&&raidSettlementDuringHudWait())
+                throw CombatEnded("已核对矩阵结算，不再等待战斗队伍栏");
+            return rustRun(rust::SessionMethod::TeamOrDeath) != 0;
+        }, a[0]);
         return true;
     case O::LogRetry:
         log(QString("继续当前战斗 %1/%2").arg(int(a[0])).arg(int(a[1])));
@@ -245,6 +252,8 @@ bool CombatSession::rustAccess(rust::SessionOp op, const double *a, double *out,
         double checkedAt = -1;
         out[0] = context_.wait(
             [&] {
+                if(raidSettlementDuringHudWait&&raidSettlementDuringHudWait())
+                    throw CombatEnded("已核对矩阵结算，不再等待战斗队伍栏");
                 return rustRun(rust::SessionMethod::RestoreCondition, {},
                                [&](rust::SessionOp action, const double *args, double *value,
                                    const std::exception_ptr &) {
@@ -292,6 +301,7 @@ bool CombatSession::rustAccess(rust::SessionOp op, const double *a, double *out,
         return true;
     case O::ResetCombat:
         combatOutConfirmed_ = 0;
+        fGraceUntil_ = -1.;
         resetCombat();
         return true;
     case O::LoadParty:
@@ -331,6 +341,8 @@ bool CombatSession::rustAccess(rust::SessionOp op, const double *a, double *out,
         party_.at(size_t(a[0]))->resetState();
         return true;
     case O::LogException:
+        if (axis_.active() && rust::sessionException(error) == 3)
+            axis_.recordEvent("interrupt", now(), {{"reason", "战斗执行被中断，详见本局日志"}});
         try {
             std::rethrow_exception(error);
         } catch (const std::exception &e) {
@@ -338,6 +350,38 @@ bool CombatSession::rustAccess(rust::SessionOp op, const double *a, double *out,
         }
         return true;
     case O::TargetEnemy:
+        if (fGraceUntil_ > 0.) {
+            if (targetLocked()) {
+                fGraceUntil_ = -1.;
+                if (axis_.active())
+                    axis_.recordEvent("f_grace_end", now(), {{"locked", true}});
+                out[0] = true;
+                return true;
+            }
+            if (now() <= fGraceUntil_) {
+                if (lastLockAttemptAt_ < 0. || now() - lastLockAttemptAt_ >= .3) {
+                    click("middle", .01);
+                    lastLockAttemptAt_ = now();
+                }
+                out[0] = true;
+                return true;
+            }
+            fGraceUntil_ = -1.;
+            if (axis_.active())
+                axis_.recordEvent("f_grace_end", now(), {{"locked", false}});
+        }
+        if (engaged_ && !forcedEndgameBattle_) {
+            if (healthBar()) {
+                healthLostSince_ = -1.;
+            } else {
+                if (healthLostSince_ < 0.)
+                    healthLostSince_ = now();
+                if (now() - healthLostSince_ >= 1.2) {
+                    out[0] = false;
+                    return true;
+                }
+            }
+        }
         out[0] = targetEnemy();
         return true;
     case O::SelectedPython:
@@ -401,6 +445,16 @@ bool CombatSession::rustAccess(rust::SessionOp op, const double *a, double *out,
         return true;
     case O::ReadHud: {
         const auto hud = vision_.party();
+        if (axis_.active() && engaged_) {
+            rust::BattleObservation sample;
+            sample.sequence = context_.frameVersion;
+            sample.valid = sample.sequence != 0;
+            sample.captureSessionId = captureSessionId_;
+            sample.partySize = uint8_t(hud.size);
+            sample.current = hud.current;
+            sample.hud = hud.visible ? rust::BattleSignal::Present : rust::BattleSignal::Absent;
+            reportAxisRead(sample, rust::ReadBattleHud);
+        }
         out[0] = hud.visible;
         out[1] = hud.size;
         out[2] = hud.current;
@@ -420,6 +474,7 @@ bool CombatSession::rustAccess(rust::SessionOp op, const double *a, double *out,
         party_.at(size_t(a[0]))->state.current = a[1] != 0;
         return true;
     case O::SetActorPerform:
+        if (axis_.active()) axis_.beginSegment(a[0], actor->state.index + 1);
         actor->state.lastPerform = a[0];
         return true;
     case O::MacroPerform:
@@ -470,9 +525,14 @@ bool CombatSession::rustAccess(rust::SessionOp op, const double *a, double *out,
         out[0] = int(member->state.role);
         return true;
     }
-    case O::TapMember:
-        tap(QString::number(party_.at(size_t(a[0]))->state.index + 1));
+    case O::TapMember: {
+        const int slot=party_.at(size_t(a[0]))->state.index;
+        if(!raidSlotUnavailable(slot)) {
+            raidNoteSwitch(slot);
+            tap(QString::number(slot + 1));
+        }
         return true;
+    }
     case O::CurrentExists:
         actor = current();
         out[0] = actor != nullptr;
@@ -561,7 +621,8 @@ bool CombatSession::rustAccess(rust::SessionOp op, const double *a, double *out,
         out[0] = systemRunDialogConfirmed(context_.text(0, .7, .35, 1, .65));
         return true;
     case O::DeathDialog:
-        out[0] = vision_.deathDialog() || confirmDownedTeammateWithoutPopup();
+        out[0] = raidRosterActive_ ? raidDeathDialog() :
+            (vision_.deathDialog() || confirmDownedTeammateWithoutPopup());
         return true;
     case O::HudVisible: {
         const auto hud = vision_.party();
@@ -582,8 +643,12 @@ bool CombatSession::rustAccess(rust::SessionOp op, const double *a, double *out,
         if (result && combatScope_ && echoFinishAssist())
             roundChallengeResult_ = result;
         // A recognized challenge result screen is authoritative: the fight is over.
-        if (result)
+        if (result) {
             combatOutConfirmed_ = 1;
+            if (axis_.active())
+                axis_.recordEvent("challenge_result", now(), {{"success", *result},
+                    {"frame", QString::number(context_.frameVersion)}});
+        }
         out[0] = result ? (*result ? 2 : 1) : 0;
         return true;
     }

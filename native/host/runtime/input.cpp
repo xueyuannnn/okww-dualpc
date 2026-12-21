@@ -4,6 +4,15 @@
 #include "workflow_abi.hpp"
 #include <QScopedValueRollback>
 namespace okww::runtime {
+QJsonObject Input::deliver(const QJsonObject &command) {
+    auto reply = transport_(command);
+    if (combatObserver_ && (!reply.contains("ok") || reply["ok"].toBool())) {
+        // Telemetry must never turn a delivered command into a failed/retried
+        // one. Unknown fields are not copied out of the transport envelope.
+        try { combatObserver_(command); } catch (...) {}
+    }
+    return reply;
+}
 int Input::keyCode(QString key) {
     key = key.toLower();
     const auto bytes = key.toUtf8();
@@ -65,7 +74,7 @@ std::array<double, 3> Input::rustInput(int method, std::initializer_list<double>
                 break;
             }
             case rust::WorkflowOp::InputTransportCommand:
-                result = transport_(request.command);
+                result = deliver(request.command);
                 break;
             case rust::WorkflowOp::InputTransmitNested:
                 result = transmit(request.command);
@@ -162,7 +171,7 @@ std::array<double, 3> Input::rustInput(int method, std::initializer_list<double>
                 send({{"op", "key"}, {"code", int(a[0])}, {"down", bool(a[1])}});
                 break;
             case rust::WorkflowOp::InputTransportKey:
-                transport_({{"op", "key"}, {"code", int(a[0])}, {"down", bool(a[1])}});
+                deliver({{"op", "key"}, {"code", int(a[0])}, {"down", bool(a[1])}});
                 break;
             case rust::WorkflowOp::InputKeyDownNested:
                 keyDown(request.key);
@@ -180,7 +189,7 @@ std::array<double, 3> Input::rustInput(int method, std::initializer_list<double>
                 send({{"op", "button"}, {"name", request.key}, {"down", bool(a[0])}});
                 break;
             case rust::WorkflowOp::InputTransportButton:
-                transport_({{"op", "button"}, {"name", request.key}, {"down", bool(a[0])}});
+                deliver({{"op", "button"}, {"name", request.key}, {"down", bool(a[0])}});
                 break;
             case rust::WorkflowOp::InputButtonValid:
                 out[0] = QStringList{"left", "right", "middle"}.contains(request.key);
@@ -351,6 +360,7 @@ void Input::counts(int x, int y, bool precise) {
 void Input::settlePosition() { rustInput(int(rust::WorkflowMethod::InputSettle), {}, {}); }
 void Input::relative(double x, double y) { rustInput(int(rust::WorkflowMethod::InputRelative), {x, y}, {}); }
 void Input::text(const QString &value) {
+    QScopedValueRollback noText(combatObserver_, TransportObserver{});
     RustRequest r;
     r.text = value;
     rustInput(int(rust::WorkflowMethod::InputText), {}, std::move(r));
@@ -416,7 +426,7 @@ void Input::key(QString value, double seconds) {
 }
 void Input::release() noexcept {
     try {
-        transport_({{"op", "release"}});
+        deliver({{"op", "release"}});
     } catch (...) {
     }
     keys_.clear();

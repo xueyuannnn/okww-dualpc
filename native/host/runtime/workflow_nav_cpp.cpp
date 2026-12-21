@@ -1,4 +1,5 @@
 #include "workflow_cpp_common.hpp"
+#include "navigation_startup.hpp"
 #include <algorithm>
 #include <cmath>
 #include <optional>
@@ -106,8 +107,10 @@ void exitRealm(const WorkflowRunner &r, double timeout) {
     r.action(WorkflowOp::Sleep, {0.5});
 }
 
-void ensureMain(const WorkflowRunner &r, double timeout, bool back, bool allowBook) {
-    if (allowBook && r.flag(WorkflowOp::BookVisible)) {
+void ensureMain(const WorkflowRunner &r, double timeout, bool back, runtime::MainScene scene) {
+    using runtime::MainScene;
+    using runtime::RaidStartupScene;
+    if (scene == MainScene::WorldOrGuide && r.flag(WorkflowOp::BookVisible)) {
         r.action(WorkflowOp::SetLoggedIn, {1.});
         return;
     }
@@ -115,9 +118,17 @@ void ensureMain(const WorkflowRunner &r, double timeout, bool back, bool allowBo
         const double duration = r.flag(WorkflowOp::LoggedIn) ? timeout : 600.;
         if (!r.observe(
                 [&] {
+                    if (scene == MainScene::RaidStartup) {
+                        const auto startup = RaidStartupScene(int(r.scalar(WorkflowOp::Condition)));
+                        if (startup == RaidStartupScene::WaitForCapture) return false;
+                        if (startup == RaidStartupScene::Ready) {
+                            r.action(WorkflowOp::SetLoggedIn, {1.});
+                            return true;
+                        }
+                    }
                     if (r.flag(WorkflowOp::InTeam)) {
                         r.action(WorkflowOp::SetLoggedIn, {1.});
-                        if (inRealm(r)) exitRealm(r, 120.);
+                        if (scene != MainScene::RaidStartup && inRealm(r)) exitRealm(r, 120.);
                         return true;
                     }
                     if (r.flag(WorkflowOp::Login) || r.flag(WorkflowOp::MonthlyCard)) return false;
@@ -181,7 +192,7 @@ void openLocalBook(const WorkflowRunner &r) {
     r.action(WorkflowOp::Refresh);
     const bool alreadyOpen = r.flag(WorkflowOp::BookVisible);
     if (!alreadyOpen) {
-        ensureMain(r, 30., true, false);
+        ensureMain(r, 30., true, runtime::MainScene::World);
         r.action(WorkflowOp::Key, {5., 0.});
     }
     bool opened = waitBookTab(r, 3., 0.3, true);
@@ -218,7 +229,7 @@ void openBook(const WorkflowRunner &r, bool reuseExisting) {
                 r.fail(4.);
             }
         }
-        ensureMain(r, 30., true, false);
+        ensureMain(r, 30., true, runtime::MainScene::World);
         if (r.flag(WorkflowOp::InTeam)) r.action(WorkflowOp::Key, {5., 4.});
         if (r.flag(WorkflowOp::InTeam)) {
             clickGuideIcon(r);
@@ -349,7 +360,7 @@ void teleport(const WorkflowRunner &r) {
 }
 
 void heal(const WorkflowRunner &r) {
-    ensureMain(r, 120., true, false);
+        ensureMain(r, 120., true, runtime::MainScene::World);
     r.action(WorkflowOp::DefaultBookName);
     openBook(r, false);
     r.action(WorkflowOp::CrownlessName, {r.scalar(WorkflowOp::LanguageKind)});
@@ -455,7 +466,25 @@ std::optional<std::pair<size_t, bool>> bookPageOverlap(const WorkflowRunner &r, 
             }
         }
     }
-    return ambiguous ? std::nullopt : best;
+    if (ambiguous) return std::nullopt;
+    if (best) return best;
+    // Allow a single-row boundary overlap only on an unambiguous exact title match
+    // that genuinely moved upward, so 3-row scrolls still advance cleanly.
+    if (previous >= 2 && current >= 2) {
+        const auto tail = r.call(WorkflowOp::CompareBookRows, {double(previous - 1), 0., 0.});
+        if (tail[0] >= 0.99 && tail[1] > 0.08) {
+            bool unique = true;
+            for (size_t j = 1; j < current; ++j) {
+                const auto other = r.call(WorkflowOp::CompareBookRows, {double(previous - 1), double(j), 0.});
+                if (other[0] >= 0.82) {
+                    unique = false;
+                    break;
+                }
+            }
+            if (unique) return std::pair<size_t, bool>{previous - 1, true};
+        }
+    }
+    return std::nullopt;
 }
 
 std::optional<std::pair<size_t, bool>> settledBookOverlap(const WorkflowRunner &r, size_t previous,
@@ -476,49 +505,53 @@ size_t locateBookEntry(const WorkflowRunner &r, double serial, double total, boo
         r.fail(15.);
     }
     size_t count = 0;
-    bool topReady = false;
     const auto [wx, wy] = kBookWheelPoint;
-    if (!fromEnd) {
-        count = size_t(r.scalar(WorkflowOp::ReadProceedRows));
-        auto atTop = [&](size_t rows) {
-            const double b = r.scalar(WorkflowOp::BookAtTop, {0.});
-            return b == 1. || (b < 0. && double(rows) == total);
-        };
-        if (count > 0 && atTop(count)) {
-            r.action(WorkflowOp::StoreBookRows);
-            r.action(WorkflowOp::Sleep, {0.2});
-            const size_t obs = size_t(r.scalar(WorkflowOp::ReadProceedRows));
-            topReady = obs == count && bookPageSame(r, count) && atTop(obs);
-            count = obs;
+    auto resetList = [&](bool checkCurrentFirst) {
+        bool topReady = false;
+        if (checkCurrentFirst && !fromEnd) {
+            count = size_t(r.scalar(WorkflowOp::ReadProceedRows));
+            auto atTop = [&](size_t rows) {
+                const double b = r.scalar(WorkflowOp::BookAtTop, {0.});
+                return b == 1. || (b < 0. && double(rows) == total);
+            };
+            if (count > 0 && atTop(count)) {
+                r.action(WorkflowOp::StoreBookRows);
+                r.action(WorkflowOp::Sleep, {0.2});
+                const size_t obs = size_t(r.scalar(WorkflowOp::ReadProceedRows));
+                topReady = obs == count && bookPageSame(r, count) && atTop(obs);
+                count = obs;
+            }
         }
-    }
-    for (int resetAttempt = 0; resetAttempt < 3 && !topReady; ++resetAttempt) {
-        r.action(WorkflowOp::Scroll, {fromEnd ? -100. : 100., wx, wy});
-        r.action(WorkflowOp::Sleep, {0.45});
-        count = size_t(r.scalar(WorkflowOp::ReadProceedRows));
-        for (int s = 0; s < 10; ++s) {
-            r.action(WorkflowOp::StoreBookRows);
-            r.action(WorkflowOp::Sleep, {0.2});
-            const size_t obs = size_t(r.scalar(WorkflowOp::ReadProceedRows));
-            const bool stable = obs == count && count > 0 && bookPageSame(r, count);
-            count = obs;
-            if (stable) {
-                const double boundary = r.scalar(WorkflowOp::BookAtTop, {double(fromEnd ? 1 : 0)});
-                topReady = boundary == 1. || (boundary < 0. && double(count) == total);
-                if (topReady) break;
-                if (resetAttempt == 2 && boundary < 0.) {
-                    topReady = true;
-                    break;
+        for (int resetAttempt = 0; resetAttempt < 3 && !topReady; ++resetAttempt) {
+            r.action(WorkflowOp::Scroll, {fromEnd ? -100. : 100., wx, wy});
+            r.action(WorkflowOp::Sleep, {0.45});
+            count = size_t(r.scalar(WorkflowOp::ReadProceedRows));
+            for (int s = 0; s < 10; ++s) {
+                r.action(WorkflowOp::StoreBookRows);
+                r.action(WorkflowOp::Sleep, {0.2});
+                const size_t obs = size_t(r.scalar(WorkflowOp::ReadProceedRows));
+                const bool stable = obs == count && count > 0 && bookPageSame(r, count);
+                count = obs;
+                if (stable) {
+                    const double boundary = r.scalar(WorkflowOp::BookAtTop, {double(fromEnd ? 1 : 0)});
+                    topReady = boundary == 1. || (boundary < 0. && double(count) == total);
+                    if (topReady) break;
+                    if (resetAttempt == 2 && boundary < 0.) {
+                        topReady = true;
+                        break;
+                    }
                 }
             }
         }
-    }
-    if (!topReady) {
+        return topReady;
+    };
+    if (!resetList(true)) {
         r.action(WorkflowOp::BookSelectionFailure, {serial, total, 0.});
         throw HostError{kHostError};
     }
     size_t first = 1;
     int32_t stalled = 0;
+    int scrollMode = 0;
     std::optional<size_t> target;
     const size_t maxSteps = (std::min)(size_t(total) * 6 + 24, size_t(240));
     for (size_t step = 0; step < maxSteps; ++step) {
@@ -540,13 +573,28 @@ size_t locateBookEntry(const WorkflowRunner &r, double serial, double total, boo
             break;
         }
         r.action(WorkflowOp::StoreBookRows);
-        r.action(WorkflowOp::Scroll, {-2., wx, wy});
+        if (scrollMode == 0) {
+            r.action(WorkflowOp::Scroll, {-2., wx, wy});
+        } else if (scrollMode == 1) {
+            r.action(WorkflowOp::Scroll, {-1., wx, wy});
+        } else {
+            r.action(WorkflowOp::Scroll, {0., wx, 0.72, 0.44});
+        }
         r.action(WorkflowOp::Sleep, {0.45});
         size_t obs = size_t(r.scalar(WorkflowOp::ReadProceedRows));
         if (const auto res = settledBookOverlap(r, count, obs)) {
             stalled = (res->first != 0 || res->second) ? 0 : stalled + 1;
             first += res->first;
             count = obs;
+        } else if (!fromEnd && scrollMode < 2) {
+            ++scrollMode;
+            if (!resetList(false)) {
+                r.action(WorkflowOp::BookSelectionFailure, {serial, total, 0.});
+                throw HostError{kHostError};
+            }
+            first = 1;
+            stalled = 0;
+            continue;
         } else {
             r.action(WorkflowOp::BookSelectionFailure, {serial, total, 2.});
             throw HostError{kHostError};
@@ -658,7 +706,7 @@ bool runNavigation(const WorkflowRunner &r, WorkflowMethod method, const double 
         exitRealm(r, a[0]);
         break;
     case WorkflowMethod::EnsureMain:
-        ensureMain(r, a[0], a[1] != 0., a[2] != 0.);
+        ensureMain(r, a[0], a[1] != 0., runtime::MainScene(int(a[2])));
         break;
     case WorkflowMethod::OpenBook:
         openBook(r, a[0] != 0.);

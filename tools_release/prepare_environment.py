@@ -84,7 +84,11 @@ def write_cumulative(stage: Path, environment: dict, version: str, review: Path)
         name = file.relative_to(windows_path(stage)).as_posix()
         if name in {'PACKAGE.json', '.cumulative-stage.json'}:
             continue
-        if name.casefold() in environment_files or frozen(name):
+        # This optional application video backend was absent from the original
+        # immutable runtime. Deliver it with the app without replacing any
+        # already-published environment file.
+        optional_videoio = name == 'opencv_videoio_ffmpeg4120_64.dll'
+        if name.casefold() in environment_files or (frozen(name) and not optional_videoio):
             raise RuntimeError('Runtime changes require a new environment: ' + name)
         payload.append(dict(path=name, bytes=file.stat().st_size, sha256=digest(file)))
     if not any(e['path'] == 'OKWW-DualPC-Native-Dev.exe' for e in payload):

@@ -702,6 +702,13 @@ bool Backend::tryRecoverTaskHeartbeat() {
     BackendControlSdk sdk{*this};
     return rust::platformWorkflowRun(rust::WorkflowMethod::BackendResumeTaskHeartbeat,{},sdk)[0]!=0;
 }
+bool Backend::waitingForCaptureAfterHeartbeat() const {
+    std::lock_guard lock(mutex_);
+    if (!heartbeatRecoveryAllowed_ || armed_ || !running_ || !capture_ || capture_->stopped() ||
+        !box_ || !box_->connected() || !heartbeatFaultAt_ || nowNs()-heartbeatFaultAt_>=10000000000LL)
+        return false;
+    return capture_->recovering();
+}
 QJsonObject Backend::testMove() {
     std::lock_guard lock(mutex_);
     BackendControlSdk sdk{*this};

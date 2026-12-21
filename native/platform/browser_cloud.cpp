@@ -1,6 +1,7 @@
 #include "browser_cloud.hpp"
 #include <QPainter>
 #include <QSettings>
+#include <QThread>
 #include <winhttp.h>
 
 namespace okww {
@@ -655,7 +656,21 @@ void CloudBrowser::key(int code, bool down) {
 void CloudBrowser::wheel(int steps) {
     std::lock_guard lock(mutex_);
     if (!ready_ || !session_) fail("网页云游戏画面尚未就绪");
-    session_->mouse("mouseWheel", "none", -steps * 100);
+    if (steps == 0) return;
+    const int sign = steps > 0 ? -1 : 1;
+    const int magnitude = std::abs(steps);
+    if (magnitude <= 8) {
+        for (int i = 0; i < magnitude; ++i) {
+            session_->mouse("mouseWheel", "none", sign * 40);
+            if (i + 1 < magnitude) QThread::msleep(12);
+        }
+        return;
+    }
+    const int chunks = std::clamp((magnitude + 9) / 10, 3, 10);
+    for (int i = 0; i < chunks; ++i) {
+        session_->mouse("mouseWheel", "none", sign * 480);
+        if (i + 1 < chunks) QThread::msleep(15);
+    }
 }
 void CloudBrowser::release() noexcept {
     std::lock_guard lock(mutex_);

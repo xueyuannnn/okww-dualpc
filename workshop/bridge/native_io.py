@@ -199,8 +199,8 @@ def install_native_io(channel, direct_input=False):
             return channel.request('verify_switch', target=target, size=size, sent=str(sent),
                                    first=str(first), sequence=str(self.sequence), arrival=arrival)
 
-        def mark_switch(self):
-            channel.request('mark_switch', sequence=str(self.sequence))
+        def mark_switch(self, target=-1):
+            return channel.request('mark_switch', sequence=str(self.sequence), target=target)
 
         def close(self):
             self._closed = True

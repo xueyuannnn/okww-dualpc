@@ -15,8 +15,12 @@ class TaskRunner {
     TaskRunner(TaskContext &context, EchoDetector &detector, QString root, QString data,
                std::shared_ptr<TeamStore> teams = {})
         : c_(context), combat_(context, root, data + "/configs-dualpc", std::move(teams)),
-          detector_(detector), root_(std::move(root)), data_(std::move(data)) {}
+          detector_(detector), root_(std::move(root)), data_(std::move(data)) {
+        c_.runtimeRootDir = root_;
+        c_.runtimeDataDir = data_;
+    }
     bool dispatch(const QString &id);
+    void prepareGameStartup();
     void pollControls() { combat_.pollControls(); }
 };
 } // namespace okww::runtime

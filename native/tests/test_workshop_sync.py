@@ -247,3 +247,31 @@ def test_local_imports_are_mirrored_without_executing_or_losing_them_on_refresh(
     assert result['total'] == result['downloaded'] == 1
     assert result['entries'][0]['local']
     assert (folder/'Baizhi.import.py').is_file()
+
+
+def test_library_probe_only_reads_the_index(tmp_path, monkeypatch):
+    import workshop_sync
+    calls = []
+    payload = json.dumps(index()).encode()
+
+    class IndexReader(WorkshopLibrary):
+        def __init__(self, data, **kwargs):
+            super().__init__(data, fetch=self.only_index, **kwargs)
+
+        def only_index(self, url, limit):
+            calls.append((url, limit))
+            assert url == DEFAULT_SOURCE
+            return payload
+
+        def seed_local(self):
+            pytest.fail('A metadata probe must not look through active teams')
+
+        def download_all(self):
+            pytest.fail('A metadata probe must not download arbitrary Python')
+
+    monkeypatch.setattr(workshop_sync, 'WorkshopLibrary', IndexReader)
+    result = workshop_sync.command(tmp_path, {'op': 'library_probe'})
+    assert result == dict(teams=1, variants=1, source=DEFAULT_SOURCE,
+                          sha256=hashlib.sha256(payload).hexdigest())
+    assert calls == [(DEFAULT_SOURCE, 8_000_000)]
+    assert not list(tmp_path.iterdir())

@@ -15,6 +15,20 @@ from workshop_protocol import (PROTOCOL_VERSION, API_VERSION, CAPABILITIES,
                                export_state, apply_state, validate_request, end_current_character, switch_priority)
 
 
+# These modes are scheduled by the native host and intentionally do not
+# register Python task classes. They only need the workshop character context.
+NATIVE_RAID_TASKS = frozenset({'TowerTask', 'WastesTask', 'MatrixTask'})
+
+
+def resolve_combat_task(executor, task_id, original_combat, combat_type):
+    actual = executor.get_task_by_class_name(task_id)
+    if actual is None and task_id in NATIVE_RAID_TASKS:
+        actual = original_combat
+    if not isinstance(actual, combat_type):
+        raise ValueError('当前任务没有可兼容的工坊战斗上下文：' + task_id)
+    return actual
+
+
 class PipeChannel:
     def __init__(self, output, incoming, mapping):
         self.output, self.incoming = output, incoming
@@ -99,7 +113,7 @@ def main():
     runtime = bootstrap.create_runtime(settings, root)
     diagnostic_log = configure_workshop_log(data)
     executor = runtime.task_executor
-    task = runtime.get_task('AutoCombatTask')[0]
+    original_combat = task = runtime.get_task('AutoCombatTask')[0]
     # No executor loop is started. C++ calls one character segment at a time.
     executor.thread = threading.current_thread()
     executor.current_task = task
@@ -119,12 +133,15 @@ def main():
     classes = loader._registered_char_classes()
     team = []
     ended = True
+    raid_overrides = {}
 
     def bind_task(task_id):
         nonlocal task
-        actual = executor.get_task_by_class_name(task_id)
-        if not isinstance(actual, BaseCombatTask):
-            raise ValueError('当前任务没有可兼容的工坊战斗上下文：' + task_id)
+        actual = resolve_combat_task(executor, task_id, original_combat, BaseCombatTask)
+        if getattr(task, 'host_task_id', None) != task_id or actual is not task:
+            for key, value in raid_overrides.items():
+                dict.__setitem__(task.config, key, value)
+            raid_overrides.clear()
         if actual is not task:
             actual.chars = task.chars
             for c in actual.chars:
@@ -173,6 +190,8 @@ def main():
         values = dict(q.get('task_config', {}))
         for key, value in values.items():
             if key in task.config:
+                if task is original_combat and q['task'] in NATIVE_RAID_TASKS:
+                    raid_overrides.setdefault(key, task.config[key])
                 dict.__setitem__(task.config, key, value)
         task.use_liberation = q.get('use_liberation', True)
         task._native_vision = q.get('vision', {})

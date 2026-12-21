@@ -39,7 +39,8 @@ function Full([string]$path) {
 }
 # Normalize the command-line path and JSON paths identically. Calling
 # GetFullPath before adding the extended prefix can expand 8.3 components.
-$job = Full ([IO.Path]::GetDirectoryName($Plan))
+$planPath = Full $Plan
+$job = Full ([IO.Path]::GetDirectoryName($planPath))
 $log = [IO.Path]::Combine($job, 'update.log')
 function Inside([string]$base, [string]$relative) {
     if ([IO.Path]::IsPathRooted($relative) -or $relative.Contains(':') -or $relative.Contains('\') -or
@@ -153,7 +154,7 @@ function Read-Manifest([string]$stage) {
     return $manifest
 }
 try {
-    $spec = [IO.File]::ReadAllText($Plan) | ConvertFrom-Json
+    $spec = [IO.File]::ReadAllText($planPath) | ConvertFrom-Json
     $baseVersion = if ($spec.PSObject.Properties['base_version']) { ([string]$spec.base_version).TrimStart('v') } else { '' }
     $environmentUpdate = $spec.PSObject.Properties['package_kind'] -and $spec.package_kind -eq 'environment-update'
     $root = Full ([string]$spec.root)
@@ -210,9 +211,22 @@ try {
         exit 0
     }
     # Wait for this exact parent process; never stop a process or act on a reused PID.
-    $parentProcess = Get-Process -Id $spec.pid -ErrorAction SilentlyContinue
-    if ($parentProcess -and $parentProcess.StartTime.ToUniversalTime().Ticks.ToString() -eq [string]$spec.parent_start_ticks) {
-        if (-not $parentProcess.WaitForExit(60000)) { throw 'Application has not exited; installation cancelled' }
+    $parentId = [int]$spec.pid
+    if ($parentId -gt 0) {
+        $parentProcess = Get-Process -Id $parentId -ErrorAction SilentlyContinue
+        if ($parentProcess) {
+            $parentStarted = $null
+            try { $parentStarted = $parentProcess.StartTime } catch { }
+            if (-not $parentStarted) {
+                if (Get-Process -Id $parentId -ErrorAction SilentlyContinue) {
+                    throw '无法确认旧程序是否已退出，未应用更新。关闭软件后重新打开再试。'
+                }
+            } elseif ($parentStarted.ToUniversalTime().Ticks.ToString() -eq [string]$spec.parent_start_ticks) {
+                if (-not $parentProcess.WaitForExit(60000)) {
+                    throw '旧程序仍在运行，未应用更新。完全退出软件后再试。'
+                }
+            }
+        }
     }
     $installLock = [IO.File]::Open((Inside $root '.updates/install.lock'), 'OpenOrCreate', 'ReadWrite', 'None')
     $oldManifest = Read-InstalledManifest
@@ -317,7 +331,7 @@ try {
     if ($installLock) { $installLock.Dispose(); $installLock = $null }
     if ($Mode -eq 'Install' -and -not $NoRestart) {
         Add-Type -AssemblyName System.Windows.Forms
-        $null = [Windows.Forms.MessageBox]::Show("更新未完成，请重新打开软件或前往 GitHub 下载完整包。`n诊断记录：$log", 'OK-WW-DualPC 更新')
+        $null = [Windows.Forms.MessageBox]::Show("更新未完成。`n$message`n诊断记录：$log", 'OK-WW-DualPC 更新')
     }
     exit 1
 }

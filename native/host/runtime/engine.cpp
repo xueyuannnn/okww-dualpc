@@ -1,4 +1,6 @@
 #include "engine.hpp"
+#include "axis_task_trace.hpp"
+#include "axis_recorder.hpp"
 #include "app_info.hpp"
 #include "diagnostics.hpp"
 #include "engine_abi.hpp"
@@ -660,6 +662,7 @@ void Engine::preloadModels() {
     });
 }
 void Engine::run(QString selected, uint64_t epoch, QJsonObject options) {
+    Profile::ThreadOverride queueOverride(profile_, selected, options["queue_snapshot"].toObject());
     SteadyClock clock;
     const auto began = clock.now();
     auto limit = options["limit_seconds"].toDouble();
@@ -804,6 +807,7 @@ void Engine::run(QString selected, uint64_t epoch, QJsonObject options) {
         });
         std::function<void()> pollControls;
         bool taskRunning = false;
+        bool waitingForCapture = false;
         Input *activeInput=nullptr;
         Execution execution(gate_, epoch, clock, [&] {
             QJsonObject state;
@@ -812,7 +816,15 @@ void Engine::run(QString selected, uint64_t epoch, QJsonObject options) {
                 switch (op) {
                 case rust::EngineOp::Heartbeat: {
                     bool alive=backend_.heartbeat();
-                    if(!alive && gate_.active(epoch) && backend_.tryRecoverTaskHeartbeat()) {
+                    bool recovered = !alive && gate_.active(epoch) && backend_.tryRecoverTaskHeartbeat();
+                    // Remain disarmed while the capture is reconnecting. Only
+                    // the existing fresh-frame recovery can re-enable input.
+                    while (!alive && !recovered && waitingForCapture && gate_.active(epoch) &&
+                           backend_.waitingForCaptureAfterHeartbeat()) {
+                        clock.sleep(.1);
+                        if (gate_.active(epoch)) recovered = backend_.tryRecoverTaskHeartbeat();
+                    }
+                    if(recovered) {
                         if(activeInput)activeInput->release();
                         log("任务心跳已恢复，画面与键鼠连接正常，继续当前任务。");
                         emit message({{"event","input_recovered"}});
@@ -935,6 +947,7 @@ void Engine::run(QString selected, uint64_t epoch, QJsonObject options) {
             execution, input, activeTemplates, profile_,
             [&] {
                 auto latest = backend_.latestFrame();
+                if(latest)waitingForCapture=false;
                 captureSequence = latest ? latest->sequence : 0;
                 capturedAt = latest ? latest->captured : 0;
                 captureFormat = latest ? std::optional{latest->format} : std::nullopt;
@@ -946,6 +959,7 @@ void Engine::run(QString selected, uint64_t epoch, QJsonObject options) {
                 });
             });
         QJsonObject progressState;
+        AxisTaskTrace axisTrace;
         context.streamedCapture = config.s("capture.source") == "desktop";
         context.browserCapture = config.browserCloud();
         if (!context.streamedCapture && !context.browserCapture)
@@ -1107,6 +1121,10 @@ void Engine::run(QString selected, uint64_t epoch, QJsonObject options) {
             }, Qt::QueuedConnection);
         };
         context.info = [&](auto key, auto value) {
+            if(AxisTaskTrace::stateKey(key)){
+                try{axisTrace.record(execution.now(),key,value,context.frameVersion);}
+                catch(...){ /* diagnostics never stop the task */ }
+            }
             if (context.recognitionMonitorEnabled() &&
                 (key == "每日活跃度" || key == "每日体力进度" || key == "当前体力" ||
                  key == "备用体力" || key == "目标副本"))
@@ -1140,7 +1158,8 @@ void Engine::run(QString selected, uint64_t epoch, QJsonObject options) {
         context.sourceSequence = [&] { return captureSequence; };
         context.sourceCapturedAt = [&] { return capturedAt; };
         context.sourceRecovering = [&] {
-            return backend_.snapshot()["actual"].toObject()["recovering"].toBool();
+            waitingForCapture=backend_.snapshot()["actual"].toObject()["recovering"].toBool();
+            return waitingForCapture;
         };
         input.recovery = [&](QString text) {
             log(text);
@@ -1315,6 +1334,19 @@ void Engine::run(QString selected, uint64_t epoch, QJsonObject options) {
             }
             case rust::EngineOp::SelectSnapshotScript: {
                 snapshotScript = options["scripts_snapshot"].toArray().at(int(a[0])).toObject();
+                if (snapshotScript["id"].toString() == selected && options["queue_snapshot"].isObject()) {
+                    const auto saved = options["queue_snapshot"].toObject();
+                    snapshotScript["queue_snapshot"] = saved;
+                    if(saved.contains("__queue_repeat")) snapshotScript["repeat"] = saved["__queue_repeat"];
+                    if(saved.contains("__queue_continuous")) snapshotScript["continuous"] = saved["__queue_continuous"];
+                    auto fields = snapshotScript["fields"].toArray();
+                    for (int i=0; i<fields.size(); ++i) {
+                        auto field=fields[i].toObject();
+                        const auto key=field["key"].toString();
+                        if (saved.contains(key)) { field["value"]=saved.value(key); fields[i]=field; }
+                    }
+                    snapshotScript["fields"]=fields;
+                }
                 break;
             }
             case rust::EngineOp::StoreCustomScript: {
@@ -1468,9 +1500,37 @@ void Engine::run(QString selected, uint64_t epoch, QJsonObject options) {
             case rust::EngineOp::SetTaskRunning:
                 taskRunning = a[0] != 0;
                 break;
-            case rust::EngineOp::RunTask:
-                out[0] = activeDefinition->step(context);
+            case rust::EngineOp::RunTask: {
+                if(activeDefinition->id==selected && selected!="AutoLoginTask" && selected!="RemoteMouseResetTask")
+                    runner->prepareGameStartup();
+                if(!AxisTaskTrace::enabledTask(context.task)){
+                    out[0]=activeDefinition->step(context);break;
+                }
+                const auto note=[&](QString key,QString detail,bool important=false) noexcept{
+                    try{axisTrace.record(execution.now(),key,detail,context.frameVersion,important);}catch(...){}
+                };
+                try {
+                    if(AxisRunRecorder::options(data_).enabled)
+                        axisTrace.begin(data_,context.task,execution.now());
+                    context.axisTaskTraceId=axisTrace.id();
+                    context.axisTaskTraceBegan=axisTrace.began();
+                }catch(...){}
+                try{
+                    out[0]=activeDefinition->step(context);
+                    note("任务",out[0]!=0?"执行完成":"本轮执行未完成",true);
+                }catch(const Cancelled &){
+                    note("暂停","任务被暂停或取消",true);
+                    context.axisTaskTraceId.clear();axisTrace={};throw;
+                }catch(const std::exception &e){
+                    note("异常",errorText(e),true);
+                    context.axisTaskTraceId.clear();axisTrace={};throw;
+                }catch(...){
+                    note("异常","未分类异常，任务停止",true);
+                    context.axisTaskTraceId.clear();axisTrace={};throw;
+                }
+                context.axisTaskTraceId.clear();axisTrace={};
                 break;
+            }
             case rust::EngineOp::GateActive:
                 out[0] = gate_.active(epoch);
                 break;
@@ -1528,7 +1588,7 @@ void Engine::run(QString selected, uint64_t epoch, QJsonObject options) {
                 completionName = completionEntry["name"].toString();
                 break;
             case rust::EngineOp::NotifyDone:
-                notify({product::name + " 任务完成", completionName, {}});
+                notify({product::displayName + " 任务完成", completionName, {}});
                 break;
             case rust::EngineOp::SetCompleted:
                 completed = a[0] != 0;
@@ -1568,6 +1628,7 @@ void Engine::run(QString selected, uint64_t epoch, QJsonObject options) {
                 break;
             case rust::EngineOp::ClearOverrides:
                 context.taskOverrides = {};
+                queueOverride.clear();
                 break;
             case rust::EngineOp::ClearContextCombat:
                 context.state->inCombat = false;
@@ -1720,7 +1781,7 @@ void Engine::run(QString selected, uint64_t epoch, QJsonObject options) {
             break;
         }
         case rust::EngineOp::CreateErrorNotice: {
-            errorNotice.emplace(Notice{product::name + " 任务停止", failure, {}, true});
+            errorNotice.emplace(Notice{product::displayName + " 任务停止", failure, {}, true});
             break;
         }
         case rust::EngineOp::CaptureErrorScreenshot: {
@@ -2453,10 +2514,15 @@ void Engine::command(const QJsonObject &request) {
             scriptCommand(q);
             break;
         }
-        case rust::EngineOp::SetProfile:
-            profile_.set(request[a[0] != 0 ? "task" : "group"].toString(), request["key"].toString(),
-                         request["value"]);
+        case rust::EngineOp::SetProfile: {
+            const auto group=request[a[0]!=0?"task":"group"].toString();
+            const auto key=request["key"].toString();
+            const bool resumeGlobal=group=="AutoCombatTask"&&key=="Global Battle Mode"&&
+                request.value("value")!="off"&&!profile_.value(group,"_enabled",false).toBool();
+            profile_.set(group,key,request["value"],request["matrix_edit"].toObject());
+            if(resumeGlobal)++taskState_->combatEnableRevision;
             break;
+        }
         case rust::EngineOp::ResetProfile:
             profile_.reset(request["group"].toString());
             break;

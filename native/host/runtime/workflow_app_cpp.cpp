@@ -1,4 +1,5 @@
 #include "workflow_cpp_common.hpp"
+#include "kmbox_timing_limits.hpp"
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -664,13 +665,12 @@ bool runApplication(const WorkflowRunner &r, WorkflowMethod method, const double
         }
         if (configInteger(r, 7) <= 0. || configInteger(r, 8) <= 0. ||
             (r.scalar(Op::CommonConfigProtocolCode) != 1. &&
-             (configNumber(r, 9) <= 0. || configNumber(r, 9) > 5. ||
+             (!kmbox_timing::responseTimeout.contains(configNumber(r, 9)) ||
               configNumber(r, 10) <= 0. || configNumber(r, 11) <= 0.))) {
             failOp(r, Op::CommonConfigFailure, 13.);
         }
-        if (!std::isfinite(configNumber(r, 12)) || !std::isfinite(configNumber(r, 13)) ||
-            configNumber(r, 12) < 0.11 || configNumber(r, 12) > 1. ||
-            configNumber(r, 13) < 0.1 || configNumber(r, 13) > 0.5) {
+        if (!kmbox_timing::positionSettle.contains(configNumber(r, 12)) ||
+            !kmbox_timing::uiClickHold.contains(configNumber(r, 13))) {
             failOp(r, Op::CommonConfigFailure, 14.);
         }
         if (r.flag(Op::CommonConfigDryRun)) return true;
@@ -798,6 +798,9 @@ bool runApplication(const WorkflowRunner &r, WorkflowMethod method, const double
         case 13:
         case 14:
         case 15:
+        case 16:
+        case 17:
+        case 18:
             r.action(Op::DispatchPythonActivity);
             break;
         default:

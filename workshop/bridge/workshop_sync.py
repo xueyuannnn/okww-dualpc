@@ -379,6 +379,15 @@ def command(data, q, root=None):
                 break
     library = WorkshopLibrary(data, supported=supported, characters=characters, operation_id=q.get('operation_id'))
     op = q['op']
+    if op == 'library_probe':
+        # Only the configured public index, never any downloaded code or user data.
+        # Deliberately bypass seed_local, cache writes, refresh and download_all.
+        source = source_url(library.settings()['source'])
+        content = library.fetch(source, 8_000_000)
+        index = json.loads(content)
+        variants = entries(index)
+        return dict(teams=len(index['teams']), variants=len(variants),
+                    sha256=hashlib.sha256(content).hexdigest(), source=source)
     if op != 'library':
         library.seed_local()
     if op == 'library_settings':

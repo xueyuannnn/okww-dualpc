@@ -1,9 +1,39 @@
 <RCC>
   <qresource prefix="/classic-ui">
+    <file alias="aurora-header.png">ui/aurora-header.png</file>
     <file alias="up-light.png">ui/up-light.png</file>
     <file alias="down-light.png">ui/down-light.png</file>
     <file alias="up-dark.png">ui/up-dark.png</file>
     <file alias="down-dark.png">ui/down-dark.png</file>
     <file alias="check.png">ui/check.png</file>
+    <file alias="endgame-concept-reference.png">ui/endgame-concept-reference.png</file>
+    <file alias="guide-b1.png">ui/guide-b1.png</file>
+    <file alias="guide-b2.png">ui/guide-b2.png</file>
+    <file alias="guide-b3.png">ui/guide-b3.png</file>
+    <file alias="guide-b4.png">ui/guide-b4.png</file>
+    <file alias="guide-t1.png">ui/guide-t1.png</file>
+    <file alias="guide-t2.png">ui/guide-t2.png</file>
+    <file alias="guide-t3.png">ui/guide-t3.png</file>
+    <file alias="guide-t4.png">ui/guide-t4.png</file>
+    <file alias="nebula-sky.png">ui/nebula-sky.png</file>
+    <file alias="nebula-crown.png">ui/nebula-crown.png</file>
+    <file alias="nebula-emblem.png">ui/nebula-emblem.png</file>
+    <file alias="neon-Jiyan.png">ui/neon-Jiyan.png</file>
+    <file alias="neon-Yinlin.png">ui/neon-Yinlin.png</file>
+    <file alias="neon-Verina.png">ui/neon-Verina.png</file>
+    <file alias="neon-Camellya.png">ui/neon-Camellya.png</file>
+    <file alias="neon-Sanhua.png">ui/neon-Sanhua.png</file>
+    <file alias="neon-ShoreKeeper.png">ui/neon-ShoreKeeper.png</file>
+    <file alias="stage-0.png">ui/stage-0.png</file>
+    <file alias="stage-1.png">ui/stage-1.png</file>
+    <file alias="stage-2.png">ui/stage-2.png</file>
+    <file alias="stage-3.png">ui/stage-3.png</file>
+    <file alias="daily-0.png">ui/daily-0.png</file>
+    <file alias="daily-1.png">ui/daily-1.png</file>
+    <file alias="daily-2.png">ui/daily-2.png</file>
+    <file alias="daily-3.png">ui/daily-3.png</file>
+    <file alias="daily-4.png">ui/daily-4.png</file>
+    <file alias="guide-mist.png">ui/guide-mist.png</file>
+    <file alias="guide-tortoise.png">ui/guide-tortoise.png</file>
   </qresource>
 </RCC>

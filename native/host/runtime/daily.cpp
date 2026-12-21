@@ -1,4 +1,5 @@
 #include "daily.hpp"
+#include "endgame.hpp"
 #include "diagnostics.hpp"
 #include "scripts.hpp"
 #include "workflow_abi.hpp"
@@ -438,7 +439,10 @@ bool Daily::stage(const QString &name, const std::function<void()> &operation, b
                        break;
                    }
                    case rust::WorkflowOp::DailyExecutionFailed: {
-                       c_.workflowStep(name, "failed", "输入或执行通道异常，已停止后续操作");
+                       c_.workflowStep(name, "failed",
+                                       c_.state->staminaConfirmation == TaskState::StaminaConfirmation::Pending
+                                           ? "体力领奖状态待确认，已停止后续操作"
+                                           : "输入或执行通道异常，已停止后续操作");
                        break;
                    }
                    case rust::WorkflowOp::DailyExceptionMessage: {
@@ -1059,6 +1063,7 @@ void Daily::mail() { rustActions(int(rust::WorkflowMethod::DailyMail), {}); }
 void Daily::battlePass() { rustActions(int(rust::WorkflowMethod::DailyBattlePass), {}); }
 void Daily::validate() { rustActions(int(rust::WorkflowMethod::DailyValidate), {}); }
 void Daily::run(bool enhanced, const QJsonObject &overrides, const QString &account) {
+    leaveHighDifficultyBeforeDaily(c_,combat_);
     cubeAccount_ = account;
     std::optional<TaskScope> scope;
     QJsonArray selected, steps;

@@ -163,7 +163,7 @@ int main(int argc, char **argv) {
         QString error = errorText(e);
         qCritical().noquote() << error;
         if (!p.isSet("smoke") && !p.isSet("integration-test") && !p.isSet("capture-check"))
-            QMessageBox::critical(nullptr, product::name, error);
+            QMessageBox::critical(nullptr, product::displayName, error);
         return 1;
     }
 }

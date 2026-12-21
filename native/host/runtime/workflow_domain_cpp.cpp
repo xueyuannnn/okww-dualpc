@@ -120,6 +120,46 @@ void domainRun(const WorkflowRunner &r, double kind, bool counted) {
     r.action(WorkflowOp::CallFarm, {kind, double(mustUse), double(counted ? 1 : 0)});
 }
 
+bool tacetRoundStillRunning(const WorkflowRunner &r, bool afterApproachFailure) {
+    const double useCombatProbe = afterApproachFailure ? 1. : 0.;
+    const auto read = [&] { return r.call(WorkflowOp::FarmStillInCombat, {useCombatProbe}); };
+    auto first = read();
+    if (!afterApproachFailure && (first[0] == 0. || first[1] == 0.)) return false;
+    return r.waitForInterval([&] {
+        const auto next = read();
+        if (next[0] != 0. && next[1] != 0. && first[0] != 0. && next[1] != first[1])
+            return true;
+        first = next;
+        return false;
+    }, afterApproachFailure ? 5. : 0.8, 0.2);
+}
+
+void approachFarmReward(const WorkflowRunner &r, double kind, bool entryAtHeal) {
+    const bool tacet = kind == 0.;
+    bool resume = false;
+    int resumes = 0;
+    for (;;) {
+        if (resume && ++resumes > 2) r.fail(106.);
+        const bool ended = r.flag(WorkflowOp::CombatFarmRound,
+            {double(tacet), double(entryAtHeal), double(resume)});
+        if (tacet && tacetRoundStillRunning(r, false)) {
+            resume = true;
+            continue;
+        }
+        if (resume && !ended) r.fail(106.);
+        if (!tacet) r.action(WorkflowOp::Sleep, {1.2});
+        try {
+            r.action(WorkflowOp::WalkToTreasure);
+            return;
+        } catch (const HostError &) {
+            if (!tacet || r.scalar(WorkflowOp::ExceptionKind) != 2.) throw;
+            r.action(WorkflowOp::ClearException);
+            if (!tacetRoundStillRunning(r, true)) r.fail(107.);
+            resume = true;
+        }
+    }
+}
+
 void domainFarm(const WorkflowRunner &r, double kind, int32_t mustUse, bool exact) {
     r.action(WorkflowOp::DomainTaskScope, {kind, double(exact ? 1 : 0), 1.});
     if (mustUse < 0 || mustUse > 24000000) r.fail(102.);
@@ -154,21 +194,7 @@ void domainFarm(const WorkflowRunner &r, double kind, int32_t mustUse, bool exac
                     r.action(WorkflowOp::WalkToFarmInteract);
                     r.action(WorkflowOp::FarmPick, {1.});
                 }
-                r.action(WorkflowOp::CombatFarmRound,
-                         {double(kind == 0. ? 1 : 0), double(entryAtHeal ? 1 : 0)});
-                if (kind != 0.) r.action(WorkflowOp::Sleep, {1.2});
-                try {
-                    r.action(WorkflowOp::WalkToTreasure);
-                } catch (const HostError &) {
-                    if (kind != 0. || r.scalar(WorkflowOp::ExceptionKind) != 2.) throw;
-                    r.action(WorkflowOp::ClearException);
-                    if (!r.waitFor([&] { return r.flag(WorkflowOp::FarmStillInCombat); }, 5.)) {
-                        r.action(WorkflowOp::RethrowHandled);
-                        throw;
-                    }
-                    r.action(WorkflowOp::CombatFarmRound, {1., double(entryAtHeal ? 1 : 0)});
-                    r.action(WorkflowOp::WalkToTreasure);
-                }
+                approachFarmReward(r, kind, entryAtHeal);
                 r.action(WorkflowOp::FarmPick, {0.});
                 if (kind == 0.) {
                     r.waitFor([&] { return r.flag(WorkflowOp::ClaimSign); }, 2.);

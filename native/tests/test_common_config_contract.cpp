@@ -3,6 +3,7 @@
 #endif
 #include <QtTest>
 #include <random>
+#include <tuple>
 using namespace okww;
 namespace {
 QJsonObject seeded(int scene) {
@@ -101,6 +102,10 @@ class CommonConfigContracts final : public QObject {
     void defaults() {
         auto expected = common_reference::Config::defaults();
         expected.set("capture.recognition_mode", "local");
+        // The production defaults were deliberately reduced in beta.161.
+        expected.set("kmbox.home_wait", 0.025);
+        expected.set("kmbox.move_interval", 0.001);
+        expected.set("kmbox.position_settle", 0.07);
         QCOMPARE(Config::defaults().json, expected.json);
     }
     void browserDoesNotRequireABoxOrDesktopTarget() {
@@ -121,6 +126,38 @@ class CommonConfigContracts final : public QObject {
         config.set("capture.output_width", 100);
         QVERIFY_THROWS_EXCEPTION(std::runtime_error, config.validateCapture());
     }
+    void timingDefaultsAndUiRangeAreValid() {
+        auto config=Config::defaults();
+        config.set("kmbox.dry_run",true);
+        config.validateBox();
+        QCOMPARE(config.d("kmbox.position_settle"),0.07);
+        for (const double value : {0.02,0.07,0.11}) {
+            config.set("kmbox.position_settle",value);
+            config.set("kmbox.ui_click_hold",value);
+            config.validateBox();
+        }
+        config.set("kmbox.position_settle",0.019);
+        QVERIFY_THROWS_EXCEPTION(std::runtime_error,config.validateBox());
+        config.set("kmbox.position_settle",0.07);
+        config.set("kmbox.ui_click_hold",0.019);
+        QVERIFY_THROWS_EXCEPTION(std::runtime_error,config.validateBox());
+    }
+    void expandedTimingRange() {
+        auto config = Config::defaults();
+        config.set("capture.source", "card");
+        config.set("kmbox.dry_run", true);
+        config.validateBox();
+        for (const auto &[key, lo, hi] : {
+                 std::tuple{QString("kmbox.timeout"), .01, 10.},
+                 std::tuple{QString("kmbox.position_settle"), .05, 2.},
+                 std::tuple{QString("kmbox.ui_click_hold"), .02, 1.}}) {
+            auto trial = config;
+            trial.set(key, lo); trial.validateBox();
+            trial.set(key, hi); trial.validateBox();
+            trial.set(key, lo - .001); QVERIFY_THROWS_EXCEPTION(std::runtime_error, trial.validateBox());
+            trial.set(key, hi + .001); QVERIFY_THROWS_EXCEPTION(std::runtime_error, trial.validateBox());
+        }
+    }
     void validation_data() {
         QTest::addColumn<int>("seed");
         for (int i = 0; i < 2048; ++i)
@@ -129,7 +166,16 @@ class CommonConfigContracts final : public QObject {
     void validation() {
         QFETCH(int, seed);
         const auto c = seeded(seed);
-        QCOMPARE(validate<Config>(c), validate<common_reference::Config>(c));
+        auto referenceInput=Config{c};
+        const auto settle=referenceInput.d("kmbox.position_settle");
+        const auto hold=referenceInput.d("kmbox.ui_click_hold");
+        if(settle>=0.02 && settle<0.11) referenceInput.set("kmbox.position_settle",0.11);
+        if(hold>=0.02 && hold<0.1) referenceInput.set("kmbox.ui_click_hold",0.1);
+        auto expected=validate<common_reference::Config>(referenceInput.json);
+        expected["json"]=c;
+        if(expected["box"].isString() && expected["box"].toString().contains("定位后等待"))
+            expected["box"]="定位后等待需要为 0.02 至 1 秒，界面点击按住需要为 0.02 至 0.5 秒";
+        QCOMPARE(validate<Config>(c), expected);
     }
     void mutation_data() {
         QTest::addColumn<int>("seed");

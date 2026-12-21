@@ -1,4 +1,5 @@
 #include "domain.hpp"
+#include "diagnostics.hpp"
 #include "workflow_abi.hpp"
 namespace okww::runtime {
 namespace {
@@ -16,11 +17,21 @@ namespace {
         throw NavigationFailure("连续未识别到无音区体力领奖界面");
     case 105:
         throw NavigationFailure("副本已连续恢复 3 次，未完成剩余额度");
+    case 106:
+        throw ExecutionFailure("无音区倒计时仍在运行，未能确认重新锁定目标，已保留本轮现场",
+                               "tacet_target_reacquisition_unconfirmed");
+    case 107:
+        throw ExecutionFailure("无音区：未能接近奖励目标，已保留当前副本现场",
+                               "tacet_reward_approach_unconfirmed");
     default:
         fail("副本错误编号无效");
     }
 }
 } // namespace
+bool tacetCountdownVisible(const QVector<TextLine> &lines) {
+    return matchingText(lines, QStringLiteral(
+        "^(?:[GgCc]|[◷◴])?\\s*\\d{1,2}\\s*[:：]\\s*[0-5]\\d\\s*[:：.．,，]\\s*\\d{1,3}$")).has_value();
+}
 int domainCost(DomainKind kind) {
     const std::array args{double(int(kind))};
     return int(rust::workflowRun(
@@ -217,7 +228,12 @@ FarmResult DomainFarm::rustRun(int method, std::initializer_list<double> args, Q
                 CombatOptions options;
                 options.target = a[0] != 0;
                 options.realmEntryAtHealPoint = a[1] != 0;
-                combat_.combatOnce(options);
+                if (a[2] != 0.) {
+                    options.waitSeconds = 12.;
+                    options.required = false;
+                    if (c_.info) c_.info("无音区", "挑战尚未结束，重新锁定本轮目标");
+                }
+                out[0] = combat_.combatOnce(options);
                 break;
             }
             case rust::WorkflowOp::FarmRechallengeButton:
@@ -228,9 +244,17 @@ FarmResult DomainFarm::rustRun(int method, std::initializer_list<double> args, Q
             case rust::WorkflowOp::ClickFarmRechallenge:
                 c_.click(*rechallenge, a[0]);
                 break;
-            case rust::WorkflowOp::FarmStillInCombat:
-                out[0] = navigation_.inRealm() && combat_.active();
+            case rust::WorkflowOp::FarmStillInCombat: {
+                if (!c_.frame.empty() && c_.inTeam()) {
+                    const auto timer = gameBox(c_.frame, .43, .105, .57, .178, true);
+                    out[0] = tacetCountdownVisible(c_.text(timer, .68)) ||
+                             tacetCountdownVisible(c_.textScaled(timer, .68, 2.));
+                    if (out[0] == 0. && a[0] != 0.)
+                        out[0] = navigation_.inRealm() && combat_.active();
+                    out[1] = double(c_.frameVersion);
+                }
                 break;
+            }
             case rust::WorkflowOp::WalkToTreasure: {
                 world_.walkToTreasure();
                 break;

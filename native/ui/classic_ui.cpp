@@ -1,5 +1,11 @@
+#include "daily_task_routes.hpp"
+#include "control_theme.hpp"
 #include "classic_ui.hpp"
+#include "popup_combo.hpp"
 #include "app_info.hpp"
+#ifdef OKWW_NATIVE_ONLY
+#include "nebula.hpp"
+#endif
 #include <algorithm>
 #include <cmath>
 #include <QUrlQuery>
@@ -135,41 +141,12 @@ void paintPortrait(QPainter &p, const QRectF &rect, const QPixmap &image, const 
     }
     p.restore();
 }
-ComboBox::ComboBox(QWidget *parent) : QComboBox(parent) {
-    setMaxVisibleItems(8);
-    view()->setVerticalScrollBarPolicy(Qt::ScrollBarAsNeeded);
-    view()->setHorizontalScrollBarPolicy(Qt::ScrollBarAsNeeded);
-    view()->setTextElideMode(Qt::ElideRight);
-}
-void ComboBox::showPopup() {
-    if (!count())
-        return;
-    for (int i = 0; i < count(); ++i)
-        if (itemData(i, Qt::ToolTipRole).toString().isEmpty())
-            setItemData(i, itemText(i), Qt::ToolTipRole);
+ComboBox::ComboBox(QWidget *parent):QComboBox(parent){configureComboPopup(*this);}
+void ComboBox::showPopup(){
+    if (!count()) return;
+    prepareComboPopup(*this);
     QComboBox::showPopup();
-    auto popup = view()->window();
-    if (!popup || popup == window() || !popup->isVisible())
-        return;
-    const auto bounds = screen()->availableGeometry().adjusted(6, 6, -6, -6);
-    const auto anchor = mapToGlobal(QPoint(0, height() + 4));
-    int rowHeight = 32;
-    for (int i = 0; i < count(); ++i)
-        rowHeight = std::max(rowHeight, view()->sizeHintForRow(i));
-    int popupHeight = std::min(count(), maxVisibleItems()) * rowHeight + 12;
-    const int below = bounds.bottom() - anchor.y() + 1;
-    if (below >= rowHeight + 12)
-        popupHeight = std::min(popupHeight, below);
-    else
-        popupHeight = std::min(popupHeight, bounds.height());
-    const int popupWidth = std::min(bounds.width(), std::max(width(),
-        std::min(560, view()->sizeHintForColumn(modelColumn()) + 40)));
-    const int x = std::clamp(anchor.x(), bounds.left(), bounds.right() - popupWidth + 1);
-    // At the bottom of a screen, keep the list reachable rather than clipping it.
-    const int y = std::clamp(anchor.y(), bounds.top(), bounds.bottom() - popupHeight + 1);
-    popup->setGeometry(x, y, popupWidth, popupHeight);
-    view()->scrollTo(model()->index(currentIndex(), modelColumn(), rootModelIndex()),
-                     QAbstractItemView::EnsureVisible);
+    positionComboPopup(*this);
 }
 QWidget *sliderEditor(QAbstractSpinBox *number, bool logarithmic) {
     auto integer = qobject_cast<QSpinBox *>(number);
@@ -257,7 +234,7 @@ QIcon fluentIcon(const QString &name, bool dark) {
 void setFluentIcon(QAbstractButton *button, const QString &name, bool primary) {
     button->setProperty("fluentIcon", name);
     button->setProperty("fluentPrimary", primary);
-    button->setIcon(fluentIcon(name, primary
+    button->setIcon(fluentIcon(name, (primary || button->property("primary").toBool())
                                          ? qApp->palette().color(QPalette::HighlightedText).lightness() > 128
                                          : button->palette().color(QPalette::Window).lightness() < 128));
     button->setIconSize({16, 16});
@@ -271,7 +248,7 @@ void refreshFluentIcons(QWidget *root, bool dark) {
         const auto name = button->property("fluentIcon").toString();
         if (!name.isEmpty())
             button->setIcon(fluentIcon(
-                name, (button->property("fluentPrimary").toBool() || button->objectName() == "primary")
+                name, (button->property("fluentPrimary").toBool() || button->property("primary").toBool() || button->objectName() == "primary")
                           ? qApp->palette().color(QPalette::HighlightedText).lightness() > 128
                           : dark));
     }
@@ -336,6 +313,21 @@ QIcon icon(char16_t glyph, QColor color) {
     QPixmap image(40, 40);
     image.fill(Qt::transparent);
     QPainter p(&image);
+    if(glyph==0xe921 || glyph==0xe922 || glyph==0xe923 || glyph==0xe8bb){
+        // Avoid missing private-use characters on a machine without MDL2.
+        p.setRenderHint(QPainter::Antialiasing);
+        p.setPen(QPen(color,2.5,Qt::SolidLine,Qt::RoundCap,Qt::RoundJoin));
+        if(glyph==0xe921)p.drawLine(QPointF(8,22),QPointF(32,22));
+        else if(glyph==0xe922)p.drawRect(QRectF(9,9,22,22));
+        else if(glyph==0xe923){
+            p.drawRect(QRectF(8,13,19,19));
+            p.drawPolyline(QPolygonF{QPointF(13,9),QPointF(31,9),QPointF(31,27)});
+        }else{
+            p.drawLine(QPointF(10,10),QPointF(30,30)); p.drawLine(QPointF(30,10),QPointF(10,30));
+        }
+        p.end();
+        return QIcon(image);
+    }
     p.setRenderHint(QPainter::TextAntialiasing);
     QFont font("Segoe MDL2 Assets");
     font.setPixelSize(32);
@@ -345,13 +337,17 @@ QIcon icon(char16_t glyph, QColor color) {
     return QIcon(image);
 }
 QString stylesheet(bool dark, const QColor &accent) {
-    const QString background = dark ? "#14161c" : "#f6f7fa", card = dark ? "#1e212a" : "#ffffff",
-                  foreground = dark ? "#ebedf4" : "#252b36", muted = dark ? "#9aa4b5" : "#687385",
-                  border = dark ? "#303541" : "#e7eaf0", hover = dark ? "#292f3e" : "#edf2fc";
+    const auto &d=controls::day();
+    const QString background = dark ? "#0e111b" : d.bg, card = dark ? "#1b1f30" : "#ffffff",
+                  foreground = dark ? "#f1f1fa" : d.ink, muted = dark ? "#a3a8bc" : d.muted,
+                  border = dark ? "#34374b" : d.line, hover = dark ? "#282541" : d.hover;
     auto result = QString(R"(
         QMainWindow, QWidget#classicRoot, QDialog { background:%1; color:%3; }
-        QWidget { color:%3; font-family:'Segoe UI','Microsoft YaHei UI'; font-size:13px; }
+        QWidget { color:%3; font-family:'Microsoft YaHei UI','Segoe UI'; font-size:13px; }
         QWidget#navigationPanel { background:%1; border-right:1px solid %5; }
+        QWidget#topNavigation { background:transparent; border:0; }
+        QLabel#topProductName { font-size:14px; font-weight:700; }
+
         QWidget#titleBar { background:%2; border-bottom:1px solid %5; }
         QLabel { background:transparent; }
         QLabel#caption, QLabel[caption="true"], QLabel[subtleStatus="true"] { color:%4; font-size:12px; }
@@ -359,12 +355,12 @@ QString stylesheet(bool dark, const QColor &accent) {
         QLabel#dialogTitle { font-size:22px; font-weight:600; }
         QLabel#detailTitle { font-size:17px; font-weight:600; }
         QLabel#cardTitle { font-size:14px; font-weight:600; }
-        QLabel#metricCaption { font-size:11px; color:%4; }
+        QLabel#metricCaption { font-size:12px; color:%4; }
         QLabel#metricValue { font-size:13px; font-weight:500; }
         QLabel#taskSymbol { background:%6; border-radius:8px; }
-        QLabel#taskVariant { color:#0067c0; background:%6; border-radius:4px; padding:2px 6px; font-size:10px; }
+        QLabel#taskVariant { background:%6; border-radius:5px; padding:2px 6px; font-size:11px; font-weight:500; }
         QLabel#taskMetricValue { color:%3; font-size:15px; font-weight:600; }
-        QLabel#applicationStatus { font-size:11px; color:%4; border-top:1px solid %5; background:%2; }
+        QLabel#applicationStatus { font-size:12px; color:%4; border-top:1px solid %5; background:%2; }
         QLabel#statusBadge, QLabel[statusBadge="true"] { color:%3; background:%6; border-radius:8px; padding:8px 12px; }
         QFrame#classicCard, QFrame[classicCard="true"], QGroupBox { background:%2; border:1px solid %5; border-radius:12px; }
         QFrame[taskCard="true"] { border-radius:10px; }
@@ -373,35 +369,15 @@ QString stylesheet(bool dark, const QColor &accent) {
         QGroupBox { margin-top:20px; padding:18px 16px 14px; }
         QGroupBox::title { subcontrol-origin:margin; left:16px; padding:0 4px; }
         QWidget#cardHeader, QWidget#cardBody, QWidget#configRow { background:transparent; }
+        QWidget#cardHeader QLabel[cardHeading="true"] { font-size:14px; font-weight:600; }
+        QWidget#cardHeader:hover { background:%6; border-radius:10px; }
         QWidget#configRow { min-height:56px; }
         QFrame#configContentFrame { border-radius:12px; }
-        QLabel#sectionTitle { font-size:20px; }
-        QPushButton { background:%2; border:1px solid %5; border-radius:8px; padding:6px 12px; min-height:18px; font-weight:400; }
-        QPushButton:hover, QToolButton:hover { background:%6; }
-        QPushButton:pressed { background:%1; }
-        QPushButton:disabled { color:%4; background:%1; }
-        QPushButton#primary, QPushButton[primary="true"] { background:#0067c0; color:white; border:1px solid #0067c0; font-weight:600; }
-        QPushButton#primary:hover, QPushButton[primary="true"]:hover { background:#1975c5; }
-        QPushButton#primary:disabled, QPushButton[primary="true"]:disabled { background:%6; border-color:%5; color:%4; }
-        QPushButton[danger="true"] { color:#b65337; }
-        QPushButton[compactTask="true"] { min-height:0; min-width:0; padding:0 8px; border-radius:6px; font-size:12px; font-weight:500; background:%6; color:#0067c0; border:1px solid %5; }
-        QPushButton[compactTask="true"]:hover { border-color:#0067c0; }
-        QPushButton[compactTask="true"][danger="true"] { color:#bd4e53; }
-        QPushButton[compactTask="true"][taskActionRole="run"] { background:#0067c0; border-color:#0067c0; color:white; font-weight:600; }
-        QPushButton[compactTask="true"][taskActionRole="run"]:hover { background:#1975c5; border-color:#1975c5; }
-        QPushButton[compactTask="true"][taskActionRole="run"]:disabled { background:%6; color:%4; border-color:%5; }
-        QPushButton[compactTask="true"][taskActionRole="pause"] { background:%2; color:%3; border-color:%5; }
-        QPushButton[compactTask="true"][taskActionRole="stop"], QPushButton[compactTask="true"][taskActionRole="cancel"] { background:%2; color:#c44d59; border-color:#dfbac0; }
-        QToolButton#taskSchedule, QToolButton#taskSettings { background:%2; border:1px solid %5; border-radius:6px; padding:0; font-size:12px; }
-        QToolButton#taskSchedule:hover, QToolButton#taskSettings:hover { background:%6; border-color:#0067c0; }
+        QLabel#sectionTitle { font-size:24px; font-weight:700; }
+
         QLineEdit#taskSearch { border-radius:8px; }
         QLabel#tasksEmpty { color:%4; font-size:14px; padding:32px 0; }
-        QPushButton[chip="true"] { min-height:0; padding:5px 12px; border-radius:7px; font-size:12px; }
-        QPushButton[chip="true"]:checked { color:#0067c0; border-color:#0067c0; background:%6; }
-        QPushButton#disclosure { background:transparent; border:0; text-align:left; padding:5px 8px; }
-        QPushButton#disclosure:hover { background:%6; }
-        QToolButton { background:transparent; border:0; border-radius:4px; padding:4px; }
-        QToolButton#closeButton:hover { background:#c42b1c; color:white; }
+
         QLineEdit, QComboBox, QSpinBox, QDoubleSpinBox, QDateEdit, QTimeEdit, QPlainTextEdit, QTextBrowser {
             background:%2; color:%3; border:1px solid %5;
             border-radius:7px; padding:7px 10px; selection-background-color:#0067c0;
@@ -411,7 +387,7 @@ QString stylesheet(bool dark, const QColor &accent) {
         QTableWidget#workshopTable { border:0; background:transparent; }
         QTimeEdit#scheduleTime { font-size:21px; font-weight:600; padding:7px 10px; min-height:26px; }
         QLineEdit:focus, QSpinBox:focus, QDoubleSpinBox:focus, QDateEdit:focus, QTimeEdit:focus, QPlainTextEdit:focus { border:1px solid #0067c0; }
-        QComboBox { padding-right:28px; min-height:18px; }
+        QComboBox { combobox-popup:0; padding-right:28px; min-height:18px; }
         QComboBox::drop-down { subcontrol-origin:padding; subcontrol-position:top right;
             width:26px; border:0; border-top-right-radius:5px; border-bottom-right-radius:5px; }
         QComboBox::down-arrow { image:url(:/classic-ui/down-%7.png); width:12px; height:12px; }
@@ -420,7 +396,7 @@ QString stylesheet(bool dark, const QColor &accent) {
         QSlider::groove:horizontal { height:4px; background:%5; border-radius:2px; }
         QSlider::sub-page:horizontal { background:#0067c0; border-radius:2px; }
         QSlider::handle:horizontal { width:14px; margin:-5px 0; border-radius:7px;
-            background:#0067c0; border:2px solid %2; }
+            background:#0067c0; border:0; }
         QSlider::handle:horizontal:hover { background:#1975c5; }
         QAbstractSpinBox { padding-right:30px; }
         QSpinBox::up-button, QDoubleSpinBox::up-button, QTimeEdit::up-button {
@@ -436,12 +412,20 @@ QString stylesheet(bool dark, const QColor &accent) {
         QDateEdit::down-arrow { image:url(:/classic-ui/down-%7.png); width:12px; height:12px; }
         QListWidget { background:%2; border:1px solid %5; border-radius:12px; padding:6px; outline:0; }
         QListWidget::item { min-height:32px; padding:6px 10px; border-radius:7px; margin:2px 0; }
-        QListWidget::item:selected { color:%3; background:%6; border-left:3px solid #0067c0; }
+        QListWidget::item:selected { color:%3; background:%6; }
         QListWidget#navigation, QListWidget#bottomNavigation { background:transparent; border:0; padding:4px; }
         QListWidget#navigation::item, QListWidget#bottomNavigation::item { min-height:32px; padding:2px 12px; margin:2px 1px; border-radius:6px; }
-        QListWidget#navigation::item:selected, QListWidget#bottomNavigation::item:selected { color:#0067c0; border-left:2px solid #0067c0; }
+        QListWidget[compactNavigation="true"]::item { padding:2px 10px; margin:2px 0; }
+        QListWidget#navigation::item:selected, QListWidget#bottomNavigation::item:selected { background:%6; color:%3; }
         QListWidget#teamList { background:transparent; border:0; padding:4px; }
         QListWidget#teamList::item { min-height:32px; padding:2px 4px; margin:2px 0; }
+        QListWidget#endgameModes { background:transparent; border:0; padding:0; }
+        QListWidget#endgameTeamSlots { background:%1; border:1px solid %5; border-radius:12px; padding:3px; }
+        QListWidget#queueItems { background:transparent; border:0; padding:2px; }
+        QListWidget#queueItems::item { min-height:42px; padding:7px 12px; margin:3px 0; border:1px solid %5; border-radius:8px; background:%2; }
+        QListWidget#queueItems::item:selected { background:%6; border:0; }
+        QListWidget#queueItems::indicator { width:16px; height:16px; border:1px solid %5; border-radius:4px; background:%1; }
+        QListWidget#queueItems::indicator:checked { background:#0067c0; border-color:#0067c0; image:url(:/classic-ui/check.png); }
         QScrollArea { background:transparent; border:0; }
         QScrollArea>QWidget>QWidget { background:transparent; }
         QScrollBar:vertical { background:transparent; width:10px; margin:2px; }
@@ -452,10 +436,7 @@ QString stylesheet(bool dark, const QColor &accent) {
         QScrollBar::handle:horizontal { background:#a3adbd; min-width:32px; border-radius:3px; }
         QScrollBar::add-line:horizontal, QScrollBar::sub-line:horizontal { width:0; }
         QScrollBar::add-page:horizontal, QScrollBar::sub-page:horizontal { background:none; }
-        QCheckBox { spacing:7px; background:transparent; }
-        QCheckBox::indicator { width:18px; height:18px; border:1px solid #999999; border-radius:4px; background:%2; }
-        QCheckBox::indicator:checked { background:#0067c0; border-color:#0067c0; image:url(:/classic-ui/check.png); }
-        QCheckBox::indicator:checked:hover { background:#1975c5; }
+
         QSplitter::handle { background:transparent; width:8px; }
         QTableWidget { background:%2; border:1px solid %5; border-radius:12px; gridline-color:%5; outline:0; selection-background-color:%6; selection-color:%3; }
         QTableWidget::item { padding:8px; border-bottom:1px solid %5; }
@@ -466,11 +447,9 @@ QString stylesheet(bool dark, const QColor &accent) {
         QMenu::item { border-radius:5px; padding:8px 24px; }
         QMenu::item:selected { background:%6; }
         QRadioButton { spacing:8px; min-height:28px; }
-        QRadioButton::indicator { width:16px; height:16px; border-radius:9px; border:1px solid %5; background:%2; }
-        QRadioButton::indicator:checked { border:5px solid #0067c0; background:%2; }
-        QTabWidget::pane { border:1px solid %5; background:%2; border-radius:10px; }
-        QTabBar::tab { background:transparent; padding:10px 18px; border-bottom:2px solid transparent; }
-        QTabBar::tab:selected { border-bottom-color:#0067c0; }
+
+        QRadioButton#endgameRecognitionMode, QRadioButton#endgameForcedMode { min-height:72px; }
+
     )")
                       .arg(background, card, foreground, muted, border, hover, dark ? "dark" : "light");
     result += QString(R"(
@@ -481,14 +460,251 @@ QString stylesheet(bool dark, const QColor &accent) {
         }
     )").arg(dark ? "#ffd783" : "#805100", dark ? "#352c1c" : "#fff6dc",
            dark ? "#6b5525" : "#f0cf78", dark ? "#f5c65d" : "#d99400");
+    if (dark) result += R"(
+        QListWidget#endgameTeamSlots { background:qradialgradient(cx:0.5, cy:0.9, radius:0.85, fx:0.5, fy:0.9, stop:0 #302759, stop:0.55 #1c1e36, stop:1 #121522); }
+    )";
     result.replace("#0067c0", accent.name());
     result.replace("#1975c5", accent.lighter(110).name());
-    if (dark) {
-        result.replace("#c44d59", "#ffa2af");
-        result.replace("#dfbac0", "#71434a");
-    }
+
     if (qApp->palette().color(QPalette::HighlightedText).lightness() < 128)
         result.replace("color:white", "color:#101010");
+    result+=R"(
+
+        QToolButton#dockToggle { border:0; padding:3px 9px; font-size:11px; }
+        QLabel#statNumber { font-size:25px; font-weight:700; }
+        QLabel#dockKey { font-size:13px; }
+        QLabel#accentText { font-weight:600; }
+        QTableWidget#dockQueue { outline:none; border:none; }
+        QTableWidget#dockQueue::item { padding:4px 8px; border:0; }
+        QTableWidget#dockQueue QHeaderView::section { padding:4px 8px; border:0; }
+        QFrame#dockSurface QPushButton { min-height:0; padding:4px 10px; }
+        QPushButton[modeSelect="true"] { text-align:left; padding:5px 14px; border-radius:9px; }
+        QScrollBar:vertical { width:9px; background:transparent; margin:0; }
+        QScrollBar::handle:vertical { background:#626b87; min-height:28px; border-radius:4px; }
+        QScrollBar::add-line:vertical,QScrollBar::sub-line:vertical { height:0; border:0; }
+        QScrollBar::add-page:vertical,QScrollBar::sub-page:vertical { background:none; }
+        QWidget[compactFields="true"] QWidget#configRow { min-height:34px; }
+    )";
+    if(dark) result+=R"(
+
+        QTableWidget#dockQueue { background:#181d2d; alternate-background-color:#1c2234; selection-background-color:#352d5c; selection-color:white; }
+        QTableWidget#dockQueue QHeaderView::section { background:#252b41; color:#cdd4e8; }
+
+        QLabel#accentText, QLabel#taskVariant { color:#d1bbff; }
+
+        QComboBox,QSpinBox,QDoubleSpinBox,QLineEdit { background:#21283b; border-color:#404961; }
+    )";
+    if(dark)result+=R"(
+        QWidget#titleBar { background:#171e30; border-bottom:1px solid #333c52; }
+        QStackedWidget#classicPages, QWidget#workspaceBanner { background:transparent; border:0; }
+
+        QLabel#pageTitle { font-size:24px; font-weight:700; color:#f7f7fc; margin:0; }
+        QLabel#pageSub { font-size:14px; color:#bdc3d5; }
+        QLabel#caption,QLabel[caption="true"] {color:#b6bdd2;}
+        QLabel#detailTitle { font-size:17px; font-weight:650; color:#f3f4fa; }
+        QLabel#statNumber { font-size:30px; font-weight:700; color:#f6f6fc; }
+        QLabel#applicationStatus { border-top:1px solid rgba(115,121,163,55); background:rgba(15,20,34,120); color:#bcc1d6; font-size:12px; }
+        QLabel#statFlag { background:#302e50; color:#cfc1ff; border:1px solid #5a4b8f; border-radius:7px; padding:2px 6px; font-size:11px; }
+        QLabel#statFlag[online="true"] { background:#18373c; border-color:#2f766d; color:#91efcb; }
+        QFrame#classicCard,QFrame[classicCard="true"] {
+            background:qlineargradient(x1:0,y1:0,x2:.95,y2:1,stop:0 rgba(29,35,53,251),stop:.57 rgba(23,29,45,247),stop:1 rgba(26,31,49,247));
+            border:1px solid #3d445c; border-radius:12px;
+        }
+        QFrame#dockSurface {
+            background:qlineargradient(x1:0,y1:0,x2:1,y2:.25,stop:0 rgba(32,34,59,244),stop:.3 rgba(20,25,42,247),stop:.8 rgba(22,27,44,247),stop:1 rgba(28,29,51,243));
+            border:1px solid #686283; border-radius:15px;
+        }
+
+        QTableWidget#dockQueue { background:#181e30; alternate-background-color:#1a2032; border:0; }
+        QTableWidget#dockQueue QHeaderView::section { color:#d4d8e9; font-size:13px; padding:4px 9px; background:#252c43; border:0; }
+
+        QFrame#hairline { background:#363d53; border:none; }
+        QLabel#sharedLabel { border:1px solid #474762; background:#23243c; color:#d2b6ff; border-radius:8px; font-size:13px; }
+        QListWidget#endgameModes { background:transparent; border:0; outline:none; padding:0; }
+        QListWidget#endgameTeamSlots { background:qradialgradient(cx:.52,cy:1,radius:.83,fx:.52,fy:1,stop:0 #2c2450,stop:.68 #161a2c,stop:1 #121728);border:1px solid #343b56;border-radius:8px;outline:none; }
+        QPushButton[dailyHop="true"] { text-align:left; font-size:15px; font-weight:600; padding:6px 9px; border-radius:10px; }
+        QWidget#formationPresets { background:rgba(23,27,47,216);border:1px solid rgba(145,145,190,85);border-radius:11px; }
+        QWidget#guidePresets QPushButton { min-height:18px; padding:4px 8px; }
+QWidget#guidePresets QComboBox { min-height:18px; padding:4px 22px 4px 7px; }
+QWidget#formationPresets QPushButton { min-height:18px; padding:4px 8px; }
+        QWidget#formationPresets QComboBox { padding:4px 22px 4px 7px; }
+
+        QFrame#classicCard QLabel#detailTitle { font-size:18px; font-weight:600; color:#f4f7ff; }
+        QWidget#endgame QPushButton[chip="true"] { min-height:0; padding:4px 7px; font-size:12px; }
+        QWidget#endgame QComboBox { min-width:0; }
+        QFrame#battleStart { border:0; background:transparent; }
+        QPushButton[stepper="true"] { min-height:18px; padding:0; font-size:16px; }
+        QSpinBox#f2TargetRow { padding:4px 5px; font-size:15px; }
+        QLabel#statNumber[estimateTone="gold"] { color:#f2cb87; }
+        QLabel#statNumber[estimateTone="mint"] { color:#a0efce; }
+        QLabel#fixedProtection { color:#e1d3ff;background:#302b4a;border:1px solid #5b4d86;border-radius:6px;padding:2px 6px;font-size:12px; }
+        QFrame#dailyPlanUnit {
+            background:qlineargradient(x1:0,y1:0,x2:1,y2:1,stop:0 #242c43,stop:1 #20263a);
+            border:1px solid #434a61;border-radius:10px;
+        }
+        QFrame#dailyPlanUnit QLabel#cardTitle { font-size:14px; font-weight:600; color:#f2f4ff; }
+        QFrame#dailyPlanUnit QLabel#caption, QWidget#dailyStep QLabel { color:#c6cce0;font-size:13px; }
+        QFrame#dailyPlanUnit QLabel#dailyBudget { color:#91dec1;font-size:12px; }
+        QWidget#dailyStep QSpinBox, QWidget#dailyPlan QComboBox { padding:0 3px;min-height:22px;background:#1a2032;border-radius:5px; }
+
+        QFrame#dailyPlanUnit QToolButton[teamSegment="true"] { padding:3px 1px; font-size:13px; }
+
+        QWidget#dailyPlanToolbar QPushButton { min-height:17px;padding:4px 7px; }
+        QFrame#dailyTeamPreview,QFrame#targetSummaryCard { background:qlineargradient(x1:0,y1:0,x2:1,y2:1,stop:0 #282e46,stop:1 #1d2436); border:1px solid #424b66; border-radius:9px; }
+
+        QFrame#keyBinding { background:#232a40; border:1px solid #434d65; border-radius:8px; }
+        QLabel#keyCap { padding:4px 9px; min-width:25px; border:0; border-radius:6px;color:#eadbff;background:#3a345a;font-weight:600; }
+        QLabel#keyCaption { font-size:14px; color:#e8eaf4; }
+        QLabel#profileLocation { border:1px solid #424e67; border-radius:6px;padding:8px; background:#272e45; color:#cdd6f0; }
+
+        QPlainTextEdit#logs,QPlainTextEdit#filteredLog,QPlainTextEdit#teamReadOnly,QPlainTextEdit#axisEventJson {
+            background:#101525;border:1px solid #3c455e;border-radius:9px; padding:9px;
+            font-family:'Cascadia Mono','Consolas','Microsoft YaHei UI';font-size:13px;color:#e2e4ec;
+        }
+        QListView#localFormationList,QListWidget#workshopSummaries { border:none; padding:0; background:transparent; }
+        QListWidget#axisEventList { background:#171d31; border:1px solid #3d465e; border-radius:8px; padding:3px; }
+        QListWidget#axisEventList::item { min-height:23px; padding:4px 8px; }
+        QFrame#metricRule { background:#3b435d; border:0; border-radius:2px; }
+        QSlider::groove:horizontal { height:5px; background:#3b435a; border-radius:2px; }
+        QSlider::sub-page:horizontal { background:#9473ed; border-radius:2px; }
+        QSlider::handle:horizontal { width:14px; margin:-5px 0; border-radius:7px; background:#b29af6; border:0; }
+        QSlider::handle:horizontal:hover { background:#d6baff; }
+        QLabel#targetLine { color:#c9b2ff; font-size:22px; font-weight:700; }
+
+        QTreeWidget#echoReviewList { border:1px solid #404961; border-radius:8px; background:#171c2e; outline:none; }
+        QTreeWidget#echoReviewList::item { padding:6px; }
+        QWidget#daily QProgressBar { border:0;background:#313853;border-radius:4px; }
+        QWidget#daily QProgressBar::chunk{ background:qlineargradient(x1:0,y1:0,x2:1,y2:0,stop:0 #6948d1,stop:1 #bd87ff);border-radius:4px; }
+        QListWidget#queuePlans { border:0; background:transparent; padding:0; }
+        QLabel#queueCounts { font-size:13px; color:#e8defc; font-weight:600; padding:9px 0; border-top:1px solid #373e55; }
+        QPushButton[queueControl="true"] { padding:6px 9px; min-height:20px; font-size:13px; }
+
+        QComboBox,QSpinBox,QDoubleSpinBox,QLineEdit { background:#242a3e; border:1px solid #414961; border-radius:7px; }
+        QComboBox:focus,QSpinBox:focus,QDoubleSpinBox:focus,QLineEdit:focus { border:1px solid #a387fa; }
+
+    )";
+    if(!dark){
+        result+=QStringLiteral(R"(
+        QFrame#classicCard,QFrame[classicCard="true"] { background:#ffffff; border:1px solid %1; border-radius:12px; }
+        QLabel#caption,QLabel[caption="true"] { color:%2; }
+        QLabel#pageTitle { font-size:24px; font-weight:700; color:%3; margin:0; }
+        QLabel#pageSub { font-size:14px; color:%2; }
+        QLabel#detailTitle,QFrame#classicCard QLabel#detailTitle { font-size:18px; font-weight:600; color:%3; }
+        QLabel#accentText,QLabel#taskVariant { color:%4; }
+        QFrame#hairline,QFrame#metricRule { background:%1; border:none; }
+        QLabel#statFlag { background:%5; color:%4; border-radius:7px; padding:3px 6px; font-size:11px; }
+        QLabel#statFlag[online="true"] { background:#dff5ee; color:#106151; }
+        QLabel#statNumber { font-size:30px; color:%3; }
+        QLabel#statNumber[estimateTone="mint"] { color:#176146; }
+        QLabel#statNumber[estimateTone="gold"] { color:#86530b; }
+        QComboBox,QSpinBox,QDoubleSpinBox,QLineEdit,QPlainTextEdit { background:%6; border:1px solid %7; border-radius:7px; }
+        QComboBox:focus,QSpinBox:focus,QDoubleSpinBox:focus,QLineEdit:focus { border:1px solid %8; }
+        QFrame#dockSurface { background:#ffffff; border:1px solid %1; border-radius:15px; }
+        QTableWidget#dockQueue { background:#ffffff; alternate-background-color:%6; selection-background-color:%5; selection-color:%3; }
+        QTableWidget#dockQueue QHeaderView::section { background:%9; color:%2; font-size:13px; padding:4px 9px; }
+        QFrame#keyBinding { background:%9; border:1px solid %1; border-radius:8px; }
+        QLabel#keyCap { padding:4px 9px; min-width:25px; border:0; border-radius:6px; color:%4; background:%5; font-weight:600; }
+        QLabel#keyCaption { font-size:14px; color:%3; }
+        QLabel#profileLocation { border:1px solid %1; border-radius:6px; padding:8px; background:%6; color:%3; }
+        QPlainTextEdit#logs,QPlainTextEdit#filteredLog,QPlainTextEdit#teamReadOnly,QPlainTextEdit#axisEventJson {
+            background:%6; border:1px solid %1; border-radius:9px; padding:9px;
+            font-family:'Cascadia Mono','Consolas','Microsoft YaHei UI';font-size:13px;color:%3;
+        }
+        QWidget#guidePresets QPushButton,QWidget#formationPresets QPushButton { min-height:18px; padding:4px 8px; }
+        QWidget#guidePresets QComboBox,QWidget#formationPresets QComboBox { min-height:18px; padding:4px 22px 4px 7px; }
+        QFrame#battleStart { border:0; background:transparent; }
+        QWidget#endgame QPushButton[chip="true"] { min-height:0; padding:4px 7px; font-size:12px; }
+        QListView#localFormationList,QListWidget#workshopSummaries,QListWidget#queuePlans { border:0; padding:0; background:transparent; }
+        QLabel#queueCounts { font-size:13px; color:%4; font-weight:600; padding:9px 0; border-top:1px solid %1; }
+        QPushButton[queueControl="true"] { padding:6px 9px; min-height:20px; font-size:13px; }
+        QSlider::groove:horizontal { height:5px; background:%1; border-radius:2px; }
+        QSlider::sub-page:horizontal { background:%8; border-radius:2px; }
+        QSlider::handle:horizontal { width:14px; margin:-5px 0; border-radius:7px; background:%8; border:0; }
+        QScrollBar::handle:vertical { background:%7; }
+        QToolButton[topPage]:checked { background:%5; color:%4; }
+        QComboBox QAbstractItemView { selection-background-color:%5; selection-color:%4; }
+        QLineEdit, QPlainTextEdit, QAbstractSpinBox { selection-color:white; selection-background-color:%8; }
+        QFrame#dailyPlanUnit, QFrame#dailyTeamPreview, QFrame#targetSummaryCard, QWidget#formationPresets {
+            background:%6; border:1px solid %1; border-radius:9px;
+        }
+        QProgressBar { background:%9; border:0; border-radius:3px; }
+        QProgressBar::chunk { background:%8; border-radius:3px; }
+        QLabel#targetLine { color:%4; font-size:22px; font-weight:700; }
+        QLabel#fixedProtection { color:%4; background:%5; border-radius:6px; padding:2px 6px; }
+        QLabel#executionCount { color:%4; }
+        QTableView, QTreeView { selection-background-color:%5; selection-color:%3; }
+        QMenu::item:selected { background:%5; color:%4; }
+        QWidget#dailyStep QSpinBox, QWidget#dailyPlan QComboBox { padding:0 3px; min-height:22px; border-radius:5px; }
+        QPushButton[stepper="true"] { min-height:18px; padding:0; font-size:16px; }
+        QSpinBox#f2TargetRow { padding:4px 5px; font-size:15px; }
+        QWidget#dailyPlanToolbar QPushButton { min-height:17px; padding:4px 7px; }
+        QFrame#dailyPlanUnit QToolButton[teamSegment="true"] { padding:3px 1px; font-size:13px; }
+    )").arg(d.line,d.muted,d.ink,d.onTint,d.tint,d.field,d.outline,d.accent,d.surface);
+    }
+    result += controls::buttons(dark);
+    // Keep contrast and row metrics consistent between the main view and its status panel.
+    result += QStringLiteral(R"qss(
+        QLabel#executionCount { color:%1; font-weight:600; }
+        QLabel[dockMarker] { font-weight:600; }
+        QLabel[dockMarker="0"] { color:%1; }
+        QLabel[dockMarker="1"] { color:%6; }
+        QProgressBar#executionProgress { border:0; border-radius:3px; background:%2; }
+        QProgressBar#executionProgress::chunk { background:%3; border-radius:3px; }
+        QTreeWidget#executionFlow { background:%4; border:1px solid %5; border-radius:8px; padding:3px; outline:0; }
+        QTreeWidget#executionFlow::item { padding:5px; }
+        QTreeWidget#executionFlow QHeaderView::section {
+            background:%2; color:%6; font-size:12px; font-weight:600; padding:6px 5px;
+        }
+        QScrollBar::handle:horizontal, QScrollBar::handle:vertical { background:%7; }
+        QScrollBar::handle:hover { background:%8; }
+        QMenu::item:disabled { color:%9; }
+        QToolTip { border-radius:5px; padding:6px 9px; }
+    )qss").arg(dark?"#c9b6ff":d.onTint, dark?"#2b344c":d.surface, dark?"#a58afa":d.accent,
+               dark?"#151c2d":d.field, dark?"#3d4863":d.line, dark?"#d3daef":d.muted,
+               dark?"#5b6682":d.outline, dark?"#8794b3":d.indicator, dark?"#9faac3":d.disabledInk);
+    result += QStringLiteral(R"qss(
+        QWidget#titleBar QToolButton[windowCaption="true"] {
+            background:%1; border-radius:0; border:0; padding:0;
+        }
+        QWidget#titleBar QToolButton[windowCaption="true"]:hover {background:%2;}
+        QWidget#titleBar QToolButton#closeButton:hover {background:#c42b1c;color:white;}
+    )qss").arg(dark?"#171e30":"#ffffff",dark?"#30394e":d.hover);
+    result += QStringLiteral(R"qss(
+        QLabel[dockMarker="2"] { color:%1; }
+        QLabel[dockMarker="3"] { color:%2; }
+    )qss").arg(dark?"#81d9c7":"#176146", dark?"#fc98b3":"#932139");
+    // Slots retain the same frame and padding when there are no records.
+    result += QStringLiteral(R"qss(
+        QListWidget#queuePlans, QListWidget#queueItems, QListWidget#teamList, QTableWidget#workshopTable, QFrame#workshopEditorFrame {
+            border:1px solid %1; background:%2; border-radius:9px; padding:4px;
+        }
+        QListWidget#queuePlans::viewport, QListWidget#queueItems::viewport, QListWidget#teamList::viewport,
+        QTableWidget#workshopTable::viewport { background:%2; }
+    )qss").arg(dark?"#424c65":d.line,dark?"#141c2c":d.field);
+    result += QStringLiteral(R"qss(
+        QWidget#dungeonTopTabs { background:%3; border:1px solid %4; border-radius:9px; }
+        QToolButton[dailyQuickAction="true"]:enabled {
+            background:%1; color:#ffffff; padding:1px 5px;
+        }
+        QToolButton[dailyQuickAction="true"]:enabled:hover { background:%2; }
+        QToolButton[dailyQuickAction="true"][dailyQuickStop="true"]:enabled { background:#842e39; }
+        QToolButton[dailyQuickAction="true"][dailyQuickStop="true"]:enabled:hover { background:#9a3744; }
+        QPushButton[workshopCommand="true"] { min-height:26px; padding:1px 7px; margin:0; }
+        QPushButton[workshopCommand="true"][primary="true"]:enabled { background:%1; color:white; }
+    )qss").arg(dark?QString("#6746be"):QString(controls::day().accent),dark?QString("#7654cf"):QString(controls::day().accentHover),
+               dark?QString("#161b2b"):QString(controls::day().field),dark?QString("#3d455e"):QString(controls::day().line));
+    result += QStringLiteral(R"qss(
+        QPushButton[queueQuickTile="true"] {
+            background:%1; color:%2; border:1px solid %3; border-radius:7px;
+            min-height:24px; padding:3px 2px; font-size:12px; font-weight:500;
+        }
+        QPushButton[queueQuickTile="true"]:hover:enabled,
+        QPushButton[queueQuickTile="true"]:focus:enabled { background:%4; border-color:%5; }
+        QPushButton[queueQuickTile="true"]:pressed:enabled { background:%4; color:%2; border-color:%5; }
+        QPushButton[queueQuickTile="true"]:disabled { background:%1; color:%6; }
+    )qss").arg(dark?"#1c2336":"#ffffff",dark?"#e9edf8":controls::day().ink,
+               dark?"#414c65":controls::day().outline,dark?"#30315b":controls::day().tint,
+               dark?"#8e7bd8":controls::day().accent,dark?"#8390a8":controls::day().disabledInk);
     return result;
 }
 Switch::Switch(QWidget *parent) : QAbstractButton(parent) {
@@ -503,23 +719,50 @@ void Switch::paintEvent(QPaintEvent *) {
     const QColor text =
         palette().color(isEnabled() ? QPalette::Active : QPalette::Disabled, QPalette::WindowText);
     const bool trigger = property("triggerSwitch").toBool();
-    const QRectF track(trigger ? 0 : width() - 42, 5, 40, 20);
+    const QRectF track(trigger ? 2 : width() - 42, 5, 40, 20);
     const auto accent = palette().color(QPalette::Highlight);
-    p.setPen(isChecked() ? accent : palette().color(QPalette::Mid));
-    p.setBrush(isChecked() ? accent : Qt::transparent);
+    p.setPen(Qt::NoPen);
+    QColor fill = isChecked() ? accent : palette().color(QPalette::Midlight);
+    if (!isEnabled()) fill.setAlpha(125);
+    else if (underMouse()) fill = controls::dark() ? fill.lighter(114) : fill.darker(110);
+    if (hasFocus() && testAttribute(Qt::WA_KeyboardFocusChange)) {
+        p.setPen(QPen(controls::dark() ? QColor("#c5afff") : accent, 1.5));
+        p.drawRoundedRect(track.adjusted(-1, -2, 1, 2), 12, 12);
+        p.setPen(Qt::NoPen);
+    }
+    p.setBrush(fill);
     p.drawRoundedRect(track, 10, 10);
     p.setPen(Qt::NoPen);
-    p.setBrush(isChecked() ? Qt::white : text);
-    p.drawEllipse(QPointF(track.left() + (isChecked() ? 29 : 11), 15), 6, 6);
+    p.setBrush(Qt::white);
+    p.drawEllipse(QPointF(track.left() + (isChecked() ? 30 : 10), 15), 7, 7);
+    if(property("compactSwitch").toBool())return;
     p.setPen(text);
     p.drawText(trigger ? QRect(52, 0, 60, height()) : QRect(0, 0, 32, height()),
                Qt::AlignVCenter | (trigger ? Qt::AlignLeft : Qt::AlignRight),
                trigger ? (isChecked() ? "已启用" : "未启用") : (isChecked() ? "是" : "否"));
-    if (hasFocus()) {
-        p.setBrush(Qt::NoBrush);
-        p.setPen(text);
-        p.drawRoundedRect(rect().adjusted(1, 1, -1, -1), 4, 4);
-    }
+
+}
+void CenteredToolButton::paintEvent(QPaintEvent *) {
+    QStyleOptionToolButton option;
+    initStyleOption(&option);
+    QStylePainter painter(this);
+    auto frame = option;
+    frame.text.clear();
+    frame.icon = {};
+    painter.drawComplexControl(QStyle::CC_ToolButton, frame);
+    const bool enabled = option.state.testFlag(QStyle::State_Enabled);
+    const QSize iconBox = option.icon.isNull() ? QSize(0, 0) : option.iconSize;
+    const int gap = iconBox.width() && !option.text.isEmpty() ? 4 : 0;
+    const int textWidth = option.fontMetrics.horizontalAdvance(option.text);
+    const int x = (width() - iconBox.width() - gap - textWidth) / 2;
+    if (iconBox.width())
+        option.icon.paint(&painter, QRect(QPoint(x, (height() - iconBox.height()) / 2), iconBox),
+                          Qt::AlignCenter, enabled ? QIcon::Normal : QIcon::Disabled);
+    painter.setFont(option.font);
+    const auto textRole = enabled && property("dailyQuickAction").toBool()
+        ? QPalette::HighlightedText : QPalette::ButtonText;
+    painter.setPen(option.palette.color(enabled ? QPalette::Active : QPalette::Disabled, textRole));
+    painter.drawText(QRect(x + iconBox.width() + gap, 0, textWidth, height()), Qt::AlignCenter, option.text);
 }
 ExpandCard::ExpandCard(QString title, QString description, QWidget *parent) : QFrame(parent) {
     setObjectName("classicCard");
@@ -530,6 +773,7 @@ ExpandCard::ExpandCard(QString title, QString description, QWidget *parent) : QF
     layout->setSpacing(0);
     header_ = new QWidget;
     header_->setObjectName("cardHeader");
+    header_->setAttribute(Qt::WA_StyledBackground);
     header_->setMinimumHeight(description.isEmpty() ? 50 : 70);
     header_->setCursor(Qt::PointingHandCursor);
     auto headerLayout = new QHBoxLayout(header_);
@@ -538,6 +782,7 @@ ExpandCard::ExpandCard(QString title, QString description, QWidget *parent) : QF
     textLayout_ = new QVBoxLayout;
     textLayout_->setSpacing(3);
     title_ = new QLabel;
+    title_->setProperty("cardHeading", true);
     title_->setWordWrap(true);
     title_->setMinimumWidth(120);
     description_ = new QLabel;
@@ -550,7 +795,8 @@ ExpandCard::ExpandCard(QString title, QString description, QWidget *parent) : QF
     actions->setContentsMargins(0, 0, 0, 0);
     actions->setSpacing(8);
     headerLayout->addLayout(actions);
-    chevron_ = new QToolButton;
+    chevron_ = new CenteredToolButton;
+    chevron_->setCursor(Qt::PointingHandCursor);
     chevron_->setFixedSize(30, 30);
     setFluentIcon(chevron_, "ChevronDown");
     chevron_->setIconSize({10, 10});
@@ -585,38 +831,51 @@ void ExpandCard::setText(QString title, QString description) {
         variant->setVisible(!text.isEmpty());
     }
     if (property("compactHeader").toBool()) {
-        const auto symbol = title.section(' ', 0, 0);
+        const auto originalSymbol = title.section(' ', 0, 0);
+        auto visualSymbol = daily_routes::taskSymbol(property("taskId").toString());
+        if(originalSymbol=="⭐"&&visualSymbol.isEmpty()){
+            if(title.contains("每日"))visualSymbol="📅";
+            else if(title.contains("4C"))visualSymbol="🌀";
+            else if(title.contains("无音区"))visualSymbol="🌊";
+            else if(title.contains("凝素"))visualSymbol="⚒️";
+            else if(title.contains("模拟"))visualSymbol="🧪";
+        }
+        const auto symbol = visualSymbol.isEmpty()?originalSymbol:visualSymbol;
         QStringList codes;
         for (auto code : symbol.toUcs4())
             codes << QString::number(code, 16);
         const auto resource = QString(":/classic-emoji/%1/").arg(codes.join('-'));
-        if (QFile::exists(resource + "16.png")) {
-            if (!icon_) {
-                icon_ = new QLabel;
-                icon_->setObjectName("taskSymbol");
-                icon_->setFixedSize(32, 32);
-                icon_->setAlignment(Qt::AlignCenter);
-                qobject_cast<QHBoxLayout *>(header_->layout())->insertWidget(0, icon_);
-                header_->layout()->setSpacing(12);
-                icon_->installEventFilter(this);
-            }
-            QIcon image;
-            for (int size : {16, 20, 24, 32, 40, 48, 64})
-                image.addFile(resource + QString::number(size) + ".png", {size, size});
-            icon_->setPixmap(image.pixmap({16, 16}, devicePixelRatioF()));
-            icon_->setAccessibleName(symbol);
-            title = title.mid(symbol.size()).trimmed();
-        } else if (symbol == "👥") {
-            setHeaderIcon("People");
-            icon_->setObjectName("taskSymbol");
-            icon_->setFixedSize(32, 32);
-            icon_->setAlignment(Qt::AlignCenter);
-            title = title.mid(symbol.size()).trimmed();
+        const auto originalCodes=originalSymbol.toUcs4();
+        // Strip a leading pictogram once it already has its own icon slot.
+        if (title.size() > originalSymbol.size() && !originalCodes.isEmpty() &&
+            (QChar::category(originalCodes.front()) == QChar::Symbol_Other ||
+             originalCodes.front() >= 0x1F000))
+            title = title.mid(originalSymbol.size()).trimmed();
+        QString iconName = "Game";
+        if (symbol == "👥" || title.contains("队伍")) iconName = "People";
+        else if (title.contains("拾取") || title.contains("收集")) iconName = "Download";
+        else if (title.contains("登录") || title.contains("连接")) iconName = "Connect";
+        else if (title.contains("跳过")) iconName = "Play";
+        else if (title.contains("旅行") || title.contains("传送")) iconName = "Send";
+        else if (title.contains("鼠标")) iconName = "Setting";
+        setHeaderIcon(iconName);
+        if (QFile::exists(resource+"40.png")) {
+            icon_->setProperty("fluentIconLabel",QVariant());
+            icon_->setPixmap(QPixmap(resource+"40.png").scaled(18,18,Qt::KeepAspectRatio,Qt::SmoothTransformation));
         }
+        icon_->setObjectName("taskSymbol");
+        icon_->setFixedSize(32, 32);
+        icon_->setAlignment(Qt::AlignCenter);
+        icon_->installEventFilter(this);
+        header_->layout()->setSpacing(12);
     }
     title_->setText(title);
     title_->setToolTip(title);
-    description_->setText(property("compactHeader").toBool() ? description.simplified() : description);
+    const bool compact = property("compactHeader").toBool();
+    // The hardware placeholder repeats the Chinese text in English on a second line.
+    const auto summary = objectName() == "task-RemoteMouseResetTask"
+        ? description.section('\n', 0, 0) : description;
+    description_->setText(compact ? summary.simplified() : summary);
     description_->setToolTip(description);
     description_->setVisible(!description.isEmpty());
 }
@@ -625,13 +884,13 @@ void ExpandCard::setCompactHeader() {
         return;
     setProperty("compactHeader", true);
     setProperty("taskCard", true);
-    header_->setFixedHeight(76);
-    header_->layout()->setContentsMargins(16, 12, 16, 12);
+    header_->setMinimumHeight(76);
+    header_->layout()->setContentsMargins(16, 9, 16, 9);
     title_->setObjectName("cardTitle");
     title_->setWordWrap(false);
     title_->setMinimumWidth(0);
     title_->setMaximumWidth(QWIDGETSIZE_MAX);
-    description_->setWordWrap(false);
+    description_->setWordWrap(true);
     description_->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
     textLayout_->removeWidget(title_);
     auto titleRow = new QHBoxLayout;
@@ -645,11 +904,17 @@ void ExpandCard::setCompactHeader() {
     titleRow->addStretch();
     textLayout_->insertLayout(0, titleRow);
     textLayout_->setSpacing(4);
+    textLayout_->setAlignment(Qt::AlignVCenter);
     chevron_->setObjectName("taskSettings");
     chevron_->setText("设置");
     chevron_->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
-    chevron_->setFixedSize(64, 32);
+    chevron_->setFixedSize(72, 34);
     setText(title_->text(), description_->text());
+}
+void ExpandCard::useCenteredSettingsButton() {
+    chevron_->setFixedSize(CenteredToolButton::actionSize());
+    chevron_->setProperty("dailyHeaderAction", true);
+    setFluentIcon(chevron_, expanded_ ? "ChevronUp" : "ChevronDown");
 }
 void ExpandCard::setHeaderIcon(const QString &name) {
     if (!icon_) {
@@ -666,7 +931,7 @@ void ExpandCard::setExpanded(bool expanded) {
     expanded_ = expanded;
     body_->setVisible(expanded);
     setFluentIcon(chevron_, expanded ? "ChevronUp" : "ChevronDown");
-    chevron_->setIconSize({10, 10});
+    if(!chevron_->property("dailyHeaderAction").toBool())chevron_->setIconSize({10, 10});
     chevron_->setAccessibleName(expanded ? "收起设置" : "展开设置");
     if (onExpanded)
         onExpanded(expanded);
@@ -674,15 +939,31 @@ void ExpandCard::setExpanded(bool expanded) {
 TitleBar::TitleBar(QMainWindow *window, const QIcon &icon) : QWidget(window), window_(window) {
     setObjectName("titleBar");
     setAttribute(Qt::WA_StyledBackground);
+#ifdef OKWW_NATIVE_ONLY
     setFixedHeight(42);
+#else
+    setFixedHeight(60);
+#endif
     auto l = new QHBoxLayout(this);
     l->setContentsMargins(12, 0, 0, 0);
+#ifdef OKWW_NATIVE_ONLY
+    l->setSpacing(0);
+#else
     l->setSpacing(9);
+#endif
     auto logo = new QLabel;
-    logo->setPixmap(icon.pixmap(22, 22));
+#ifdef OKWW_NATIVE_ONLY
+    const auto badge=aurora::emblem(26);
+    logo->setPixmap(badge.isNull()?icon.pixmap(24,24):badge);
+#else
+    logo->setPixmap(icon.pixmap(28,28));
+#endif
     l->addWidget(logo);
-    auto title = new QLabel(product::title);
+    auto title = new QLabel(QStringLiteral("<b style=\"font-size:20px\">%1</b>  &nbsp; <span style=\"color:#8089a8\">│</span> &nbsp; 鸣潮自动化助手").arg(product::displayName.toHtmlEscaped()));
     title->setAttribute(Qt::WA_TransparentForMouseEvents);
+#ifdef OKWW_NATIVE_ONLY
+    title->setContentsMargins(8,0,0,0);
+#endif
     l->addWidget(title);
     l->addStretch();
     auto add = [&](char16_t glyph, QString tooltip, auto action) {
@@ -690,7 +971,12 @@ TitleBar::TitleBar(QMainWindow *window, const QIcon &icon) : QWidget(window), wi
         b->setProperty("uiGlyph", uint(glyph));
         b->setIcon(classic::icon(glyph));
         b->setToolTip(tooltip);
-        b->setFixedSize(46, 36);
+#ifdef OKWW_NATIVE_ONLY
+        b->setProperty("windowCaption",true);
+        b->setFixedSize(46,42);b->setIconSize({12,12});b->setAccessibleName(tooltip);
+#else
+        b->setFixedSize(46,36);
+#endif
         connect(b, &QToolButton::clicked, window, action);
         l->addWidget(b);
         return b;
@@ -699,6 +985,23 @@ TitleBar::TitleBar(QMainWindow *window, const QIcon &icon) : QWidget(window), wi
     maximize_ = add(0xe922, "最大化 / 还原",
                     [window] { window->isMaximized() ? window->showNormal() : window->showMaximized(); });
     add(0xe8bb, "关闭", [window] { window->close(); })->setObjectName("closeButton");
+#ifdef OKWW_NATIVE_ONLY
+    QTimer::singleShot(0,this,[this]{
+        auto *handle=window_->windowHandle();
+        if(!handle)return;
+        connect(handle,&QWindow::windowStateChanged,this,[this](Qt::WindowState state){
+            const auto glyph=(state==Qt::WindowMaximized)?char16_t(0xe923):char16_t(0xe922);
+            maximize_->setProperty("uiGlyph",uint(glyph));
+            maximize_->setIcon(classic::icon(glyph,palette().color(QPalette::WindowText)));
+        });
+    });
+#endif
+}
+void TitleBar::setCenterWidget(QWidget *widget) {
+    if (auto row = qobject_cast<QHBoxLayout *>(layout())) {
+        if (auto spacer = row->takeAt(2)) delete spacer;
+        row->insertWidget(2, widget, 1);
+    }
 }
 void TitleBar::mousePressEvent(QMouseEvent *e) {
     if (e->button() == Qt::LeftButton && window_->windowHandle())

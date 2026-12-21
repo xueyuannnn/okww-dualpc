@@ -6,14 +6,17 @@
 namespace okww::runtime {
 // ZIP32 is sufficient for the bounded diagnostic files. Screenshots are
 // already compressed, while reports and logs benefit from raw DEFLATE.
-inline QString writeDiagnosticArchive(const QDir &folder) {
+// Two disjoint closed manifests. The feedback writer stages only a filtered
+// replay and explicitly opted-in frames, never native or workshop log files.
+inline QString writeLocalArchive(const QDir &folder, const QString &axisDestination = {}) {
+    const bool axis = !axisDestination.isEmpty();
     const QFileInfo directory(folder.absolutePath());
     const auto root = directory.canonicalFilePath();
     const auto name = directory.fileName();
     static const QRegularExpression idPattern("^\\d{8}-\\d{6}-\\d{3}-[a-f0-9]{8}$");
     if (root.isEmpty() || !idPattern.match(name).hasMatch())
         fail("诊断目录无效");
-    const auto path = folder.absoluteFilePath("../OKWW-diagnostic-" + name + ".zip");
+    const auto path = axis ? axisDestination : folder.absoluteFilePath("../OKWW-diagnostic-" + name + ".zip");
     QSaveFile file(path);
     if (!file.open(QIODevice::WriteOnly))
         fail(file.errorString());
@@ -39,12 +42,17 @@ inline QString writeDiagnosticArchive(const QDir &folder) {
         files.append(QString(step) + "report.json");
         files.append(QString(step) + "screenshot.png");
     }
+    if (axis) {
+        files = QStringList{"axis.json"};
+        for (int i = 1; i <= 6; ++i)
+            files.append(QString("frame-%1.png").arg(i, 2, 10, QChar('0')));
+    }
     for (const auto &relative : files) {
         const QFileInfo info(folder.filePath(relative));
-        if (!info.exists() && relative != "report.json")
+        if (!info.exists() && relative != (axis ? "axis.json" : "report.json"))
             continue;
         const bool image = relative.endsWith(".png");
-        const auto limit = image ? 32 * 1024 * 1024 : 2 * 1024 * 1024;
+        const auto limit = image ? 32 * 1024 * 1024 : (axis ? 16 : 2) * 1024 * 1024;
         if (!info.isFile() || info.isSymLink() || info.size() > limit ||
             info.canonicalFilePath().compare(root + '/' + relative, Qt::CaseInsensitive) != 0)
             fail("无法打包诊断文件 " + relative);
@@ -109,5 +117,8 @@ inline QString writeDiagnosticArchive(const QDir &folder) {
     if (zip.status() != QDataStream::Ok || !file.commit())
         fail("无法保存诊断 ZIP：" + file.errorString());
     return QDir::cleanPath(path);
+}
+inline QString writeDiagnosticArchive(const QDir &folder) {
+    return writeLocalArchive(folder);
 }
 } // namespace okww::runtime

@@ -53,6 +53,7 @@ class Backend {
     void arm(bool enabled);
     bool heartbeat();
     bool tryRecoverTaskHeartbeat();
+    bool waitingForCaptureAfterHeartbeat() const;
     QJsonObject testMove();
     bool physicalKeyDown(int vk);
     bool physicalHotkey(int vk);

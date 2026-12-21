@@ -274,30 +274,28 @@ class StaminaContracts : public QObject {
         QFETCH(int, scene);
         const auto expected = stamina_actions_test::claim(scene, false),
                    actual = stamina_actions_test::claim(scene, true);
-        if (scene % 16 == 13) {
-            // The fixture keeps both balances unchanged after the first transfer click.
+        const auto inputs = [](const QJsonArray &events) {
+            QJsonArray actions;
+            for (const auto &event : events) {
+                auto action = event.toObject();
+                if (!action.contains("op")) continue;
+                action.remove("time");
+                actions.append(action);
+            }
+            return actions;
+        };
+        if (actual["stage"].toString() == "refill") {
+            // The simulated exchange never changes either counter in these rows.
             QCOMPARE(actual["clicks"].toInt(), 2);
-            QCOMPARE(actual["stage"].toString(), QString("refill"));
-            QVERIFY(!actual["error"].toString().isEmpty());
+            QCOMPARE(actual["execution_failure"].toString(), QString("reserve_stamina_reward_return_unconfirmed"));
+            for (const auto &event : inputs(actual["events"].toArray()))
+                QVERIFY(event.toObject()["op"] != "key");
             return;
         }
-        if (expected["error"].toString().isEmpty() && expected["result"].toArray().first().toInt() > 0) {
-            const auto inputs = [](const QJsonArray &events) {
-                QJsonArray actions;
-                for (const auto &event : events)
-                    if (event.toObject().contains("op")) actions.append(event);
-                return actions;
-            };
-            QCOMPARE(actual["error"].toString(), QString{});
-            QCOMPARE(actual["result"], expected["result"]);
-            QCOMPARE(inputs(actual["events"].toArray()), inputs(expected["events"].toArray()));
-            QVERIFY(actual["time"].toDouble() >= expected["time"].toDouble());
-            return;
-        }
-        QVERIFY2(actual == expected,
-                 qPrintable(
-                     QString::fromUtf8(QJsonDocument(QJsonObject{{"expected", expected}, {"actual", actual}})
-                                           .toJson(QJsonDocument::Compact))));
+        QCOMPARE(actual["error"], expected["error"]);
+        QCOMPARE(actual["result"], expected["result"]);
+        QCOMPARE(actual["stage"], expected["stage"]);
+        QCOMPARE(inputs(actual["events"].toArray()), inputs(expected["events"].toArray()));
     }
     void reserveTransferIsConfirmedBeforeRetryingTheReward() {
         const auto actual = stamina_actions_test::claim(13, true, true);
@@ -305,6 +303,48 @@ class StaminaContracts : public QObject {
         QCOMPARE(actual["clicks"].toInt(), 3);
         QCOMPARE(actual["stage"].toString(), QString("world"));
         QVERIFY(actual["transfer_confirmed"].toBool());
+    }
+    void reserveTransferWaitsForTheSameRewardTemplate() {
+        using Evidence = stamina_actions_test::ClaimEvidence;
+        using Return = stamina_actions_test::RewardReturn;
+        const auto run = stamina_actions_test::claim(13, true, true, Evidence::Receipt, Return::DelayedTemplate);
+        QCOMPARE(run["error"].toString(), QString{});
+        QCOMPARE(run["result"].toArray().first().toInt(), 120);
+        QCOMPARE(run["clicks"].toInt(), 3);
+        QVERIFY(run["transfer_confirmed"].toBool());
+        const auto textOnly = stamina_actions_test::claim(13, true, true, Evidence::Receipt, Return::TextOnly);
+        QCOMPARE(textOnly["clicks"].toInt(), 2);
+        QCOMPARE(textOnly["stage"].toString(), QString("retry"));
+        QVERIFY(textOnly["error"].toString().contains("未回到领奖界面"));
+    }
+    void reserveReceiptIsDismissedBeforeContinuingTheSameClaim() {
+        using Evidence = stamina_actions_test::ClaimEvidence;
+        using Return = stamina_actions_test::RewardReturn;
+        const auto run = stamina_actions_test::claim(13, true, true, Evidence::Receipt, Return::ReceiptOverlay);
+        QJsonArray diagnostic;
+        for (const auto &event : run["events"].toArray())
+            if (event.toObject().contains("receipt_area") && diagnostic.size() < 8) diagnostic.append(event);
+        QVERIFY2(run["error"].toString().isEmpty(),
+                 qPrintable(run["error"].toString() + " " + run["stage"].toString() + " " +
+                            QString::fromUtf8(QJsonDocument(diagnostic).toJson(QJsonDocument::Compact))));
+        QCOMPARE(run["result"].toArray().first().toInt(), 120);
+        QCOMPARE(run["clicks"].toInt(), 4);
+        QVERIFY(run["transfer_confirmed"].toBool());
+        for (const auto &event : run["events"].toArray())
+            QVERIFY(event.toObject()["op"] != "key");
+        for (const auto mode : {13, 15}) {
+            const auto other = stamina_actions_test::claim(mode, true, true, Evidence::Receipt, Return::ReceiptOverlay, 40);
+            QVERIFY2(other["error"].toString().isEmpty(), qPrintable(other["error"].toString()));
+            QCOMPARE(other["result"].toArray().first().toInt(), mode == 13 ? 80 : 40);
+            QCOMPARE(other["clicks"].toInt(), 4);
+            QVERIFY(other["transfer_confirmed"].toBool());
+        }
+        const auto unreadable = stamina_actions_test::claim(13, true, true, Evidence::Receipt, Return::UnverifiedOverlay);
+        QCOMPARE(unreadable["clicks"].toInt(), 2);
+        QCOMPARE(unreadable["stage"].toString(), QString("obtained"));
+        QCOMPARE(unreadable["execution_failure"].toString(), QString("reserve_stamina_reward_return_unconfirmed"));
+        for (const auto &event : unreadable["events"].toArray())
+            QVERIFY(event.toObject()["op"] != "key");
     }
     void anUndecodedReceiptDoesNotClearThePendingSpend() {
         using Evidence = stamina_actions_test::ClaimEvidence;

@@ -50,7 +50,7 @@ class CombatVision {
     void reset();
     QRect box(const QString &name);
     std::optional<CharacterIdentity> character(int index, const CharacterState *previous = nullptr);
-    bool downedMember(int index, const QString &portrait);
+    bool downedMember(int index, const QString &portrait, bool highDifficulty = false, bool failedSwitch = false);
     void refreshCooldowns(int currentIndex);
     double cooldown(Skill skill, int index, const FreezeTimeline &time, double now) const;
     const QMap<int, Cooldowns> &cooldowns() const { return cooldowns_; }

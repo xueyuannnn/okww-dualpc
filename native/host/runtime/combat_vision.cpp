@@ -432,7 +432,7 @@ PartyHud CombatVision::party() {
 QRect CombatVision::box(const QString &name) {
     return context_.templates.box(name, {context_.frame.cols, context_.frame.rows});
 }
-bool CombatVision::downedMember(int index, const QString &portrait) {
+bool CombatVision::downedMember(int index, const QString &portrait, bool highDifficulty, bool failedSwitch) {
     const auto hud = party();
     const auto &frame = context_.frame;
     if (!hud.visible || hud.current < 0 || index < 0 || index >= hud.size || index == hud.current ||
@@ -460,13 +460,30 @@ bool CombatVision::downedMember(int index, const QString &portrait) {
         }
         return double(neutral) / double(image.total());
     };
-    if (neutralRatio(frame(cv::Rect(face.x(), face.y(), face.width(), face.height())), 14, 255) < .90 ||
-        neutralRatio(frame(cv::Rect(health.x(), health.y(), health.width(), health.height())), 17, 120) < .98)
+    const auto avatar=frame(cv::Rect(face.x(),face.y(),face.width(),face.height()));
+    const auto hp=frame(cv::Rect(health.x(),health.y(),health.width(),health.height()));
+    if (neutralRatio(avatar, highDifficulty ? 20 : 14, 255) < (highDifficulty ? .92 : .90))
         return false;
+    bool empty = neutralRatio(hp, highDifficulty ? 26 : 17,
+                              highDifficulty ? 135 : 120) >= (highDifficulty ? .91 : .98);
+    if (!empty && highDifficulty && failedSwitch) {
+        // The disabled HP line may sit a few pixels above the legacy box.
+        // Inspect its center only, and only after stable rejected switches.
+        for(int offset : {72,75,78}) {
+            const QRect line(area.left()+scaled(10),area.top()+scaled(offset),
+                             scaled(52),std::max(1,scaled(1)));
+            if(!line.isEmpty() && bounds.contains(line) &&
+               neutralRatio(frame(cv::Rect(line.x(),line.y(),line.width(),line.height())),42,140)>=.94) {
+                empty=true; break;
+            }
+        }
+    }
+    if (!empty) return false;
 
     // Naturally monochrome character portraits cannot confirm loss of colour.
     const auto reference = context_.templates.pattern(portrait, {frame.cols, frame.rows});
-    return !reference.empty() && reference.type() == CV_8UC3 && neutralRatio(reference, 24, 255) < .60;
+    return !reference.empty() && reference.type() == CV_8UC3 &&
+           ((highDifficulty && failedSwitch) || neutralRatio(reference, 24, 255) < .60);
 }
 std::optional<Match> CombatVision::best(QRect area, QStringList names, double threshold) {
     std::optional<Match> result, match;

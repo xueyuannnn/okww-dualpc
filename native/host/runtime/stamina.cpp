@@ -1,5 +1,6 @@
 #include "stamina.hpp"
 #include "navigation.hpp"
+#include "diagnostics.hpp"
 #include "workflow_abi.hpp"
 #include "multi_account.hpp"
 #include <QCryptographicHash>
@@ -56,9 +57,9 @@ namespace {
     case 409:
         fail("补充体力界面与已读数量不符，停止自动确认");
     case 410:
-        fail("补充备用体力后未回到领奖界面");
+        throw ExecutionFailure("补充备用体力后未回到领奖界面", "reserve_stamina_reward_return_unconfirmed");
     case 411:
-        fail("体力领奖结果未确认，不重复点击消耗按钮");
+        throw ExecutionFailure("体力领奖结果未确认，不重复点击消耗按钮", "stamina_reward_spend_unconfirmed");
     case 412:
         fail("魔方操作后体力变化未确认，已保留次数记录并停止继续消耗");
     case 413:
@@ -230,7 +231,7 @@ bool resourceBookVisible(TaskContext &c) {
     }
     return categories.size()>=2;
 }
-StaminaValues readStamina(TaskContext &c) {
+static StaminaValues observeStamina(TaskContext &c, bool waitForCounters) {
     QVector<TextLine> lines;
     QJsonArray samples;
     const auto iconCounters = [&]() -> StaminaValues {
@@ -271,7 +272,7 @@ StaminaValues readStamina(TaskContext &c) {
                                    {"lines",entries}});
         if(samples.size()>8)samples.removeFirst();
     };
-    const auto values = rust::workflowRun(rust::WorkflowMethod::ReadStamina, {},
+    const auto values = rust::workflowRun(rust::WorkflowMethod::ReadStamina, std::array{double(waitForCounters)},
                                           [&](rust::WorkflowOp op, const double *a, double *out) {
                                               switch (op) {
                                               case rust::WorkflowOp::Now: {
@@ -337,6 +338,10 @@ StaminaValues readStamina(TaskContext &c) {
     return {int(values[0]), int(values[1]), int(values[2])};
 }
 
+StaminaValues readStamina(TaskContext &c) {
+    return observeStamina(c, true);
+}
+
 StaminaSpend planStaminaSpend(StaminaValues before, int once, int remaining, bool exact, bool twice) {
     rust::Spend out{};
     if (!rust::okww_rs_plan_stamina(before.current, before.reserve, before.total, once, remaining, exact,
@@ -346,9 +351,10 @@ StaminaSpend planStaminaSpend(StaminaValues before, int once, int remaining, boo
 }
 
 StaminaSpend claimStamina(TaskContext &c, int once, int remaining, bool exact) {
+    if (c.state->staminaConfirmation == TaskState::StaminaConfirmation::Pending) cubeError(411);
     c.state->staminaConfirmation = TaskState::StaminaConfirmation::Ready;
     StaminaValues before;
-    std::optional<Match> button, retry;
+    std::optional<Match> button;
     QPoint point;
     uint64_t lastRewardFrame = 0;
     const std::array args{double(once), double(remaining), double(exact)};
@@ -388,6 +394,13 @@ StaminaSpend claimStamina(TaskContext &c, int once, int remaining, bool exact) {
                 break;
             }
             case rust::WorkflowOp::ReadBeforeStamina: {
+                if (a[0] != 0.) {
+                    const auto after = observeStamina(c, false);
+                    out[0] = after.current;
+                    out[1] = after.reserve;
+                    out[2] = after.total;
+                    break;
+                }
                 before = readStamina(c);
                 if (before.current < 0) {
                     const auto prompt = matchingText(
@@ -447,12 +460,17 @@ StaminaSpend claimStamina(TaskContext &c, int once, int remaining, bool exact) {
                     : matchingText(c.text(.16, .15, .48, .25, .7),
                         "^(?:补充结晶波片|補充結晶波片|Replenish\\s*Waveplates?)$");
                 if (!exchange && !replenish) {
-                    const auto prompt = matchingText(
-                        c.text(.35, .72, .68, .86, .65),
-                        "(?:点击空白处继续|點擊空白處繼續|Click\\s+anywhere\\s+to\\s+continue)");
-                    if (prompt) {
-                        c.clickRelative(.5, .78, .3);
-                        c.refresh();
+                    if (a[0] == 0.) break;
+                    const auto prompt = matchingText(c.text(.35, .84, .68, .96, .65),
+                        "^(?:点击空白处继续|點擊空白處繼續|Click\\s+anywhere\\s+to\\s+continue)[.。…]*$");
+                    if (!prompt) break;
+                    const auto heading = c.text(.38, .19, .62, .32, .7);
+                    const bool recognized = matchingText(heading, "^(?:获得|獲得|Obtained)$") ||
+                        (matchingText(heading, "^荻得$") &&
+                         matchingText(c.text(.46, .47, .56, .55, .65), "^[xX×]\\s*[1-9]\\d{0,3}$"));
+                    if (recognized) {
+                        point = prompt->box.center();
+                        out[0] = 3.;
                     }
                     break;
                 }
@@ -472,16 +490,6 @@ StaminaSpend claimStamina(TaskContext &c, int once, int remaining, bool exact) {
             }
             case rust::WorkflowOp::Key: {
                 c.key("esc", a[1]);
-                break;
-            }
-            case rust::WorkflowOp::FindRetryReward: {
-                retry = c.find(button->name);
-                out[0] = retry.has_value();
-                break;
-            }
-            case rust::WorkflowOp::ClickRetryReward: {
-                lastRewardFrame = c.frameVersion;
-                c.click(*retry, a[0]);
                 break;
             }
             case rust::WorkflowOp::ReadRewardSpendEvidence: {

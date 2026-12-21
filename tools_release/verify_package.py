@@ -8,6 +8,41 @@ from pathlib import Path, PurePosixPath
 import zipfile
 
 
+# The app can open with only Qt DLLs + the native catalog, yet the workshop
+# separately needs its manager, online-index dependencies and class loader.
+# Do not treat a native UI smoke pass as evidence of a complete distribution.
+WORKSHOP_REQUIRED = frozenset({
+    'workshop-engine/runtime/python.exe',
+    'workshop-engine/runtime/DLLs/_ssl.pyd',
+    'workshop-engine/runtime/Lib/ssl.py',
+    'workshop-engine/runtime/Lib/urllib/request.py',
+    'workshop-engine/runtime/Lib/site-packages/cv2/cv2.pyd',
+    'workshop-engine/runtime/Lib/site-packages/numpy/__init__.py',
+    'workshop-engine/vendor/ok-script/ok/__init__.py',
+    'workshop-engine/dualpc/compat.py',
+    'workshop-engine/dualpc/workshop_compat.py',
+    'workshop-engine/src/char/CustomCharLoader.py',
+    'workshop-engine/workshop/bridge/workshop_manager.py',
+    'workshop-engine/workshop/bridge/workshop_worker.py',
+    'workshop-engine/workshop/bridge/workshop_sync.py',
+    'workshop-engine/workshop/bridge/workshop_protocol.py',
+    'workshop-engine/workshop/bridge/workshop_diagnostics.py',
+    'workshop-engine/workshop/bridge/native_io.py',
+    'workshop-engine/workshop/bridge/scripts_store.py',
+    'workshop-engine/workshop/bridge/ui_text.py',
+})
+
+
+def check_full_workshop(manifest: dict) -> None:
+    if (manifest.get('variant') != 'full' or manifest.get('platform') != 'win10-11-x64' or
+            manifest.get('package_kind') == 'environment-update'):
+        return  # source/legacy/standalone environment/delta have different contracts
+    paths = {f['path'].casefold() for f in manifest['files'] if f.get('bytes', 0) > 0}
+    missing = sorted(n for n in WORKSHOP_REQUIRED if n.casefold() not in paths)
+    if missing:
+        raise RuntimeError('Missing or empty portable workshop components: ' + ', '.join(missing))
+
+
 def verify(archive: Path) -> dict:
     with zipfile.ZipFile(archive) as zipped:
         names = [entry.filename for entry in zipped.infolist() if not entry.is_dir()]
@@ -36,6 +71,7 @@ def verify(archive: Path) -> dict:
         if not manifest_name:
             raise RuntimeError("Package manifest missing")
         manifest = json.loads(zipped.read(manifest_name))
+        check_full_workshop(manifest)
         expected = {manifest_name}
         environment = {}
         cumulative = manifest.get('package_kind') == 'environment-update'

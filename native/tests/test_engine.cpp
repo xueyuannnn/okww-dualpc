@@ -52,14 +52,19 @@ class EngineTests final : public QObject {
             scriptManage(root, data.path(), {{"op", "save"}, {"script", id}, {"code", code}});
             return id;
         };
-        const auto trigger = createScript("SessionTick",
-            "from ok import TriggerTask\nfrom pathlib import Path\nclass SessionTick(TriggerTask):\n"
-            "    def run(self):\n        with Path(r'"+marker+"').open('a') as f: f.write('x')\n");
-        const auto task = createScript("Foreground",
-            "from ok import BaseTask\nfrom pathlib import Path\nclass Foreground(BaseTask):\n"
-            "    def run(self):\n        self.info_set('运行进度', {'stage':'联调进度','current':2,'total':5})\n        if Path(r'"+hold+"').exists():\n"
-            "            self.send_key_down('w')\n            self.mouse_down()\n"
-            "            while True: self.sleep(.05)\n");
+        QString trigger, task;
+        try {
+            trigger = createScript("SessionTick",
+                "from ok import TriggerTask\nfrom pathlib import Path\nclass SessionTick(TriggerTask):\n"
+                "    def run(self):\n        with Path(r'"+marker+"').open('a') as f: f.write('x')\n");
+            task = createScript("Foreground",
+                "from ok import BaseTask\nfrom pathlib import Path\nclass Foreground(BaseTask):\n"
+                "    def run(self):\n        self.info_set('运行进度', {'stage':'联调进度','current':2,'total':5})\n        if Path(r'"+hold+"').exists():\n"
+                "            self.send_key_down('w')\n            self.mouse_down()\n"
+                "            while True: self.sleep(.05)\n");
+        } catch (const std::exception &error) {
+            QFAIL(qPrintable(errorText(error)));
+        }
         Backend backend(false);
         backend.start(Config::defaults(), true);
         Engine engine(backend, root, data.path());
@@ -124,6 +129,44 @@ class EngineTests final : public QObject {
         QTRY_VERIFY_WITH_TIMEOUT(engine.idle() && quits == 1, 5000);
         QVERIFY(!backend.snapshot()["armed"].toBool());
         QCOMPARE(ticks(), pausedTicks);
+        backend.stop();
+    }
+    void foregroundReplacementReleasesPriorInput(){
+        const QString root=OKWW_SOURCE_ROOT;
+        QTemporaryDir data;QVERIFY(data.isValid());
+        writeJson(data.path()+"/dualpc.json",simulationConfig().json);
+        Profile profile(data.path()+"/configs-dualpc",root+"/native/resources/catalog.json");
+        for(auto value:profile.catalog()["tasks"].toArray()){
+            auto task=value.toObject();
+            if(task["trigger"].toBool())profile.set(task["id"].toString(),"_enabled",false);
+        }
+        const auto create=[&](const QString &name,const QString &key){
+            const auto id=scriptManage(root,data.path(),{{"op","create"},{"name",name}})["selected"].toString();
+            const auto code="from ok import BaseTask\nclass "+name+"(BaseTask):\n"
+                "    def run(self):\n        self.send_key_down('"+key+"')\n        while True: self.sleep(.05)\n";
+            scriptManage(root,data.path(),{{"op","save"},{"script",id},{"code",code}});return id;
+        };
+        const auto a=create("HandoffFirst","w"), b=create("HandoffSecond","d");
+        Backend backend(false);backend.start(Config::defaults(),true);
+        Engine engine(backend,root,data.path());
+        QString current;int errors=0;bool ready=false;
+        connect(&engine,&Engine::message,&engine,[&](QJsonObject event){
+            const auto kind=event["event"];
+            if(kind=="error")++errors;
+            if(kind=="catalog_changed")ready=true;
+            if(kind=="status")current=event["data"].toObject()["current"].toString();
+        });
+        engine.load();QTRY_VERIFY_WITH_TIMEOUT(ready,15000);
+        auto keys=[&]{return backend.snapshot()["box"].toObject()["keys"].toArray();};
+        engine.command({{"op","start"},{"task",a}});
+        QTRY_VERIFY_WITH_TIMEOUT(current==a&&keys().contains(26),15000);
+        engine.command({{"op","start"},{"task",b}});
+        QTRY_VERIFY_WITH_TIMEOUT(current==b&&keys().contains(7),15000);
+        QVERIFY(!keys().contains(26));QCOMPARE(errors,0);
+        engine.command({{"op","stop_task"}});
+        QTRY_VERIFY_WITH_TIMEOUT(current.isEmpty()&&keys().isEmpty(),15000);
+        engine.command({{"op","pause"}});
+        QTRY_VERIFY_WITH_TIMEOUT(engine.idle(),5000);
         backend.stop();
     }
     void unexpectedDeviceDisarmReportsFailureButExplicitPauseDoesNot() {

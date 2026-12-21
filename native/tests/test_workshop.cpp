@@ -143,9 +143,13 @@ class WorkshopTests final : public QObject {
             "        assert self.task.get_current_con() == .75\n");
         WorkshopHost host;
         host.desktop = host.sharedVision = true;
-        auto macro = store.create(store.selection(host), host);
-        macro->reset();
-        QVERIFY(macro->perform(host.entry()));
+        try {
+            auto macro = store.create(store.selection(host), host);
+            macro->reset();
+            QVERIFY(macro->perform(host.entry()));
+        } catch (const std::exception &error) {
+            QFAIL(qPrintable(errorText(error)));
+        }
         QCOMPARE(host.visionQueries, QStringList({"target", "skills", "concerto"}));
         QCOMPARE(host.suppliedFreezes.size(), 1);
         QCOMPARE(host.suppliedFreezes.first().toObject()["duration"].toDouble(), .3);

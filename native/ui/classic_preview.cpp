@@ -1,4 +1,5 @@
 #include "window.hpp"
+#include <QSaveFile>
 namespace okww {
 namespace {
 QString sampleFormat(PixelFormat format) {
@@ -58,7 +59,7 @@ void Window::refreshPreviewRecognition() {
         append(task, 15'000'000'000LL, false);
     }
     const auto text = lines.join('\n');
-    for (auto *view : {preview_, floatingPreview_})
+    for (auto *view : {preview_, floatingPreview_, overviewPreview_, devicePreview_})
         if (view) view->setRecognitionOverlay(text);
 }
 QString Window::previewSampleSource() const {
@@ -89,7 +90,7 @@ void Window::updatePreview() {
         return;
     QSize target;
     bool missingImage = false;
-    for (auto view : {preview_, floatingPreview_}) {
+    for (auto view : {preview_, floatingPreview_, overviewPreview_, devicePreview_}) {
         if (!view || !view->isVisible() || view->window()->isMinimized())
             continue;
         target = target.expandedTo(view->pixelSize());
@@ -106,11 +107,47 @@ void Window::updatePreview() {
     if (!image.isNull()) {
         ++previewFrames_;
         preview_->setImage(image);
+        if (overviewPreview_ && overviewPreview_->isVisible()) overviewPreview_->setImage(image);
+        if (devicePreview_ && devicePreview_->isVisible()) devicePreview_->setImage(image);
         if (floatingPreview_)
             floatingPreview_->setImage(image);
         if (previewSamplePosition_ && previewFrame_ && !previewSamples_.contains(previewSampleSource()))
             samplePreview(*previewSamplePosition_, false);
     }
+}
+QPushButton *Window::manualScreenshotButton(const QString &objectName, QWidget *parent) {
+    auto *button = new QPushButton("截图", parent);
+    button->setObjectName(objectName);
+    classic::setFluentIcon(button, "Zoom");
+    button->setToolTip("保存当前采集画面的原始分辨率 PNG");
+    connect(button, &QPushButton::clicked, this, [this, button] {
+        QString message;
+        try {
+            if (busy_)
+                fail("设备正在连接或断开，请稍候再截图。");
+            const auto frame = backend_.latestFrame();
+            if (!frame)
+                fail("还没有采集画面，请先连接设备。");
+            const auto folder = data_ + "/screenshots/manual";
+            if (!QDir().mkpath(folder))
+                fail("无法创建截图目录。");
+            const auto base = QDateTime::currentDateTime().toString("yyyyMMdd-HHmmss-zzz");
+            auto filename = base + ".png";
+            for (int suffix = 1; QFile::exists(folder + '/' + filename); ++suffix)
+                filename = base + '-' + QString::number(suffix) + ".png";
+            const auto path = folder + '/' + filename;
+            QSaveFile output(path);
+            if (!output.open(QIODevice::WriteOnly) || !frameImage(*frame).save(&output, "PNG") || !output.commit())
+                fail("截图保存失败。");
+            log("截图已保存：" + path);
+            message = "截图已保存 · " + filename;
+        } catch (const std::exception &e) {
+            message = errorText(e);
+            log(message);
+        }
+        QToolTip::showText(button->mapToGlobal(QPoint(0, button->height())), message, button);
+    });
+    return button;
 }
 void Window::savePreviewPreferences() {
     try {
@@ -157,13 +194,17 @@ QWidget *Window::buildClassicPreview() {
     floating->setObjectName("floatingPreviewToggle");
     classic::setFluentIcon(floating, "Link");
     actions->addWidget(floating);
+    actions->addWidget(manualScreenshotButton("pagePreviewScreenshot", card));
+    auto top = new QCheckBox("独立窗口始终置顶");
+    top->setObjectName("previewTopmost");
+    top->setChecked(previewOnTop_);
     auto recognition = new QCheckBox("显示识别监控");
     recognition->setObjectName("previewRecognitionToggle");
     recognition->setChecked(previewRecognition_);
-    connect(floating, &QPushButton::clicked, this, [this, recognition] {
+    connect(floating, &QPushButton::clicked, this, [this, recognition, top] {
         if (!floating_) {
             floating_ = new QWidget(nullptr, Qt::Window);
-            floating_->setWindowTitle(product::name + " · 画面预览");
+            floating_->setWindowTitle(product::displayName + " · 画面预览");
             auto content = new QVBoxLayout(floating_);
             content->setContentsMargins(2, 2, 2, 2);
             floatingPreview_ = new Preview;
@@ -177,7 +218,17 @@ QWidget *Window::buildClassicPreview() {
             monitor->setChecked(recognition->isChecked());
             connect(monitor, &QCheckBox::toggled, recognition, &QCheckBox::setChecked);
             connect(recognition, &QCheckBox::toggled, monitor, &QCheckBox::setChecked);
-            content->addWidget(monitor);
+            auto controls = new QHBoxLayout;
+            controls->addWidget(manualScreenshotButton("floatingPreviewScreenshot", floating_));
+            auto floatingTop = new QCheckBox("始终置顶", floating_);
+            floatingTop->setObjectName("floatingPreviewTopmost");
+            floatingTop->setChecked(top->isChecked());
+            connect(floatingTop, &QCheckBox::toggled, top, &QCheckBox::setChecked);
+            connect(top, &QCheckBox::toggled, floatingTop, &QCheckBox::setChecked);
+            controls->addWidget(floatingTop);
+            controls->addWidget(monitor);
+            controls->addStretch();
+            content->addLayout(controls);
             connect(floatingPreview_, &Preview::sampleRequested, this, [this](QPointF position) { samplePreview(position, true); });
             floating_->resize(960, 560);
             floating_->setWindowFlag(Qt::WindowStaysOnTopHint, previewOnTop_);
@@ -217,8 +268,6 @@ QWidget *Window::buildClassicPreview() {
     size->setCurrentIndex(std::max(0, size->findData(previewHeight_)));
     previewHeight_ = size->currentData().toInt();
     column("页面预览大小", size);
-    auto top = new QCheckBox("独立窗口始终置顶");
-    top->setChecked(previewOnTop_);
     column("窗口显示", top);
     layout->addLayout(columns);
     layout->addWidget(recognition);
@@ -265,8 +314,13 @@ QWidget *Window::buildClassicPreview() {
     connect(top, &QCheckBox::toggled, this, [this](bool on) {
         previewOnTop_ = on;
         if (floating_) {
+            const bool visible = floating_->isVisible();
+            const auto geometry = floating_->geometry();
+            const auto state = floating_->windowState();
             floating_->setWindowFlag(Qt::WindowStaysOnTopHint, on);
-            floating_->show();
+            floating_->setGeometry(geometry);
+            floating_->setWindowState(state);
+            if (visible) floating_->show();
         }
         savePreviewPreferences();
     });

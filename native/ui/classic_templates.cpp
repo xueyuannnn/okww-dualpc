@@ -169,7 +169,7 @@ QWidget *Window::templatesPage() {
     auto page = new QWidget;
     auto layout = new QVBoxLayout(page);
     layout->setContentsMargins(20, 16, 20, 16);
-    auto heading = new QLabel("模板");
+    auto heading = new QLabel("模板资源");
     heading->setObjectName("pageTitle");
     layout->addWidget(heading);
     auto bar = new QHBoxLayout;
@@ -190,7 +190,14 @@ QWidget *Window::templatesPage() {
     auto search = new QLineEdit;
     search->setObjectName("templateSearch");
     search->setPlaceholderText("按图片名称或模板名称搜索");
-    layout->addWidget(search);
+    auto galleryLayout = new QHBoxLayout;
+    auto galleryCard = new QFrame; galleryCard->setObjectName("classicCard");
+    auto gallery = new QVBoxLayout(galleryCard);
+    auto galleryHeader = new QHBoxLayout;
+    auto galleryTitle = new QLabel("图片库"); galleryTitle->setObjectName("detailTitle");
+    auto imageCount = new QLabel; imageCount->setObjectName("templateCount"); imageCount->setProperty("caption",true);
+    galleryHeader->addWidget(galleryTitle); galleryHeader->addStretch(); galleryHeader->addWidget(imageCount);
+    gallery->addLayout(galleryHeader); gallery->addWidget(search);
     auto grid = new QListWidget;
     grid->setObjectName("templateImages");
     grid->setViewMode(QListView::IconMode);
@@ -199,37 +206,61 @@ QWidget *Window::templatesPage() {
     grid->setIconSize({160, 100});
     grid->setGridSize({188, 150});
     grid->setWordWrap(true);
-    layout->addWidget(grid, 1);
+    gallery->addWidget(grid, 1);
+    auto empty = new QLabel; empty->setObjectName("templateEmpty"); empty->setAlignment(Qt::AlignCenter);
+    empty->setWordWrap(true); gallery->addWidget(empty,1);
+    galleryLayout->addWidget(galleryCard,3);
+    auto detailCard = new QFrame; detailCard->setObjectName("classicCard");
+    detailCard->setMinimumWidth(240); detailCard->setMaximumWidth(320);
+    auto details = new QVBoxLayout(detailCard);
+    auto detailHeading = new QLabel("选中图片"); detailHeading->setObjectName("detailTitle"); details->addWidget(detailHeading);
+    auto preview = new QLabel("选择图片后显示预览"); preview->setObjectName("templatePreview");
+    preview->setAlignment(Qt::AlignCenter); preview->setMinimumHeight(170); preview->setWordWrap(true);
+    details->addWidget(preview);
+    auto detailText = new QLabel("可通过截图或导入图片添加资源。"); detailText->setObjectName("templateDetail");
+    detailText->setWordWrap(true); detailText->setMinimumHeight(110);
+    detailText->setAlignment(Qt::AlignTop | Qt::AlignLeft);
+    detailText->setProperty("caption",true); details->addWidget(detailText);
+    details->addStretch(); galleryLayout->addWidget(detailCard,1);
+    layout->addLayout(galleryLayout, 1);
     auto caption =
         new QLabel("截图使用采集卡当前画面。双击图片可标注，模板随个人配置保存。相同名称不会覆盖内置模板。");
     caption->setObjectName("caption");
     caption->setWordWrap(true);
     layout->addWidget(caption);
     const auto folder = data_ + "/ok_templates";
-    const auto load = [grid, search, folder, edit, remove] {
+    const auto load = [grid, search, folder, edit, remove, imageCount, empty] {
         const int previous =
             grid->currentItem() ? grid->currentItem()->data(Qt::UserRole).toJsonObject()["id"].toInt() : -1;
         grid->clear();
         try {
-            for (auto value : runtime::TemplateStore(folder).images()) {
+            const auto images=runtime::TemplateStore(folder).images();
+            for (auto value : images) {
                 const auto image = value.toObject();
-                const auto title = image["file_name"].toString() + '\n' + image["labels"].toString();
-                if (!title.contains(search->text(), Qt::CaseInsensitive))
+                const auto fileName=image["file_name"].toString();
+                const auto labels=image["labels"].toString();
+                const auto searchable=fileName+'\n'+labels;
+                if (!searchable.contains(search->text(), Qt::CaseInsensitive))
                     continue;
+                const auto title=(labels.isEmpty()?QString("未标注"):labels)+'\n'+fileName;
                 auto item = new QListWidgetItem(title, grid);
                 QImage thumb(image["path"].toString());
                 item->setIcon(QPixmap::fromImage(
                     thumb.scaled(160, 100, Qt::KeepAspectRatio, Qt::SmoothTransformation)));
                 item->setData(Qt::UserRole, image);
-                item->setToolTip(title);
+                item->setToolTip(searchable);
                 if (image["id"].toInt() == previous)
                     grid->setCurrentItem(item);
             }
             edit->setEnabled(grid->currentItem());
             remove->setEnabled(grid->currentItem());
+            imageCount->setText(QString("%1 / %2 张").arg(grid->count()).arg(images.size()));
+            empty->setText(search->text().isEmpty()?"图片库为空\n使用上方截图或导入图片添加资源。":"没有匹配的图片或模板名称。");
+            empty->setVisible(grid->count()==0); grid->setVisible(grid->count()>0);
         } catch (const std::exception &error) {
-            auto item = new QListWidgetItem(errorText(error), grid);
-            item->setFlags(Qt::NoItemFlags);
+            edit->setEnabled(false); remove->setEnabled(false);
+            imageCount->setText("读取失败"); empty->setText("无法读取模板图片：\n"+errorText(error));
+            empty->show(); grid->hide();
         }
     };
     refreshTemplates_ = load;
@@ -259,9 +290,21 @@ QWidget *Window::templatesPage() {
         }
     });
     connect(search, &QLineEdit::textChanged, page, load);
-    connect(grid, &QListWidget::itemSelectionChanged, page, [grid, edit, remove] {
+    connect(grid, &QListWidget::itemSelectionChanged, page, [grid, edit, remove, preview, detailText] {
         edit->setEnabled(grid->currentItem());
         remove->setEnabled(grid->currentItem());
+        if(!grid->currentItem()) {
+            preview->setPixmap({}); preview->setText("选择图片后显示预览");
+            detailText->setText("可通过截图或导入图片添加资源。"); return;
+        }
+        const auto image=grid->currentItem()->data(Qt::UserRole).toJsonObject();
+        const QPixmap source(image["path"].toString());
+        if(source.isNull()) { preview->setPixmap({}); preview->setText("图片文件不可读取"); }
+        else preview->setPixmap(source.scaled(270,160,Qt::KeepAspectRatio,Qt::SmoothTransformation));
+        const auto labels=image["labels"].toString();
+        detailText->setText(QString("文件：%1\n尺寸：%2 × %3\n标注：%4")
+            .arg(image["file_name"].toString()).arg(image["width"].toInt()).arg(image["height"].toInt())
+            .arg(labels.isEmpty()?QString("尚未标注"):labels));
     });
     const auto open = [this, folder, grid, load] {
         if (!grid->currentItem())

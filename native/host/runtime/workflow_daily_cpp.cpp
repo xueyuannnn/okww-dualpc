@@ -758,14 +758,17 @@ void dailyRun(const WorkflowRunner &r, bool enhanced) {
 std::array<double, 3> claimStamina(const WorkflowRunner &r, double once, double remaining,
                                    bool exact) {
     r.action(Op::Sleep, {0.35});
-    const auto before = r.call(Op::ReadBeforeStamina);
+    const auto before = r.call(Op::ReadBeforeStamina, {0.});
     const bool twice = !r.flag(Op::SingleRewardMode);
     const auto plan = r.call(Op::PlanStaminaClaim,
                              {once, remaining, exact ? 1. : 0., twice ? 1. : 0.});
     if (plan[0] == 0.) {
         return plan;
     }
-    if (!r.flag(Op::FindRewardButton, {plan[0] == once ? 1. : 0.}) || !r.flag(Op::ClaimSign)) {
+    const auto rewardReady = [&] {
+        return r.flag(Op::FindRewardButton, {plan[0] == once ? 1. : 0.}) && r.flag(Op::ClaimSign);
+    };
+    if (!rewardReady()) {
         r.fail(415.);
     }
     if (r.flag(Op::HasInfo)) {
@@ -777,7 +780,7 @@ std::array<double, 3> claimStamina(const WorkflowRunner &r, double once, double 
         double firstDialog = 0.;
         if (!r.waitForInterval(
                 [&] {
-                    firstDialog = r.scalar(Op::PrepareReservePoint);
+                    firstDialog = r.scalar(Op::PrepareReservePoint, {0.});
                     return firstDialog != 0.;
                 },
                 4., 0.25)) {
@@ -785,40 +788,58 @@ std::array<double, 3> claimStamina(const WorkflowRunner &r, double once, double 
         }
         r.action(Op::ClickReservePoint, {1.});
         bool exchangeClicked = (firstDialog == 1.);
+        bool receiptDismissed = false;
         if (!r.waitForInterval(
                 [&] {
-                    const auto after = r.call(Op::ReadBeforeStamina);
-                    if (after[0] >= plan[0] - 1. &&
-                        (before[1] < 0. || after[1] < 0. || after[1] < before[1])) {
-                        return true;
+                    const double dialog = r.scalar(Op::PrepareReservePoint, {1.});
+                    if (dialog == 3.) {
+                        if (!receiptDismissed) {
+                            r.action(Op::ClickReservePoint, {0.3});
+                            receiptDismissed = true;
+                        }
+                        return false;
                     }
-                    if (!exchangeClicked && r.scalar(Op::PrepareReservePoint) == 1.) {
+                    if (!exchangeClicked && dialog == 1.) {
                         r.action(Op::ClickReservePoint, {1.});
                         exchangeClicked = true;
+                        return false;
+                    }
+                    if (!rewardReady() && !r.flag(Op::GemStaminaDialog)) {
+                        return false;
+                    }
+                    const auto after = r.call(Op::ReadBeforeStamina, {1.});
+                    if (after[0] >= plan[0] &&
+                        (before[1] < 0. || after[1] < 0. || after[1] < before[1])) {
+                        return true;
                     }
                     return false;
                 },
                 8., 0.25)) {
             r.fail(410.);
         }
-        if (r.flag(Op::GemStaminaDialog)) {
+        if (!rewardReady() && r.flag(Op::GemStaminaDialog)) {
             r.action(Op::Key, {0., 1.});
         }
-        if (!r.flag(Op::FindRetryReward) || !r.flag(Op::ClaimSign)) {
+        if (!r.waitForInterval(rewardReady, 4., 0.25)) {
             r.fail(410.);
         }
-        r.action(Op::ClickRetryReward, {1.});
+        r.action(Op::ClickRewardButton, {1.});
     }
+    int confirmedFrames = 0;
     if (!r.waitForInterval(
             [&] {
                 if (r.flag(Op::ClaimSign) || r.flag(Op::GemStaminaDialog)) {
+                    confirmedFrames = 0;
                     return false;
                 }
                 const auto ev = r.call(Op::ReadRewardSpendEvidence);
                 if (ev[2] == 0.) {
                     return false;
                 }
-                return ev[0] != 0. || (ev[1] >= 0. && std::abs(before[2] - ev[1] - plan[0]) <= 2.);
+                const bool observed = ev[0] != 0. ||
+                    (ev[1] >= 0. && std::abs(before[2] - ev[1] - plan[0]) <= 2.);
+                confirmedFrames = observed ? confirmedFrames + 1 : 0;
+                return confirmedFrames >= 2;
             },
             8., 0.25)) {
         r.fail(411.);
@@ -1022,20 +1043,23 @@ std::array<double, 3> staminaValues(const WorkflowRunner &r) {
     return {double(current), double(backup), double(current + backup)};
 }
 
-std::array<double, 3> readStamina(const WorkflowRunner &r) {
+std::array<double, 3> readStamina(const WorkflowRunner &r, bool waitForCounters) {
     std::array<double, 3> observed{-1., -1., -1.};
-    r.waitForInterval(
-        [&] {
-            r.action(Op::ReadStaminaText);
-            auto values = r.call(Op::StaminaTextValues);
-            if (values[0] < 0.) {
-                r.action(Op::ReadStaminaScaledText);
-                values = r.call(Op::StaminaTextValues);
-            }
-            observed = values;
-            return values[0] >= 0. && values[1] >= 0. && values[2] == values[0] + values[1];
-        },
-        10., 0.2);
+    const auto sample = [&] {
+        r.action(Op::ReadStaminaText);
+        auto values = r.call(Op::StaminaTextValues);
+        if (values[0] < 0.) {
+            r.action(Op::ReadStaminaScaledText);
+            values = r.call(Op::StaminaTextValues);
+        }
+        observed = values;
+        return values[0] >= 0. && values[1] >= 0. && values[2] == values[0] + values[1];
+    };
+    if (!waitForCounters) {
+        sample();
+        return observed;
+    }
+    r.waitForInterval(sample, 10., 0.2);
     if (observed[0] < 0.) {
         r.action(Op::StaminaReadDiagnostic);
     }
@@ -1428,7 +1452,7 @@ bool runStamina(const WorkflowRunner &r, WorkflowMethod method, const double *a,
         out = staminaValues(r);
         return true;
     case WorkflowMethod::ReadStamina:
-        out = readStamina(r);
+        out = readStamina(r, a[0] != 0.);
         return true;
     case WorkflowMethod::CubeLimit:
         out[0] = double(std::clamp(int(a[0]), 0, 4));

@@ -1,6 +1,24 @@
 #include "profile.hpp"
+#include "endgame_plan.hpp"
+#include <QFileInfo>
+#include <QFile>
 #include "workflow_abi.hpp"
 namespace okww::runtime {
+namespace {
+thread_local const Profile *overrideProfile = nullptr;
+thread_local QString overrideGroup;
+thread_local QJsonObject overrideValues;
+}
+Profile::ThreadOverride::ThreadOverride(const Profile &profile, QString group, QJsonObject values)
+    : previousProfile_(overrideProfile), previousGroup_(overrideGroup), previousValues_(overrideValues) {
+    overrideProfile=&profile; overrideGroup=std::move(group); overrideValues=std::move(values);
+}
+Profile::ThreadOverride::~ThreadOverride() { clear(); }
+void Profile::ThreadOverride::clear() {
+    if(!active_) return;
+    overrideProfile=previousProfile_; overrideGroup=std::move(previousGroup_);
+    overrideValues=std::move(previousValues_); active_=false;
+}
 Profile::RustResult Profile::rustProfile(int method, RustRequest request) {
     RustResult result;
     std::optional<std::unique_lock<std::recursive_mutex>> lock;
@@ -141,6 +159,13 @@ Profile::RustResult Profile::rustProfile(int method, RustRequest request) {
                 break;
             case rust::WorkflowOp::ProfileReadSavedConfig:
                 saved = readJson(filename(currentId));
+                // Missing plan in an older saved profile means the legacy
+                // full-range route, not the new blank 12-floor preset.
+                if(currentId=="TowerTask"&&config.contains(raid::planKey)&&!saved.contains(raid::planKey))
+                    config[raid::planKey]=QString{};
+                if(raid::supported(currentId)&&!saved.contains("Battle Start Mode")&&
+                   (saved.contains("Start with F")||saved.contains("Auto Combat")))
+                    saved["Battle Start Mode"]="legacy"; // old explicit switches, never reset to a new default
                 savedKeys = saved.keys();
                 break;
             case rust::WorkflowOp::ProfileSavedKeyCount:
@@ -152,6 +177,15 @@ Profile::RustResult Profile::rustProfile(int method, RustRequest request) {
                 break;
             }
             case rust::WorkflowOp::ProfileStoreInitialConfig:
+                // Respect the classic saved real-time switch even when no
+                // Global Battle Mode was present in a pre-Rev.10 profile.
+                if(currentId=="AutoCombatTask"&&config.contains("Global Battle Mode")){
+                    const auto mode=config.value("Global Battle Mode").toString();
+                    if(!config.value("_enabled").toBool()||(mode!="recognition"&&mode!="forced_f")){
+                        config["_enabled"]=false;
+                        config["Global Battle Mode"]="off";
+                    }
+                }
                 values_[currentId] = config;
                 break;
             case rust::WorkflowOp::ProfileIdEmpty:
@@ -250,15 +284,41 @@ Profile::RustResult Profile::rustProfile(int method, RustRequest request) {
                 out[0] = request.input.isArray();
                 break;
             case rust::WorkflowOp::ProfileSetConfigValue:
+                if(request.id=="MatrixTask"&&request.key==raid::matrixProtocolKey){
+                    if(!raid::selectMatrixProtocol(config,request.input.toBool()))
+                        fail("矩阵协议存档格式异常，未切换或覆盖原队伍");
+                }else if(request.id=="MatrixTask"&&request.key=="Team List"&&!request.matrixEdit.isEmpty()){
+                    const auto pending=raid::editMatrix(config.value(raid::planKey).toString(),
+                        config.value(request.key).toString(),request.input.toString(),request.matrixEdit);
+                    if(!pending)fail("矩阵队伍已变化或规划版本不兼容，请重新载入再试");
+                    config[raid::planKey]=*pending;
+                }else if(request.id=="MatrixTask"&&request.key=="Team List"&&!config.value(raid::planKey).toString().isEmpty()){
+                    // Store team-following circuit preferences and the new order
+                    // atomically. Round-specific preferences remain positional.
+                    config[raid::planKey]=raid::remapMatrix(config.value(raid::planKey).toString(),
+                        config.value(request.key).toString(),request.input.toString());
+                }
                 config[request.key] = request.input;
+                if(request.id=="AutoCombatTask"&&config.contains("Global Battle Mode")){
+                    // A single file commit updates the legacy trigger and the
+                    // global default together, with no intermediate half-state.
+                    if(request.key=="Global Battle Mode")config["_enabled"]=request.input!="off";
+                    if(request.key=="_enabled"){
+                        if(!request.input.toBool())config["Global Battle Mode"]="off";
+                        else if(config.value("Global Battle Mode")=="off")config["Global Battle Mode"]="recognition";
+                    }
+                }
                 break;
             case rust::WorkflowOp::ProfileWriteConfig:
+                if(request.id=="AutoCombatTask"&&config.contains("Global Battle Mode")&&!config.value("_enabled").toBool())
+                    config["Global Battle Mode"]="off"; // reset preserves disabled triggers
                 writeJson(filename(request.id), config);
                 break;
             case rust::WorkflowOp::ProfileStoreConfig:
                 values_[request.id] = config;
                 break;
             case rust::WorkflowOp::ProfileReadInitialDefaults:
+                if(request.id=="MatrixTask")config.remove(raid::matrixBankKey);
                 initial = defaults(request.id);
                 initialKeys = initial.keys();
                 break;
@@ -278,6 +338,10 @@ Profile::RustResult Profile::rustProfile(int method, RustRequest request) {
                 break;
             case rust::WorkflowOp::ProfileReadCatalogConfig:
                 config = group(groupSchema["id"].toString());
+                if(raid::supported(groupSchema["id"].toString()))
+                    groupSchema["global_battle_mode"]=std::as_const(values_).value("AutoCombatTask").value("Global Battle Mode");
+                if(groupSchema["id"]=="MatrixTask"&&config.contains(raid::matrixBankKey))
+                    groupSchema["matrix_other_protocol"]=config.value(raid::matrixBankKey);
                 break;
             case rust::WorkflowOp::ProfileReadVisibility:
                 conditions = field["visible_when"].toObject();
@@ -313,8 +377,27 @@ Profile::RustResult Profile::rustProfile(int method, RustRequest request) {
     return result;
 }
 Profile::Profile(QString directory, const QString &catalog)
-    : directory_(std::move(directory)), schema_(readJson(catalog)) {
+    : directory_(std::move(directory)), catalogDirectory_(QFileInfo(catalog).absolutePath()), schema_(readJson(catalog)) {
     RustRequest r;
+    // Project the packaged role metadata into this in-memory catalog only.
+    // The roster and the runner must not infer a role from the party index.
+    if(!schema_.value("characters").toArray().isEmpty()){
+        QFile labels(QFileInfo(catalog).absolutePath()+"/characters.json");
+        if(labels.open(QIODevice::ReadOnly)&&labels.size()<4*1024*1024){
+            QHash<QString,int> roles,elements;
+            for(auto value:QJsonDocument::fromJson(labels.readAll()).object()["characters"].toArray()){
+                const auto meta=value.toObject();
+                roles[meta["class"].toString()]=meta["role"].toInt(-1);
+                elements[meta["class"].toString()]=meta["element"].toInt(-1);
+            }
+            auto chars=schema_["characters"].toArray();
+            for(int i=0;i<chars.size();++i){
+                auto item=chars[i].toObject();const auto id=item["id"].toString();
+                if(roles.contains(id)){item["role"]=roles[id];item["element"]=elements.value(id,-1);chars[i]=item;}
+            }
+            schema_["characters"]=chars;
+        }
+    }
     r.catalog = catalog;
     rustProfile(int(rust::WorkflowMethod::ProfileInitialize), std::move(r));
 }
@@ -328,18 +411,39 @@ QString Profile::filename(const QString &id) const {
 QJsonObject Profile::defaults(const QString &id) const {
     RustRequest r;
     r.id = id;
-    return const_cast<Profile *>(this)
+    auto result=const_cast<Profile *>(this)
         ->rustProfile(int(rust::WorkflowMethod::ProfileDefaults), std::move(r))
         .object;
+    // New profiles and "restore defaults" start with side floors 3–4 and
+    // all four middle floors. Never replace a packaged nonempty default.
+    if(id=="TowerTask"&&result.value(raid::planKey).isString()&&result.value(raid::planKey).toString().isEmpty())
+        result[raid::planKey]=raid::Plan::freshTower().encode();
+    return result;
 }
 QJsonObject Profile::group(const QString &id) const {
     RustRequest r;
     r.id = id;
-    return const_cast<Profile *>(this)
+    auto result = const_cast<Profile *>(this)
         ->rustProfile(int(rust::WorkflowMethod::ProfileGroup), std::move(r))
         .object;
+    if(overrideProfile==this && overrideGroup==id)
+        for(auto it=overrideValues.constBegin(); it!=overrideValues.constEnd(); ++it) result[it.key()]=it.value();
+    return result;
+}
+QJsonObject Profile::raidConfig(const QString &id) const {
+    std::lock_guard<std::recursive_mutex> lock(mutex_);
+    auto config=group(id);
+    if(!raid::supported(id))return config;
+    if(overrideProfile==this && overrideGroup==id && !overrideValues.isEmpty()){
+        // A queue item is a frozen snapshot. Never use a later homepage
+        // setting if a non-concrete or incomplete snapshot bypassed the UI.
+        config["Battle Start Mode"]=overrideValues.value("Battle Start Mode").toString();
+        return config;
+    }
+    return raid::resolvedBattle(config,values_.value("AutoCombatTask").value("Global Battle Mode"));
 }
 QJsonValue Profile::value(const QString &id, const QString &key, QJsonValue fallback) const {
+    if(overrideProfile==this && overrideGroup==id && overrideValues.contains(key)) return overrideValues.value(key);
     RustRequest r;
     r.id = id;
     r.key = key;
@@ -348,11 +452,11 @@ QJsonValue Profile::value(const QString &id, const QString &key, QJsonValue fall
         ->rustProfile(int(rust::WorkflowMethod::ProfileValue), std::move(r))
         .value;
 }
-void Profile::set(const QString &id, const QString &key, const QJsonValue &value) {
+void Profile::set(const QString &id, const QString &key, const QJsonValue &value, const QJsonObject &matrixEdit) {
     RustRequest r;
     r.id = id;
     r.key = key;
-    r.input = value;
+    r.input = value;r.matrixEdit=matrixEdit;
     rustProfile(int(rust::WorkflowMethod::ProfileSet), std::move(r));
 }
 void Profile::reset(const QString &id) {

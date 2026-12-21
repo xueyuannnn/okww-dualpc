@@ -588,6 +588,11 @@ QJsonObject ScriptRuntime::rustScript(int method, QJsonObject request, QJsonObje
                 values[savedKey] = saved.value(savedKey);
                 break;
             case rust::WorkflowOp::ScriptWriteRunRequest:
+                if (script["queue_snapshot"].isObject()) {
+                    const auto snapshot=script["queue_snapshot"].toObject();
+                    for(auto it=snapshot.constBegin(); it!=snapshot.constEnd(); ++it)
+                        if(values.contains(it.key())) values[it.key()]=it.value();
+                }
                 write({{"script", std::as_const(script)["id"]}, {"values", values}});
                 break;
             case rust::WorkflowOp::ScriptReplyOk:

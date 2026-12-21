@@ -2,14 +2,17 @@
 #include "backend.hpp"
 #include "app_info.hpp"
 #include "classic_ui.hpp"
+#include "device_thread_controls.hpp"
 #include "update.hpp"
 #include <QtConcurrent>
 #include <QtWidgets>
 #include <optional>
 #ifdef OKWW_NATIVE_ONLY
 #include "runtime/engine.hpp"
+#include "runtime/task_queue.hpp"
 #endif
 namespace okww {
+namespace art { class Archive; }
 class Preview final : public QWidget {
     Q_OBJECT
     QImage image_, reduced_;
@@ -26,6 +29,7 @@ class Preview final : public QWidget {
         reduced_ = {};
         update();
     }
+    QImage currentFrame() const { return image_; }
     QSize imageSize() const { return image_.size(); }
     void setRecognitionOverlay(const QString &text);
     QSize pixelSize() const {
@@ -47,6 +51,8 @@ class Window final : public QMainWindow {
     QString root_, data_, python_;
     Config config_, deviceDraftConfig_;
 #ifdef OKWW_NATIVE_ONLY
+    art::Archive *roleAtlas_=nullptr;
+    void openRoleAtlas(int selected=0);
     Backend backend_{false};
     std::unique_ptr<runtime::Engine> nativeEngine_;
     int nativeGeneration_ = 0;
@@ -82,6 +88,8 @@ class Window final : public QMainWindow {
         Config config;
         bool connected = false;
         bool waitingForEngine = false;
+        QJsonObject queueSnapshot;
+        quint64 realtimeTicket = 0;
     };
     std::optional<StartRequest> pendingStart_;
     std::optional<StartRequest> recoveryRequest_;
@@ -128,7 +136,8 @@ class Window final : public QMainWindow {
     int pendingFieldWrites_ = 0;
     QJsonArray modes_;
     QJsonObject uiPreferences_;
-    QString currentTask_;
+    QString currentTask_, confirmedTask_, engineLaunchTask_;
+    quint64 engineLaunchSerial_=0;
     QListWidget *navigation_ = nullptr, *bottomNavigation_ = nullptr, *homeDevices_ = nullptr;
     QHash<QString, QLabel *> globalDescriptions_;
     QTableWidget *scheduleTable_ = nullptr;
@@ -152,8 +161,8 @@ class Window final : public QMainWindow {
     QLabel *previewSampleLabel_ = nullptr, *floatingSampleLabel_ = nullptr;
     void samplePreview(QPointF position, bool reset);
     QString previewSampleSource() const;
-    std::array<QWidget *, 2> taskInfoPanels_{};
-    std::array<std::array<QLabel *, 3>, 2> taskInfoValues_{};
+    std::array<QWidget *, 3> taskInfoPanels_{};
+    std::array<std::array<QLabel *, 3>, 3> taskInfoValues_{};
     qint64 taskInfoElapsedSeconds_ = 0;
     QJsonObject combatInfo_;
     QJsonObject taskProgress_;
@@ -161,9 +170,13 @@ class Window final : public QMainWindow {
     QWidget *buildExecutionProgress();
     QPointer<QDialog> runtimeErrorDialog_;
     void showExecutionError(const QString &error, QJsonObject event = {});
+    void showExecutionErrorPresentation(const QString &error, const QJsonObject &event, const QString &status);
+    QElapsedTimer startupErrorClock_;
+    quint64 startupErrorGeneration_ = 0;
     QElapsedTimer taskRunClock_;
-    QWidget *buildTaskInfo(bool trigger);
+    QWidget *buildTaskInfo(bool trigger,bool overview=false);
     void refreshTaskInfo();
+    QPushButton *manualScreenshotButton(const QString &objectName, QWidget *parent = nullptr);
     void savePreviewPreferences();
     QPushButton *teamModeButton_ = nullptr, *allTeamModesButton_ = nullptr, *saveCodeButton_ = nullptr;
     QHash<QString, int> pageIndices_;
@@ -171,13 +184,14 @@ class Window final : public QMainWindow {
     QHash<QString, QPushButton *> taskStarts_, taskStops_, taskPauses_;
     QHash<QString, classic::Switch *> triggerSwitches_;
     QHash<QString, QWidget *> globalPages_;
-    bool navigationExpanded_ = true;
+    bool navigationExpanded_ = false;
     void navigate(const QString &page);
     void applyTheme();
     void renderTaskCards(bool trigger);
     void renderGlobalCards();
     void refreshTaskActions();
     QWidget *capturePage();
+    QWidget *homePage();
     QWidget *buildClassicCharacters();
     QWidget *buildClassicSettings();
     QWidget *buildClassicAbout();
@@ -195,11 +209,60 @@ class Window final : public QMainWindow {
     QWidget *globalGroupPage(const QString &id, const QString &title);
     QWidget *aboutPage();
 #ifdef OKWW_NATIVE_ONLY
+    QWidget *axisPage();
+    QWidget *endgamePage();
+    QWidget *queuePage();
+    QWidget *triggerBattleChoices(QWidget *parent);
+    QWidget *queueDock();
+    QWidget *dailyPage();
+    QWidget *dungeonIndexPage();
+    void importF2Guide();
+    void applyDailySettings(QString id,QList<QPair<QString,QJsonValue>> changes,int index=0);
+    void readF2Order(const QString &category);
+    bool dailySaving_=false;
+    QWidget *dualWorkspace(QWidget *devices);
+    QWidget *teamWorkspace();
+    void mountTeamEditors(bool home);
+    QWidget *teamEditorLeft_=nullptr,*teamEditorRight_=nullptr;
+    QWidget *teamEditorDetailLeft_=nullptr,*teamEditorDetailRight_=nullptr;
+    QWidget *teamEditorHomeLeft_=nullptr,*teamEditorHomeRight_=nullptr;
+    QWidget *guideHeader(QString title,QString subtitle,QString section={});
+    void showDaily(const QString &id);
+    void updateDockVisibility();
+    void resizeEvent(QResizeEvent *event) override;
+    void captureReview(const QString &report);
+    std::function<void()> refreshDock_, refreshDaily_, refreshDailyRun_, refreshTriggerBattle_, refreshTeamHub_;
+    std::function<void(QString)> setDailyTarget_;
+    QWidget *dockPanel_=nullptr;
+    QToolButton *dockToggle_=nullptr;
+    QString workspaceId_;
+    static constexpr int dockBreakpoint_=845;
+    bool dockCollapsed_=false;
+    QJsonObject taskById(const QString &id) const;
+    std::function<void()> refreshEndgame_, refreshEndgameRun_;
+    QString endgameStoppingTask_;
+    std::function<void()> refreshQueue_,refreshSavedPlans_;
+    std::function<bool()> saveQueue_;
+    runtime::TaskQueue taskQueue_;
+    bool queueDispatching_ = false;
+    QJsonObject queueDispatchSnapshot_;
+    QJsonObject queueProgress_;
+    QString queueSkipPending_;
+    QTimer queueRecoveryTimer_;
+    bool queueRecoveryFailure(const QString &error, const QJsonObject &event);
+    bool enqueueTask(const QString &id, int matrixProtocol = -1);
+    void advanceQueue();
+    void queueTaskFinished(const QString &task);
+    void queueEngineStatus(const QJsonObject &status);
+    void queueFailure(const QString &error);
     QWidget *schedulePage();
     QWidget *templatesPage();
     std::function<void()> refreshTemplates_;
     QWidget *scriptsPage();
     void openWorkshop();
+    void importWorkshopEntry(const QJsonObject &entry, QWidget *owner,
+                             std::function<void(const QString &)> progress,
+                             std::function<void(bool, const QString &)> finished);
     Q_INVOKABLE void updateWorkshop(bool startup = false);
     void notifyWorkshopActivity();
     QString workshopActivityText(const QJsonObject &activity) const;
@@ -253,7 +316,7 @@ class Window final : public QMainWindow {
     QLabel *dxgiRefresh_ = nullptr;
     void scanDesktopTargets();
     QHash<QString, QWidget *> settings_;
-    Preview *preview_ = nullptr, *floatingPreview_ = nullptr;
+    Preview *preview_ = nullptr, *floatingPreview_ = nullptr, *overviewPreview_ = nullptr, *devicePreview_ = nullptr;
     QWidget *floating_ = nullptr;
     QTimer previewTimer_, statusTimer_, recognitionTimer_;
     uint64_t previewSequence_ = 0;
@@ -290,6 +353,10 @@ class Window final : public QMainWindow {
     void connectDevices();
     void stopDevices();
     void toggleDevices();
+    quint64 realtimeStartSerial_ = 0;
+    bool consumeRealtimeStart(quint64 ticket);
+    device_ui::ThreadState deviceThreadState() const;
+    QPushButton *deviceThreadButton(QWidget *parent);
     void prepareConnection(const Config &config);
     void continueStart();
     void failStartup(const QString &error);
@@ -308,6 +375,10 @@ class Window final : public QMainWindow {
 
   protected:
     void closeEvent(QCloseEvent *e) override;
+    int borderDrag_=0;
+    QPoint borderStart_;
+    QRect borderGeometry_;
+    qreal borderScale_=1.;
     bool nativeEvent(const QByteArray &, void *, qintptr *) override;
 
   public:

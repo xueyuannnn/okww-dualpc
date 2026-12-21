@@ -584,10 +584,19 @@ class BaseCombatTask(CombatCheck):
 
         return self._switch_rule_3_target(candidates)
 
+    def _raid_roster(self):
+        if not getattr(self, '_native_vision', {}).get('shared_combat_vision'):
+            return {}
+        capture = getattr(getattr(self.executor, 'device_manager', None), 'capture_method', None)
+        reader = getattr(capture, 'reader', None)
+        read = getattr(reader, 'read_combat_vision', None)
+        return (read('raid_roster') or {}) if read else {}
+
     def _choose_switch_target(self, current_char, has_intro, target_low_con=False):
+        unavailable = self._raid_roster().get('unavailable', ())
         candidates = [
             char for char in self.chars
-            if char is not None and char != current_char
+            if char is not None and char != current_char and char.index not in unavailable
         ]
         if not candidates:
             return current_char
@@ -692,7 +701,11 @@ class BaseCombatTask(CombatCheck):
         last_click = 0
         start = time.time()
         hud_missing_since = None
+        raid_roster = self._raid_roster().get('enabled', False)
         while True:
+            if raid_roster and switch_to.index in self._raid_roster().get('unavailable', ()):
+                # Leave the outer combo running; the next selection excludes this slot.
+                return
             if getattr(self, '_native_vision', {}).get('shared_combat_vision'):
                 visible, _, _ = self.in_team()
                 if not visible:
@@ -771,12 +784,18 @@ class BaseCombatTask(CombatCheck):
             if verify_switch and current_index != switch_to.index:
                 sent_frame = reader.sequence
                 first_previous_frame = 0
-                reader.mark_switch()
+                if raid_roster:
+                    if (reader.mark_switch(target=switch_to.index) or {}).get('unavailable'):
+                        return
+                else:
+                    reader.mark_switch()
                 self.send_key(switch_to.index + 1, down_time=.05)
                 last_click = now
                 self.next_frame()
                 continue
             if not verify_switch and now - last_click > 0.1:
+                if raid_roster and reader and (reader.mark_switch(target=switch_to.index) or {}).get('unavailable'):
+                    return
                 self.send_key(switch_to.index + 1)
                 self.sleep(0.001)
                 last_click = now

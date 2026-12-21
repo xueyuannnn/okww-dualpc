@@ -17,7 +17,7 @@ using B=reference_session::Bool;
 using T=reference_session::Time;
 struct Probe {
     int scene,frames=0,checks=0,observations=0,activeCalls=0,releases=0,method=-1,choices=0,target=-1,conReads=0,closeWaits=0;
-    bool switchTapped=false,postCalled=false;
+    bool switchTapped=false,postCalled=false,forcedEndgame=false;
     QJsonArray candidates;
     std::array<double,6> areas{},beforeAreas{};
     int candidate=-1,best=-1,ring=0;
@@ -28,11 +28,11 @@ struct Probe {
     bool imageExtracted=false,combatLogged=false;
     bool resultChecked=false;
     double resultCheckedAt=-1;
-    std::array<int,3> counters{};
+    std::array<int,5> counters{};
     std::array<bool,3> memberCurrent{},liberation{};
     double time=10;
-    std::array<bool,15> booleans{};
-    std::array<double,14> times{};
+    std::array<bool,16> booleans{};
+    std::array<double,17> times{};
     uint64_t observed,revision;
     QJsonArray events;
     explicit Probe(int input,int selectedMethod=-1):scene(input),method(selectedMethod),observed((uint64_t(1)<<60)+input),revision(observed-((input&2)?1:0)){
@@ -53,6 +53,7 @@ struct Probe {
     void invoke(O op,const double *a,double *out,const std::exception_ptr &error){
         switch(op){
         case O::CloudMode:case O::StreamedImage:case O::DesktopCapture:case O::LocalDesktopGame:case O::TargetDowned:out[0]=false;break;
+        case O::ForcedEndgameBattle:out[0]=forcedEndgame;break;
         case O::GetBool:out[0]=booleans.at(int(a[0]));break;
         case O::SetBool:booleans.at(int(a[0]))=a[1]!=0;events.append(QJsonArray{int(op),a[0],a[1],time});break;
         case O::GetTime:out[0]=times.at(int(a[0]));break;
@@ -295,6 +296,36 @@ QJsonObject replay(int method,int scene,bool migrated){
 class SessionContractTests final:public QObject {
     Q_OBJECT
   private slots:
+    void forcedEndgameHoldsUntilResult() {
+        Probe probe(2, int(rust::SessionMethod::CombatActive));
+        probe.booleans.fill(false);
+        probe.forcedEndgame = true;
+        bool result = false;
+        const auto active = [&] {
+            return rust::sessionRun(rust::SessionMethod::CombatActive, {},
+                [&](O op, const double *args, double *out, const std::exception_ptr &error) {
+                    switch (op) {
+                    case O::LoadParty: case O::InTeam: out[0]=true; break;
+                    case O::TargetLocked: case O::BossFeatures: case O::SessionHealthBar:
+                    case O::CheckedVersionMatches: case O::HasOnCombatCheck:
+                    case O::PythonSkipCombatCheck: case O::BuiltinSkipCombatCheck: out[0]=false; break;
+                    case O::HasEndCondition: out[0]=true; break;
+                    case O::EndCondition: out[0]=result; break;
+                    default:
+                        try { probe.invoke(op,args,out,error); }
+                        catch (const std::exception &e) { qDebug() << "forced probe operation" << int(op) << e.what(); throw; }
+                        break;
+                    }
+                }) != 0.;
+        };
+        QVERIFY(active());
+        probe.time += 4.;
+        QVERIFY(active());
+        probe.booleans[int(B::InLiberation)]=true;
+        result=true;
+        QVERIFY(!active());
+        QVERIFY(probe.releases > 0);
+    }
     void typedBattleObservationKeepsHudAndEvidenceOnOneFrame() {
         using Signal = rust::BattleSignal;
         for (const auto [target, health] : {std::pair{Signal::Present, Signal::Unknown},
@@ -426,6 +457,26 @@ class SessionContractTests final:public QObject {
             QCOMPARE(requested, uint32_t(rust::ReadBattleSkills));
             QCOMPARE(result != 0., state == Signal::Present);
         }
+    }
+    void verifiedSoloPartyStillRequiresIdentity() {
+        using Method=rust::SessionMethod;
+        const auto run=[](bool allow,bool known,bool cached) {
+            test::PartyProbe<Probe> probe(5,int(Method::LoadParty));
+            probe.scanMatches=cached;
+            if(cached)probe.members.append(QJsonObject{{"name","Sanhua"},{"index",0},{"current",true}});
+            const std::array args{allow?1.:0.};
+            return rust::sessionRun(Method::LoadParty,args,[&](O op,const double *a,double *out,
+                                                              const std::exception_ptr &e){
+                if(op==O::ReadIdentity){
+                    probe.observed=known?std::optional<QJsonObject>({{"name","Sanhua"},{"class","BaseChar"},
+                                                               {"index",0},{"supported",true}}):std::nullopt;
+                } else probe.invoke(op,a,out,e);
+            });
+        };
+        QVERIFY(run(true,true,false)!=0.);
+        QVERIFY(run(true,true,true)!=0.);
+        QVERIFY(run(false,true,false)==0.);
+        QVERIFY(run(true,false,false)==0.);
     }
     void workshopResetsOnlyAtConfirmedCombatEntry() {
         using Method = rust::SessionMethod;

@@ -86,6 +86,7 @@ struct Probe {
     int scene;
     double time = 0;
     int reads = 0, rounds = 0, claims = 0, finds = 0;
+    int ongoingRounds = 0;
     QJsonArray events;
     QJsonObject config;
     TaskContext c;
@@ -264,9 +265,18 @@ struct Probe {
                     CombatOptions options;
                     options.target = a[0] != 0;
                     options.realmEntryAtHealPoint = a[1] != 0;
+                    if (a[2] != 0.) {
+                        options.waitSeconds = 12.;
+                        options.required = false;
+                    }
                     combat.combatOnce(options);
+                    out[0] = true;
                     break;
                 }
+                case O::FarmStillInCombat:
+                    out[0] = ongoingRounds < 0 || rounds <= ongoingRounds;
+                    out[1] = double(1 + int(time * 100.));
+                    break;
                 case O::WalkToTreasure:
                     world.walkToTreasure();
                     break;
@@ -308,6 +318,10 @@ struct Probe {
                         throw runtime::NavigationFailure("连续未识别到无音区体力领奖界面");
                     case 105:
                         throw runtime::NavigationFailure("副本已连续恢复 3 次，未完成剩余额度");
+                    case 106:
+                        throw runtime::ExecutionFailure("未能重获目标", "tacet_target_reacquisition_unconfirmed");
+                    case 107:
+                        throw runtime::ExecutionFailure("未能接近奖励目标", "tacet_reward_approach_unconfirmed");
                     }
                     break;
                 default:
@@ -437,8 +451,9 @@ inline StaminaSpend claimStamina(TaskContext &c, int once, int remaining, bool e
     const int used = p.scene % 23 == 0 ? 0 : once;
     return {used, p.claims < (p.scene % 3 + 1)};
 }
-inline QJsonObject trace(int scene, bool rust) {
+inline QJsonObject trace(int scene, bool rust, int ongoingRounds = 0) {
     Probe p(scene);
+    p.ongoingRounds = ongoingRounds;
     QJsonObject result;
     const auto kind = DomainKind(scene % 3);
     const bool exact = (scene & 4) != 0;
