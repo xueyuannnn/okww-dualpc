@@ -139,6 +139,20 @@ class Settings:
                 # channel, so use the absolute-input facade with no HWND.
                 capture.update(source="desktop", local_backend="WIN32", local_target={})
                 box.update(protocol="sendinput", target_enabled=False, target={})
+            elif (capture.get("source") == "desktop"
+                  and capture.get("local_backend", "DXGI") == "DXGI"
+                  and capture.get("recognition_mode") != "remote"):
+                # Original single-PC mode (WGC/BitBlt + PostMessage/Pynput) does
+                # not use KMBox even when dualpc.json retains default empty kmbox
+                # fields. Route through the absolute-input facade matching C++.
+                original_pc = data.get("original_pc") if isinstance(data.get("original_pc"), dict) else {}
+                capture.update(crop=None, local_target={})
+                if isinstance(original_pc.get("recognition_width"), int):
+                    capture["output_width"] = original_pc["recognition_width"]
+                if isinstance(original_pc.get("recognition_height"), int):
+                    capture["output_height"] = original_pc["recognition_height"]
+                box.update(protocol="sendinput", target_enabled=False, target={},
+                           position_settle=0.05, ui_click_hold=0.06)
         return cls(CaptureSettings(**capture), BoxSettings(**box),
                    data.get("game_language", "zh_CN")).validate()
 

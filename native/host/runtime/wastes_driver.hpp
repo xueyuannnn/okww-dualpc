@@ -78,6 +78,7 @@ class Driver {
     Enemies enemies_;
     Screen screen_;
     bool enteredMap_=false;
+    int rolloverRecoveries_=0;
     int level_=0;
     Landmark landmark_;
     Detail layout_;
@@ -155,24 +156,50 @@ class Driver {
         }
         return true;
     }
+    bool recoverRollover(){
+        if(rolloverRecoveries_>=2)return fail("海墟周期弹窗重复出现，未继续点击");
+        ++rolloverRecoveries_;
+        QString issue;
+        if(!enterCurrentMap(io_,screen_,issue))return fail(issue);
+        return true;
+    }
     bool navigate(){
         if(!enteredMap_){
             QString issue;
             if(!enterCurrentMap(io_,screen_,issue))return fail(issue);
             enteredMap_=true;
-        }else if(!until([&]{return isMap(screen_)&&!seasonRecap(screen_);}))return fail("未确认海墟地图");
+        }else if(!until([&]{return isMap(screen_)||seasonRecap(screen_)||tokenUnlockOverlay(screen_);})){
+            return fail("未确认海墟地图");
+        }else if(seasonRecap(screen_)||tokenUnlockOverlay(screen_)){
+            if(!recoverRollover())return false;
+        }
         MapSearch search;
+        auto ensureMap=[&](const QString &lostReason,bool &recovered)->bool{
+            recovered=false;
+            if(isMap(screen_))return true;
+            if(seasonRecap(screen_)||tokenUnlockOverlay(screen_)){
+                if(!recoverRollover())return false;
+                search={};
+                recovered=true;
+                return true;
+            }
+            return fail(lostReason);
+        };
         for(int n=0;n<46;++n){
-            if(!isMap(screen_))return fail("离开海墟地图");
+            bool recovered=false;
+            if(!ensureMap("离开海墟地图",recovered))return false;
+            if(recovered)continue;
             if(!observeCompleted())return false;
             if(live_.skipped.contains(level_))return true;
-            if(!isMap(screen_))return fail("关卡复核期间离开海墟地图");
+            if(!ensureMap("关卡复核期间离开海墟地图",recovered))return false;
+            if(recovered)continue;
             auto marker=ship(screen_,level_);
             if(marker&&marker->scoped){
                 const auto prior=*marker;
                 io_.wait();
                 if(!read())return false;
-                if(!isMap(screen_))return fail("关卡复核期间离开海墟地图");
+                if(!ensureMap("关卡复核期间离开海墟地图",recovered))return false;
+                if(recovered)continue;
                 marker=ship(screen_,level_);
                 if(marker&&(marker->name!=prior.name||std::abs(marker->target.x()-prior.target.x())>.025||
                            std::abs(marker->target.y()-prior.target.y())>.035))marker.reset();
@@ -180,7 +207,13 @@ class Driver {
             if(marker){
                 landmark_=*marker;
                 io_.select(landmark_.target,.8);
-                if(!until([&]{return verify();}))return fail("层名或上下半队伍位置未能复核");
+                if(!until([&]{return verify()||seasonRecap(screen_)||tokenUnlockOverlay(screen_);}))
+                    return fail("层名或上下半队伍位置未能复核");
+                if(seasonRecap(screen_)||tokenUnlockOverlay(screen_)){
+                    if(!recoverRollover())return false;
+                    search={};
+                    continue;
+                }
                 // If the map badge was absent or cropped, verify the saved
                 // record again on the exact floor detail before any setup.
                 if(const auto prior=savedDetailScore(screen_,landmark_,level_);prior&&savedDetailIsS(screen_,landmark_,level_,*prior)){
@@ -215,11 +248,12 @@ class Driver {
                 for(int wait=0;wait<2&&!direction&&!marker;++wait){
                     io_.wait();
                     if(!read())return false;
-                    if(!isMap(screen_))return fail("关卡复核期间离开海墟地图");
+                    if(!ensureMap("关卡复核期间离开海墟地图",recovered))return false;
+                    if(recovered){marker.reset();break;}
                     marker=ship(screen_,level_);
                     direction=mapDirection(screen_,level_);
                 }
-                if(marker)continue; // re-enter the same validated branch, no guess
+                if(recovered||marker)continue; // re-enter the same validated branch, no guess
             }
             const auto step=search.next(direction);
             if(!step)return fail("已向两侧查找，仍无法唯一核实目标层；未点击其他关卡");

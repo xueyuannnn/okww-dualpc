@@ -49,8 +49,17 @@ inline std::optional<Word> tokenUnlockDismiss(const Screen &s){
     if(!tokenUnlockOverlay(s)||has(s,"取消")||has(s,"是否")||has(s,"重置")||has(s,"放弃")||has(s,"清空")||has(s,"覆盖"))return {};
     return unique(s,[](const Word &w){return w.x()>.39&&w.x()<.61&&w.y()>.79&&w.y()<.9&&w.text=="点击空白处关闭";});
 }
+inline bool seasonRecap(const Screen &s){
+    return unique(s,[](const Word &w){return w.x()>.35&&w.x()<.65&&w.y()>.13&&w.y()<.27&&w.text=="上期回顾";}).has_value();
+}
+inline std::optional<Word> recapConfirm(const Screen &s){
+    if(!seasonRecap(s)||has(s,"取消")||has(s,"是否")||has(s,"重置")||has(s,"放弃")||has(s,"清空")||has(s,"覆盖"))return {};
+    const auto progress=unique(s,[](const Word &w){return w.x()>.34&&w.x()<.66&&w.y()>.22&&w.y()<.34&&w.text.contains("上期奖励进度");});
+    if(!progress)return {};
+    return unique(s,[](const Word &w){return w.x()>.40&&w.x()<.60&&w.y()>.84&&w.y()<.93&&w.text=="确定";});
+}
 inline bool isMap(const Screen &screen){
-    return !tokenUnlockOverlay(screen)&&unique(screen,[](const Word &w){return w.x()<.32&&w.y()<.14&&w.text.contains("冥歌海墟");}).has_value()&&!isDetail(screen)&&!isSelector(screen)&&!has(screen,"周期挑战")&&
+    return !tokenUnlockOverlay(screen)&&!seasonRecap(screen)&&unique(screen,[](const Word &w){return w.x()<.32&&w.y()<.14&&w.text.contains("冥歌海墟");}).has_value()&&!isDetail(screen)&&!isSelector(screen)&&!has(screen,"周期挑战")&&
         (has(screen,"海域")||has(screen,"湍渊")||has(screen,"海隙")||has(screen,"信物一览"));
 }
 inline bool destructivePrompt(const Screen &s){
@@ -80,15 +89,6 @@ inline std::optional<Word> lowerPortalMeter(const Screen &s){
     return unique(s,[](const Word &w){return w.x()>.15&&w.x()<.85&&w.y()>.17&&w.y()<.67&&
         w.text.contains(QRegularExpression("^(?:[0-9]|[1-5][0-9])米$"));});
 }
-inline bool seasonRecap(const Screen &s){
-    return unique(s,[](const Word &w){return w.x()>.35&&w.x()<.65&&w.y()>.13&&w.y()<.27&&w.text=="上期回顾";}).has_value();
-}
-inline std::optional<Word> recapConfirm(const Screen &s){
-    if(!seasonRecap(s)||has(s,"取消")||has(s,"是否")||has(s,"重置")||has(s,"放弃")||has(s,"清空")||has(s,"覆盖"))return {};
-    const auto progress=unique(s,[](const Word &w){return w.x()>.34&&w.x()<.66&&w.y()>.22&&w.y()<.34&&w.text.contains("上期奖励进度");});
-    if(!progress)return {};
-    return unique(s,[](const Word &w){return w.x()>.40&&w.x()<.60&&w.y()>.84&&w.y()<.93&&w.text=="确定";});
-}
 inline int levelLabel(const QString &s){
     if(s=="无尽湍渊")return endless;
     static const QRegularExpression exp("^(?:第)?([1-9]|1[01])(?:层)?$");
@@ -101,7 +101,14 @@ inline int knownMapLevel(const QString &name){
     if(name=="涡流"||name=="渦流")return 8;
     if(name=="急潮")return 9;
     if(name=="狂澜"||name=="狂瀾")return 10;
+    if(name=="海魇"||name=="海魘"||name=="海魔")return 11;
     return 0;
+}
+inline QString canonicalFloor11Name(int level,const QString &name){
+    return level==11&&(name=="海魇"||name=="海魘"||name=="海魔")?QStringLiteral("海魇"):name;
+}
+inline bool sameFloorName(int level,const QString &a,const QString &b){
+    return !a.isEmpty()&&!b.isEmpty()&&(a==b||canonicalFloor11Name(level,a)==canonicalFloor11Name(level,b));
 }
 inline bool mapCardName(const Word &w){
     return w.x()>.13&&w.x()<.78&&w.y()>.17&&w.y()<.90&&
@@ -233,7 +240,7 @@ inline std::optional<Landmark> ship(const Screen &screen,int level){
         }
         const QPointF target=label->at+QPointF(.115,-.077);
         if(target.x()>.85||target.y()<.145||target.y()>.85||(target.x()<.31&&target.y()>.576))return {};
-        return Landmark{label->text,target};
+        return Landmark{canonicalFloor11Name(level,label->text),target};
     }
     const bool infinite=level==endless;
     const auto pt=number->at+(infinite?QPointF(.098,-.128):QPointF(.115,-.019));
@@ -246,7 +253,7 @@ inline std::optional<Landmark> ship(const Screen &screen,int level){
                 !w.text.contains(QRegularExpression("海域|海墟|刷新|奖励|积分|信物|记录"))&&
                 w.text.contains(QRegularExpression("^[一-龥]{2,6}$"));
         });
-        if(label)name=label->text;
+        if(label)name=canonicalFloor11Name(level,label->text);
         // A stray 9/10 in the rewards panel isn't a level marker.
         if(name.isEmpty()&&!number->text.contains("层"))return {};
     }
@@ -311,9 +318,14 @@ inline int mapDirection(const Screen &screen,int level){
 // Try a short directed search, then explicitly sweep earlier and later
 // sections. Searching only scrolls a verified map; it never clicks a guess.
 struct MapSearch {
-    int directed=0,swept=0;
+    int directed=0,swept=0,lastHint=0;
     int next(int hint){
-        if(swept==0&&hint&&directed<6){++directed;return hint*11;}
+        if(swept==0&&hint&&directed<6){
+            const int step=(lastHint&&lastHint==-hint)?5:11;
+            lastHint=hint;
+            ++directed;
+            return hint*step;
+        }
         if(swept>=36)return 0;
         return swept++<12?8:-8;
     }
@@ -336,7 +348,7 @@ inline std::optional<Detail> detail(const Screen &screen,const Landmark &ship,in
             if(levelLabel(w.text)!=level)return {};
             checked=true;
         }
-        if(!ship.name.isEmpty()&&w.text==ship.name)checked=true;
+        if(!ship.name.isEmpty()&&sameFloorName(level,w.text,ship.name))checked=true;
     }
     for(int i=0;i<2;++i){
         const auto title=unique(screen,[&](const Word &w){
@@ -344,17 +356,17 @@ inline std::optional<Detail> detail(const Screen &screen,const Landmark &ship,in
         });
         if(!title)return {};
         auto prefix=title->text.chopped(2).remove(QRegularExpression("[—一~_-]+$"));
-        if(!ship.name.isEmpty()&&!prefix.isEmpty()&&prefix!=ship.name&&level!=endless)return {};
-        if(!prefix.isEmpty()&&prefix==ship.name)checked=true;
+        if(!ship.name.isEmpty()&&!prefix.isEmpty()&&!sameFloorName(level,prefix,ship.name)&&level!=endless)return {};
+        if(!prefix.isEmpty()&&sameFloorName(level,prefix,ship.name))checked=true;
         if(level==endless&&prefix!=sea::title(endless)) return {};
         if(i==0){
             exactUpper=prefix==sea::title(endless);
             upperPrefix=prefix;
-        }else if(prefix==upperPrefix&&QRegularExpression("^[一-龥]{2,8}$").match(prefix).hasMatch()){
-            d.confirmedName=prefix;
+        }else if(sameFloorName(level,prefix,upperPrefix)&&QRegularExpression("^[一-龥]{2,8}$").match(prefix).hasMatch()){
+            d.confirmedName=canonicalFloor11Name(level,prefix);
         }
         const auto team=unique(screen,[&](const Word &w){
-            const bool weak=i==0&&!ship.name.isEmpty()&&prefix==ship.name&&w.x()>.36&&w.x()<.49&&
+            const bool weak=i==0&&!ship.name.isEmpty()&&sameFloorName(level,prefix,ship.name)&&w.x()>.36&&w.x()<.49&&
                 (w.text=="队伍"||w.text=="队伍-"||w.text=="队伍—");
             // The captured Endless roster frame drops only the final 二.
             // Require both exact half headers, the upper row, and the lower
@@ -371,7 +383,7 @@ inline std::optional<Detail> detail(const Screen &screen,const Landmark &ship,in
         });
         if(!team)return {};
         if(i==0)weakUpper=team->text!="队伍一";
-        if(i==1&&weakUpper&&(prefix!=ship.name||std::abs(team->y()-(d.teamY[0]-.018)-.33)>.075))return {};
+        if(i==1&&weakUpper&&(!sameFloorName(level,prefix,ship.name)||std::abs(team->y()-(d.teamY[0]-.018)-.33)>.075))return {};
         d.teamY[i]=team->y()+.018;
         for(const auto &w:screen){
             if(w.x()<.30||w.y()-title->y()<.021||w.y()-title->y()>.095)continue;

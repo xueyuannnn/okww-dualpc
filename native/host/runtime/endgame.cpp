@@ -85,6 +85,19 @@ class EndgameRunner {
 
     void prepareGameTaskStartup() {
         waitForGameEntry(readWastesScreen(),true);
+        if(!c_.inTeam()&&
+           c_.task!="WastesTask"&&c_.task!="TowerTask"&&c_.task!="MatrixTask"&&
+           c_.task!="DailyTask"&&c_.task!="DailyTask2"){
+            const auto state=raid::exitflow::classify(readWastesScreen()).state;
+            if(state==raid::exitflow::State::SeaRecap||
+               state==raid::exitflow::State::SeaUnlock||
+               state==raid::exitflow::State::SeaMap||
+               state==raid::exitflow::State::SeaDetail||
+               state==raid::exitflow::State::SeaSelector){
+                if(c_.info)c_.info("启动检查","检测到停留在冥歌海墟界面，先安全退出再执行任务");
+                leaveKnownRaid(c_.task,false);
+            }
+        }
     }
 
     void waitForStartup(const QString &taskId) {

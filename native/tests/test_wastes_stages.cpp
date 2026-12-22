@@ -571,6 +571,56 @@ void simulation(const Directory &dir){
     EXPECT(stuck.taps==1&&stuck.battles==0);
     EXPECT(!recapConfirm({{"确定",{.5,.88}},{"上期回顾",{.5,.21}}}));
     EXPECT(!recapConfirm({{"确定",{.75,.88}},{"上期回顾",{.5,.21}},{"上期奖励进度",{.5,.265}}}));
+    // Translucent season recap over the map must not be misread as an interactive map.
+    EXPECT(!isMap({{"冥歌海墟",{.1,.05}},{"再生海域",{.1,.10}},{"上期回顾",{.50,.21}},{"上期奖励进度5/8",{.50,.263}},{"确定",{.50,.881}}}));
+    // Delayed season recap popping up after initial map load & first scroll (real rollover race).
+    {
+        Replay delayed;
+        delayed.page=Replay::Map;
+        bool scrolledOnce=false,triggeredRecap=false,triggeredUnlock=false;
+        auto io=delayed.transport();
+        io.read=[&]{
+            if(delayed.page==Replay::Map&&!scrolledOnce){
+                // First map read shows a different floor so navigate() scrolls once.
+                return Screen{{"冥歌海墟",{.1,.05}},{"再生海域",{.1,.10}},{"10",{.35,.4}},{"狂澜",{.36,.46}}};
+            }
+            return delayed.frame();
+        };
+        io.scroll=[&](QPointF,int){
+            scrolledOnce=true;
+            if(!triggeredRecap){
+                triggeredRecap=true;
+                delayed.page=Replay::Recap;
+            }
+        };
+        auto origSelect=io.select;
+        io.select=[&](QPointF p,double d){
+            if(delayed.page==Replay::Map&&triggeredRecap&&!triggeredUnlock){
+                // Simulate delayed token-unlock overlay intercepting the first card tap.
+                triggeredUnlock=true;
+                delayed.page=Replay::Unlock;
+                return;
+            }
+            origSelect(p,d);
+        };
+        Driver recovers(s,dir,cfg,io);
+        EXPECT(recovers.run(0).isEmpty());
+        EXPECT(delayed.recaps==1&&delayed.unlocks==1&&delayed.battles==1&&recovers.ledger().settled.contains(9));
+    }
+    // Truly leaving the map (non-rollover screen) still fails immediately.
+    {
+        Replay leftMap;
+        leftMap.page=Replay::Map;
+        bool scrolled=false;
+        auto io=leftMap.transport();
+        io.read=[&]{
+            if(!scrolled)return Screen{{"冥歌海墟",{.1,.05}},{"再生海域",{.1,.10}},{"10",{.35,.4}},{"狂澜",{.36,.46}}};
+            return Screen{{"大世界界面",{.5,.5}}};
+        };
+        io.scroll=[&](QPointF,int){scrolled=true;};
+        Driver fails(s,dir,cfg,io);
+        EXPECT(fails.run(0).contains("离开海墟地图")&&leftMap.battles==0);
+    }
     Stages timed=s;timed.rows[8][1].team=lower;
     Replay fading;fading.fadeReads=3;
     Driver avoidsFade(timed,dir,cfg,fading.transport());
@@ -863,6 +913,27 @@ int main(int argc,char **argv){
     EXPECT(mapDirection(mapBase+Screen{{"涡流",{.25,.09}},{"急潮",{.66,.67}}},8)==1);
     EXPECT(mapDirection(mapBase+Screen{{"险滩",{.60,.86}},{"急潮",{.66,.67}}},7)==-1);
     EXPECT(mapDirection(mapBase+Screen{{"狂澜",{.22,.81}},{"急潮",{.66,.67}}},10)==-1);
+    EXPECT(mapDirection(mapBase+Screen{{"海魇",{.50,.82}},{"狂澜",{.22,.45}}},11)==-1);
+    EXPECT(mapDirection(mapBase+Screen{{"海魔",{.50,.20}},{"无尽湍渊",{.50,.65}}},11)==1);
+    {
+        const auto hit11=ship(mapBase+Screen{{"海魔",{.36,.46}}},11);
+        EXPECT(hit11&&hit11->name=="海魇");
+        const auto hit11b=ship(mapBase+Screen{{"海魇",{.36,.46}}},11);
+        EXPECT(hit11b&&hit11b->name=="海魇");
+        // Exact ppocrv6-small reading on floor 11 roster drawer: 海魔-上半 + 队伍-
+        const Screen floor11Roster{
+            {"海域详情",{.083,.064}},{"角色列表",{.097,.142}},
+            {"海魔-上半",{.392,.190}},{"队伍-",{.422,.381}},
+            {"海魔-下半",{.392,.519}},{"队伍二",{.425,.710}},
+            {"角色详情",{.665,.915}}
+        };
+        const auto d11=detail(floor11Roster,*hit11b,11);
+        EXPECT(d11&&d11->confirmedName=="海魇");
+        MapSearch damped;
+        EXPECT(damped.next(-1)==-11);
+        EXPECT(damped.next(1)==5);
+        EXPECT(damped.next(-1)==-5);
+    }
     EXPECT(mapDirection(mapBase+Screen{{"急潮",{.66,.67}},{"是否重置",{.47,.44}},{"取消",{.36,.67}}},7)==0);
     EXPECT(mapDirection(Screen{{"冥歌海墟",{.1,.06}},{"再生海域奖励",{.18,.86}}},7)==0);
     Stages tokens;tokens.mask=1<<8;

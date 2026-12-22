@@ -30,6 +30,60 @@ def test_retired_game_region_setting_is_ignored_and_removed_on_save(tmp_path, en
     assert Settings.load(path) == loaded
 
 
+def test_native_host_original_local_mode_skips_empty_kmbox_validation(tmp_path):
+    import json
+    from dualpc.settings import Settings
+
+    # Mirrors C++ Config::defaults() when user selects original single-PC mode
+    # (WGC + PostMessage) without ever configuring KMBox Net.
+    raw = {
+        "capture": {
+            "source": "desktop",
+            "local_backend": "DXGI",
+            "recognition_mode": "local",
+            "local_fps": 60,
+            "crop": [10, 10, 1280, 720],
+            "output_width": 1920,
+            "output_height": 1080,
+            "stale_after": 0.15,
+        },
+        "kmbox": {
+            "protocol": "kmbox_net",
+            "target_enabled": True,
+            "target": {},
+            "host": "",
+            "port": 0,
+            "uuid": "",
+            "dry_run": False,
+        },
+        "original_pc": {
+            "capture": "WGC",
+            "input": "PostMessage",
+            "recognition_width": 1280,
+            "recognition_height": 720,
+        },
+        "game_language": "zh_CN",
+    }
+    path = tmp_path / "dualpc.json"
+    path.write_text(json.dumps(raw), encoding="utf-8")
+
+    loaded = Settings.load(path, native_host=True)
+    assert loaded.kmbox.protocol == "sendinput"
+    assert loaded.kmbox.target_enabled is False
+    assert loaded.kmbox.target == {}
+    assert loaded.kmbox.position_settle == 0.05
+    assert loaded.kmbox.ui_click_hold == 0.06
+    assert loaded.capture.crop is None
+    assert loaded.capture.output_width == 1280
+    assert loaded.capture.output_height == 720
+
+    # DXGI remote mode with kmbox_net still validates the KMBox address.
+    raw["capture"]["recognition_mode"] = "remote"
+    path.write_text(json.dumps(raw), encoding="utf-8")
+    with pytest.raises(ValueError, match="Address cannot be empty"):
+        Settings.load(path, native_host=True)
+
+
 @pytest.mark.parametrize('protocol,absolute', [('kmbox_net', False), ('sendinput', True)])
 def test_workshop_controller_uses_the_host_input_capabilities(monkeypatch, protocol, absolute):
     import dualpc.capture

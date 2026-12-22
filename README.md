@@ -4,14 +4,14 @@
 
 双机模式用采集卡读取画面，通过 KMBox Net 发送键鼠操作。单机可用 DXGI 采集和 SendInput，也支持网页端云·鸣潮。主程序和内置连招用 C++，界面用 Qt 6，工坊与通用脚本在独立的 Python 环境中运行。
 
-基于 [OK-WW](https://github.com/ok-oldking/ok-wuthering-waves)、[OK-WW Enhanced](https://github.com/zzc-tongji/ok-ww-enhanced) 和 [ok-script](https://github.com/ok-oldking/ok-script) 开发。当前正式版为 **v1.0.1**，支持 Windows 10／11 x64。
+基于 [OK-WW](https://github.com/ok-oldking/ok-wuthering-waves)、[OK-WW Enhanced](https://github.com/zzc-tongji/ok-ww-enhanced) 和 [ok-script](https://github.com/ok-oldking/ok-script) 开发。当前正式版为 **v1.0.2**，支持 Windows 10／11 x64。
 
 ## 下载与安装
 
 | 下载 | 用途 |
 | --- | --- |
 | **[① 固定环境包](https://github.com/xueyuannnn/okww-dualpc/releases/tag/environment-win10-11-x64-67a1e8aae098)** · 约 625 MB | 首次安装下载一次，包含运行库、Python 和识别模型 |
-| **[② v1.0.1 累计增量包](https://github.com/xueyuannnn/okww-dualpc/releases/tag/v1.0.1)** · 约 37 MiB | 程序、脚本和界面资源；每个版本只需安装这一份 |
+| **[② v1.0.2 累计增量包](https://github.com/xueyuannnn/okww-dualpc/releases/tag/v1.0.2)** · 约 37 MiB | 程序、脚本和界面资源；每个版本只需安装这一份 |
 | [其他版本](https://github.com/xueyuannnn/okww-dualpc/releases) · [使用说明](docs/usage.md) · [问题反馈](https://github.com/xueyuannnn/okww-dualpc/issues) | 源码和校验文件在对应版本的 Assets 中 |
 
 **首次安装**：下载①和②，将两个 ZIP 内的 `OKWW-DualPC-full` 文件夹合并解压到同一个位置，运行其中的 `OKWW-DualPC-Native-Dev.exe`，无需另装 Python。
@@ -140,4 +140,4 @@ cargo test --workspace --locked
 
 本项目与游戏官方无关联。使用自动化功能可能带来账号风险，请了解游戏相关规则后使用。
 
-录像复盘使用 LGPL 2.1 或更高版本授权的 FFmpeg 组件：[对应源码](https://github.com/xueyuannnn/okww-dualpc/releases/download/v1.0.1/OK-WW-DualPC-FFmpeg-source.zip)。
+录像复盘使用 LGPL 2.1 或更高版本授权的 FFmpeg 组件：[对应源码](https://github.com/xueyuannnn/okww-dualpc/releases/download/v1.0.2/OK-WW-DualPC-FFmpeg-source.zip)。

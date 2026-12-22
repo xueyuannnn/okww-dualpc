@@ -9,7 +9,7 @@ using sea::Word;
 enum class State { Unknown, Guide, Unsafe, WorldConfirm, TowerRecord,
                    TowerResult, TowerFloor, TowerOverview, TowerRegions,
                    MatrixScore, MatrixTeam, MatrixProgress, MatrixSeason,
-                   SeaMap, SeaDetail, SeaSelector, GameMenu, GameSettings, WorldMap };
+                   SeaRecap, SeaUnlock, SeaMap, SeaDetail, SeaSelector, GameMenu, GameSettings, WorldMap };
 struct Step {
     State state=State::Unknown;
     std::optional<QPointF> click{};
@@ -212,6 +212,14 @@ inline Step classify(const Screen &s){
     if(sees(.35,.21,.65,.55,"^(挑战失败|挑戰失敗|挑战成功|挑戰成功)$")){
         const auto back=at(s,.10,.66,.73,.98,"^返回深塔$");
         if(back)return {State::TowerResult,back->at};
+    }
+    if(sea::seasonRecap(s)){
+        const auto accept=sea::recapConfirm(s);
+        return accept?Step{State::SeaRecap,accept->at}:Step{State::Unsafe};
+    }
+    if(sea::tokenUnlockOverlay(s)){
+        const auto dismiss=sea::tokenUnlockDismiss(s);
+        return dismiss?Step{State::SeaUnlock,dismiss->at}:Step{State::Unsafe};
     }
     if(sea::isMap(s))return {State::SeaMap,{},true};
     if(sea::isDetail(s))return {State::SeaDetail,QPointF(.941,.059)};
@@ -451,7 +459,8 @@ inline DailyExitStep dailyExitStep(const Screen &s,bool pendingRaid=false){
         return {DailyExit::TowerSettlement,{}};
     if(state==State::TowerFloor||state==State::TowerOverview||state==State::TowerRegions||
        state==State::MatrixScore||state==State::MatrixTeam||state==State::MatrixProgress||
-       state==State::MatrixSeason||state==State::SeaMap||state==State::SeaDetail||state==State::SeaSelector||
+       state==State::MatrixSeason||state==State::SeaRecap||state==State::SeaUnlock||
+       state==State::SeaMap||state==State::SeaDetail||state==State::SeaSelector||
        (pendingRaid&&state==State::WorldConfirm))
         return {DailyExit::KnownMenu,{}};
     if(towerArenaTitle(s)||sea::rayKeyObjective(s)||sea::lowerPortalGoal(s)||
@@ -468,7 +477,7 @@ inline bool belongs(State s,const QString &task){
         return task=="TowerTask";
     case State::MatrixScore:case State::MatrixTeam:case State::MatrixProgress:case State::MatrixSeason:
         return task=="MatrixTask";
-    case State::SeaMap:case State::SeaDetail:case State::SeaSelector:
+    case State::SeaRecap:case State::SeaUnlock:case State::SeaMap:case State::SeaDetail:case State::SeaSelector:
         return task=="WastesTask";
     default:return false;
     }

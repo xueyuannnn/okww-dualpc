@@ -346,6 +346,28 @@ class EndgamePolicyTests final : public QObject {
         QVERIFY(dailyExitStep(active).action==DailyExit::TowerArena);
         const Screen matrix{{"当前队伍积分",{.11,.27}}};
         QVERIFY(dailyExitStep(matrix,true).action==DailyExit::Stop);
+
+        // Wastes new-cycle recap & token-unlock overlays must classify cleanly so
+        // startup and cross-task exit never stall on them.
+        const Screen recap{{"上期回顾",{.50,.21}},{"上期奖励进度5/8",{.50,.263}},{"确定",{.50,.881}}};
+        const auto recapStep=classify(recap);
+        QCOMPARE(recapStep.state,State::SeaRecap);
+        QVERIFY(recapStep.click.has_value());
+        QCOMPARE(*recapStep.click,QPointF(.50,.881));
+        QVERIFY(belongs(State::SeaRecap,"WastesTask"));
+        QVERIFY(!belongs(State::SeaRecap,"FarmEchoTask2"));
+        QCOMPARE(dailyExitStep(recap,false).action,DailyExit::KnownMenu);
+
+        const Screen recapMissingConfirm{{"上期回顾",{.50,.21}},{"上期奖励进度5/8",{.50,.263}}};
+        QCOMPARE(classify(recapMissingConfirm).state,State::Unsafe);
+
+        const Screen unlock{{"解锁信物",{.50,.365}},{"点击空白处关闭",{.50,.838}}};
+        const auto unlockStep=classify(unlock);
+        QCOMPARE(unlockStep.state,State::SeaUnlock);
+        QVERIFY(unlockStep.click.has_value());
+        QCOMPARE(*unlockStep.click,QPointF(.50,.838));
+        QVERIFY(belongs(State::SeaUnlock,"WastesTask"));
+        QCOMPARE(dailyExitStep(unlock,false).action,DailyExit::KnownMenu);
     }
     void rankedMatrixTeamPageCannotBeMistakenForArena(){
         using namespace raid::exitflow;
